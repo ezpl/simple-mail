@@ -24,7 +24,7 @@ import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { buildMailDocument, isHtmlDocument, unwrapHtmlDocument } from '../src/lib/emailBody.ts';
-import { sanitizeMailHtml } from '../src/lib/sanitizeHtml.ts';
+import { sanitizeComposeHtml, sanitizeMailHtml } from '../src/lib/sanitizeHtml.ts';
 
 const args = process.argv.slice(2);
 const verbose = args.includes('-v') || args.includes('--verbose');
@@ -132,6 +132,14 @@ const leaks = [
   [/http-equiv="refresh"/i.test(mailDoc), 'meta refresh reached the reading pane'],
   [/img-src[^;]*https:/.test(mailDoc), 'remote images load without being allowed'],
 ];
+// A reply, forward or generated draft must not load the sender's tracking pixel.
+const composed = sanitizeComposeHtml('<p>Hi <b>there</b></p><img src="https://t.invalid/p.gif" onerror="x()">'
+  + '<img src="cid:logo@x"><img src="data:image/png;base64,AAAA">');
+leaks.push(
+  [/t\.invalid|\son\w+\s*=/i.test(composed), 'remote image or handler survived in quoted or drafted HTML'],
+  [!composed.includes('src="cid:logo@x"') || !composed.includes('src="data:image/png') || !composed.includes('<b>there</b>'),
+    'quoted or drafted HTML lost inline images or formatting'],
+);
 for (const [failed, what] of leaks) {
   if (failed) { failures++; console.error(`FAIL  sanitiser: ${what}`); }
 }

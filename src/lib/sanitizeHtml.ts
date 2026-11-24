@@ -100,3 +100,9 @@ export function sanitizeMailHtml(html: string, opts: SanitizeOptions = {}): stri
   }
   return out + stripped.slice(last).replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
+
+/** Quoted mail and generated drafts put into the composer: no remote loads, so
+ *  replying or forwarding never tells the sender the mail was read. */
+export function sanitizeComposeHtml(html: string): string {
+  return sanitizeMailHtml(html, { allowRemote: false });
+}

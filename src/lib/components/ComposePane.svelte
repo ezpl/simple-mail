@@ -6,7 +6,7 @@
   import { getContactLists } from '$lib/data/dataService';
   import { untrack } from 'svelte';
   import { t } from '$lib/i18n/index.svelte';
-  import { escapeHtml, sanitizeMailHtml } from '$lib/sanitizeHtml';
+  import { escapeHtml, sanitizeComposeHtml, sanitizeMailHtml } from '$lib/sanitizeHtml';
 
   interface Attachment {
     name: string;
@@ -287,7 +287,9 @@
       ccChips = parseRecipientString(draft.cc);
       bccChips = parseRecipientString(draft.bcc);
       subjectField = draft.subject;
-      bodyHtml = draft.body;
+      // Drafts can come from the server or a generator, so they never reach
+      // the editor raw; the user's own remote images (signature logos) stay.
+      bodyHtml = sanitizeMailHtml(draft.body, { allowRemote: true });
       showCc = draft.showCc;
       showBcc = draft.showBcc;
       attachments = [...draft.attachments];
@@ -373,12 +375,6 @@
     return () => document.removeEventListener('selectionchange', onSelectionChange);
   });
 
-  /** Received or generated HTML goes into the app's own document here, so it is
-   *  reduced to allowlisted markup; quoted images keep loading as before. */
-  function sanitizeQuotedHtml(html: string): string {
-    return sanitizeMailHtml(html, { allowRemote: true });
-  }
-
   /** Who a reply goes to: the Reply-To address when the message set one
    *  (RFC 5322 §3.6.2), else the sender. Reply-To arrives as a bare address or
    *  `Name <addr>`; when it is the sender's own address the sender's name is
@@ -406,7 +402,7 @@
       `<b>Subject:</b> ${escapeHtml(email.subject)}`;
     return `<br><br><div class="quote-block" style="border-left:3px solid var(--accent, #0078d4); padding-left:16px; margin-top:4px; color:#666;">` +
       `<div style="font-size:12px; margin-bottom:8px;">${header}</div>` +
-      `<div>${sanitizeQuotedHtml(email.body)}</div></div>`;
+      `<div>${sanitizeComposeHtml(email.body)}</div></div>`;
   }
 
   function buildForwardBody(email: Email): string {
@@ -416,7 +412,7 @@
       `<b>To:</b> ${escapeHtml(email.to.map((t) => t.name).join(', '))}`;
     return `<br><br><div class="quote-block" style="border-left:3px solid var(--accent, #0078d4); padding-left:16px; margin-top:4px; color:#666;">` +
       `<div style="font-size:12px; margin-bottom:8px;">---------- Forwarded message ----------<br>${header}</div>` +
-      `<div>${sanitizeQuotedHtml(email.body)}</div></div>`;
+      `<div>${sanitizeComposeHtml(email.body)}</div></div>`;
   }
 
   function handleEditorInput() {
@@ -601,7 +597,7 @@
       if (tail instanceof HTMLElement && tail.classList.contains('quote-block')) html += '<br><br>';
     }
     const tpl = document.createElement('template');
-    tpl.innerHTML = sanitizeQuotedHtml(html);
+    tpl.innerHTML = sanitizeComposeHtml(html);
     head.collapse(true);
     head.insertNode(tpl.content);
     bodyHtml = editorEl.innerHTML;

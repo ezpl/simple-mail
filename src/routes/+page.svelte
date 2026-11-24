@@ -138,6 +138,7 @@
   import type { PendingActivity } from '$lib/networkActivity.svelte';
   import { startBenchIfConfigured, installBenchConsole } from '$lib/bench';
   import { ensureReadableTextColors } from '$lib/readableColors';
+  import { sanitizeComposeHtml } from '$lib/sanitizeHtml';
   import { applyAccent, DEFAULT_ACCENT_ID } from '$lib/theme';
   import { setLocale, detectLocale, locale, LANGUAGE_NAMES, t } from '$lib/i18n/index.svelte';
 
@@ -2343,11 +2344,12 @@
     fireToggleFocused(email.id, newVal);
   }
 
-  /** Strip HTML tags to produce a plain-text preview */
+  /** Strip HTML tags to produce a plain-text preview. Parsed into an inert
+   *  document: an element of the live one loads its images and runs handlers
+   *  even while detached. */
   function stripHtmlPreview(html: string): string {
-    const tmp = document.createElement('div');
-    tmp.innerHTML = html;
-    return (tmp.textContent || tmp.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 150);
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    return (doc.body.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 150);
   }
 
   /** Build a ComposeDraft from an Email (for drafts without draftData) */
@@ -2499,12 +2501,13 @@
     if (!acct) return;
 
     const draftId = crypto.randomUUID();
+    const body = sanitizeComposeHtml(ev.bodyHtml);
     const draftData: ComposeDraft = {
       to: ev.to.join('; '),
       cc: ev.cc.join('; '),
       bcc: '',
       subject: ev.subject,
-      body: ev.bodyHtml,
+      body,
       showCc: ev.cc.length > 0,
       showBcc: false,
       attachments: [],
@@ -2514,8 +2517,8 @@
       from: { name: acct.alias || acct.name, email: acct.email, initials: acct.initials, color: acct.color },
       to: ev.to.map((e) => ({ name: e, email: e, initials: (e[0] ?? '?').toUpperCase(), color: '#666' })),
       subject: ev.subject || '(No subject)',
-      preview: stripHtmlPreview(ev.bodyHtml),
-      body: ev.bodyHtml,
+      preview: stripHtmlPreview(body),
+      body,
       date: new Date(),
       isRead: true,
       isStarred: false,
