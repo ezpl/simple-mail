@@ -23,7 +23,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { isHtmlDocument, unwrapHtmlDocument } from '../src/lib/emailBody.ts';
+import { buildMailDocument, isHtmlDocument, unwrapHtmlDocument } from '../src/lib/emailBody.ts';
+import { sanitizeMailHtml } from '../src/lib/sanitizeHtml.ts';
 
 const args = process.argv.slice(2);
 const verbose = args.includes('-v') || args.includes('--verbose');
@@ -115,6 +116,26 @@ for (const f of FIXTURES) {
 }
 
 console.log(`fixtures: ${FIXTURES.length - failures}/${FIXTURES.length} passed`);
+
+// Mail HTML placed in the app's own document must lose every way to run script
+// or navigate; the reading pane must not navigate or load remote images unasked.
+const HOSTILE = '<img src=x onerror=alert(1)><a href="jav&#x61;script:alert(1)" onclick="x()">l</a>'
+  + '<scr<script></script>ipt>alert(1)</script><svg onload=alert(1)><script>alert(1)</script></svg>'
+  + '<meta http-equiv="refresh" content="0;url=https://evil.invalid"><iframe src="https://evil.invalid"></iframe>'
+  + '<p STYLE="background:url(https://t.invalid/p.gif)" OnMouseOver="x()">SAFE_TEXT</p>';
+const sanitized = sanitizeMailHtml(HOSTILE);
+const mailDoc = buildMailDocument(HOSTILE);
+const leaks = [
+  [/\son\w+\s*=/i.test(sanitized), 'event handler attribute survived sanitising'],
+  [/<(script|iframe|svg|meta)\b|javascript:|https:\/\/t\.invalid/i.test(sanitized), 'script, frame, meta or remote URL survived sanitising'],
+  [!sanitized.includes('SAFE_TEXT'), 'sanitising dropped ordinary text'],
+  [/http-equiv="refresh"/i.test(mailDoc), 'meta refresh reached the reading pane'],
+  [/img-src[^;]*https:/.test(mailDoc), 'remote images load without being allowed'],
+];
+for (const [failed, what] of leaks) {
+  if (failed) { failures++; console.error(`FAIL  sanitiser: ${what}`); }
+}
+console.log(`sanitiser: ${leaks.filter(([f]) => !f).length}/${leaks.length} passed`);
 
 // ── Corpus ─────────────────────────────────────────────────────────────────
 // Real mail is the part that matters: these bugs are found by volume and

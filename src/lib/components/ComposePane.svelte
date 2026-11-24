@@ -6,6 +6,7 @@
   import { getContactLists } from '$lib/data/dataService';
   import { untrack } from 'svelte';
   import { t } from '$lib/i18n/index.svelte';
+  import { escapeHtml, sanitizeMailHtml } from '$lib/sanitizeHtml';
 
   interface Attachment {
     name: string;
@@ -372,37 +373,10 @@
     return () => document.removeEventListener('selectionchange', onSelectionChange);
   });
 
-  /** Strip style/link/script elements from email HTML to prevent style leaking and 404s. */
+  /** Received or generated HTML goes into the app's own document here, so it is
+   *  reduced to allowlisted markup; quoted images keep loading as before. */
   function sanitizeQuotedHtml(html: string): string {
-    let result = html;
-    // Strip paired tags: style and script (open to close)
-    for (const tag of ['style', 'script']) {
-      const open = '<' + tag;
-      const close = '</' + tag;
-      let lower = result.toLowerCase();
-      let start = lower.indexOf(open);
-      while (start !== -1) {
-        const end = lower.indexOf(close, start);
-        if (end === -1) break;
-        const tagEnd = lower.indexOf('>', end);
-        if (tagEnd === -1) break;
-        result = result.slice(0, start) + result.slice(tagEnd + 1);
-        lower = result.toLowerCase();
-        start = lower.indexOf(open);
-      }
-    }
-    // Strip self-closing / void tags: <link ...>
-    const linkOpen = '<' + 'link';
-    let lower = result.toLowerCase();
-    let pos = lower.indexOf(linkOpen);
-    while (pos !== -1) {
-      const tagEnd = lower.indexOf('>', pos);
-      if (tagEnd === -1) break;
-      result = result.slice(0, pos) + result.slice(tagEnd + 1);
-      lower = result.toLowerCase();
-      pos = lower.indexOf(linkOpen);
-    }
-    return result;
+    return sanitizeMailHtml(html, { allowRemote: true });
   }
 
   /** Who a reply goes to: the Reply-To address when the message set one
@@ -426,20 +400,20 @@
   }
 
   function buildQuotedBody(email: Email): string {
-    const header = `<b>From:</b> ${email.from.name} &lt;${email.from.email}&gt;<br>` +
-      `<b>Sent:</b> ${formatFullDate(email.date)}<br>` +
-      `<b>To:</b> ${email.to.map((t) => t.name).join(', ')}<br>` +
-      `<b>Subject:</b> ${email.subject}`;
+    const header = `<b>From:</b> ${escapeHtml(email.from.name)} &lt;${escapeHtml(email.from.email)}&gt;<br>` +
+      `<b>Sent:</b> ${escapeHtml(formatFullDate(email.date))}<br>` +
+      `<b>To:</b> ${escapeHtml(email.to.map((t) => t.name).join(', '))}<br>` +
+      `<b>Subject:</b> ${escapeHtml(email.subject)}`;
     return `<br><br><div class="quote-block" style="border-left:3px solid var(--accent, #0078d4); padding-left:16px; margin-top:4px; color:#666;">` +
       `<div style="font-size:12px; margin-bottom:8px;">${header}</div>` +
       `<div>${sanitizeQuotedHtml(email.body)}</div></div>`;
   }
 
   function buildForwardBody(email: Email): string {
-    const header = `<b>From:</b> ${email.from.name} &lt;${email.from.email}&gt;<br>` +
-      `<b>Date:</b> ${formatFullDate(email.date)}<br>` +
-      `<b>Subject:</b> ${email.subject}<br>` +
-      `<b>To:</b> ${email.to.map((t) => t.name).join(', ')}`;
+    const header = `<b>From:</b> ${escapeHtml(email.from.name)} &lt;${escapeHtml(email.from.email)}&gt;<br>` +
+      `<b>Date:</b> ${escapeHtml(formatFullDate(email.date))}<br>` +
+      `<b>Subject:</b> ${escapeHtml(email.subject)}<br>` +
+      `<b>To:</b> ${escapeHtml(email.to.map((t) => t.name).join(', '))}`;
     return `<br><br><div class="quote-block" style="border-left:3px solid var(--accent, #0078d4); padding-left:16px; margin-top:4px; color:#666;">` +
       `<div style="font-size:12px; margin-bottom:8px;">---------- Forwarded message ----------<br>${header}</div>` +
       `<div>${sanitizeQuotedHtml(email.body)}</div></div>`;

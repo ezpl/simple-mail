@@ -14,9 +14,15 @@ const EXECUTABLE_EXTENSIONS: ReadonlySet<string> = new Set([
   // Windows native + scripting hosts
   'exe', 'com', 'scr', 'pif', 'cpl', 'dll', 'sys', 'drv',
   'bat', 'cmd', 'ps1', 'ps2', 'psc1', 'psc2', 'psm1', 'psd1',
-  'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'hta',
+  'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'hta', 'ws', 'wsc', 'sct',
   'msi', 'msp', 'mst', 'reg', 'inf', 'scf', 'lnk', 'url',
   'gadget', 'application', 'appref-ms',
+  'chm', 'hlp', 'msc', 'xll', 'msix', 'msixbundle', 'appx', 'appxbundle', 'appinstaller',
+  // Disk images mount without the downloaded-file mark; HTML and SVG run script
+  'vhd', 'vhdx', 'html', 'htm', 'xhtml', 'xht', 'mht', 'mhtml', 'svg',
+  'py', 'pyw', 'pyz', 'pl', 'rb', 'jnlp', 'xbap', 'iqy', 'slk', 'one', 'onepkg',
+  'settingcontent-ms', 'library-ms', 'searchconnector-ms', 'diagcab',
+  'mdb', 'mde', 'accde', 'ade', 'adp', 'website', 'msh', 'msh1', 'msh2', 'mshxml', 'ins', 'isp', 'shs',
   // macOS
   'app', 'command', 'tool', 'pkg', 'dmg', 'mpkg',
   'scpt', 'scptd', 'workflow', 'action', 'osascript',
@@ -93,9 +99,12 @@ const ARCHIVE_MIME_TYPES: ReadonlySet<string> = new Set([
  * segment — callers wanting `.tar.gz` should string-match the filename.
  */
 export function getExtension(filename: string): string {
-  const idx = filename.lastIndexOf('.');
-  if (idx < 0 || idx === filename.length - 1) return '';
-  return filename.slice(idx + 1).toLowerCase().trim();
+  // Same normalisation as the Rust side: Windows drops trailing dots and
+  // spaces, and `:` starts an alternate data stream.
+  const name = (filename.split(/[\\/]/).pop() ?? '').split(':')[0].replace(/[.\s]+$/, '');
+  const idx = name.lastIndexOf('.');
+  if (idx < 0) return '';
+  return name.slice(idx + 1).toLowerCase().trim();
 }
 
 /** True for native executables, installers, and auto-running scripts. */

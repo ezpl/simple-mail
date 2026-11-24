@@ -3,7 +3,8 @@
   import { formatFullDate } from '$lib/utils';
   import { isCalendarAttachment, shouldForceSaveAs } from '$lib/utils/attachments';
   import { ensureReadableTextColors } from '$lib/readableColors';
-  import { buildMailDocument, isHtmlDocument, stripStyleBlocks, unwrapHtmlDocument } from '$lib/emailBody';
+  import { buildMailDocument, hasRemoteContent, isHtmlDocument, unwrapHtmlDocument } from '$lib/emailBody';
+  import { sanitizeMailHtml } from '$lib/sanitizeHtml';
   import { beginRenderTrace, installRenderTraceConsole, DISABLED_TRACE, type RenderTrace } from '$lib/renderTrace';
   import { open } from '@tauri-apps/plugin-shell';
   import { locale, t } from '$lib/i18n/index.svelte';
@@ -120,14 +121,18 @@
   /** Build the self-contained document written into the iframe. The assembly
    *  lives in $lib/emailBody, where it stays pure and measurable. */
   function bodySrcdoc(body: string): string {
-    return buildMailDocument(body, { darkMode, isJunk, ensureReadableTextColors });
+    return buildMailDocument(body, { darkMode, isJunk, allowRemote: remoteAllowed, ensureReadableTextColors });
   }
 
-  /** Extract just the body content for the print-only div.
-   *  Strips style blocks so they don't leak into the main document. */
+  // Remote content stays blocked until the reader allows it for this one message.
+  let remoteAllowedFor: string | null = $state(null);
+  let remoteAllowed = $derived(!!email && remoteAllowedFor === email.id);
+
+  /** Extract just the body content for the print-only div. It lives in the
+   *  app's own document, so it is sanitised rather than inserted as received. */
   function printBody(body: string): string {
     const content = isHtmlDocument(body) ? unwrapHtmlDocument(body) : body;
-    return stripStyleBlocks(content);
+    return sanitizeMailHtml(content, { allowRemote: remoteAllowed && !isJunk });
   }
 
   /** Resize the iframe to match its content.  Only grows (never shrinks)
@@ -659,6 +664,12 @@
               <span>{t('readingPane.bodyUnavailable')}</span>
             </div>
           {:else}
+            {#if !remoteAllowed && !isJunk && hasRemoteContent(email.body)}
+              <div class="remote-blocked">
+                <span>{t('readingPane.remoteBlocked')}</span>
+                <button type="button" onclick={() => (remoteAllowedFor = email?.id ?? null)}>{t('readingPane.loadRemote')}</button>
+              </div>
+            {/if}
             <!-- allow-scripts is required for the app's own listeners (link
                  interception, key forwarding, hover preview) to run at all:
                  WebKitGTK blocks every listener on a script-less sandboxed
@@ -1071,6 +1082,21 @@
     width: 100%;
     border: none;
     display: block;
+  }
+
+  .remote-blocked {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    padding: 0 0 8px;
+  }
+
+  @media print {
+    .remote-blocked {
+      display: none;
+    }
   }
 
   /* Print-only body: rendered directly in the DOM so content paginates.

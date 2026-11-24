@@ -3062,13 +3062,49 @@ async fn fetch_previews_around(
 /// The value comes from the sender, so `../` or an absolute path in it would
 /// otherwise steer our temp-file write outside the per-email directory.
 fn sanitize_attachment_filename(filename: &str) -> String {
+    // Windows drops trailing dots and spaces and treats `:` as a stream
+    // separator, so `invoice.exe.` or `a.pdf:x.exe` would land as something else.
     let base = filename
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or("")
-        .trim()
-        .trim_matches('.');
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim_start_matches(|c: char| c == '.' || c.is_whitespace())
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace());
     if base.is_empty() { "attachment".to_string() } else { base.to_string() }
+}
+
+/// Extensions that run code or carry it when opened; kept in step with
+/// src/lib/utils/attachments.ts, which forces Save As for the same set.
+const BLOCKED_OPEN_EXTENSIONS: &[&str] = &[
+    "exe", "com", "scr", "pif", "cpl", "dll", "sys", "drv",
+    "bat", "cmd", "ps1", "ps2", "psc1", "psc2", "psm1", "psd1",
+    "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "ws", "wsc", "sct",
+    "msi", "msp", "mst", "reg", "inf", "scf", "lnk", "url",
+    "gadget", "application", "appref-ms",
+    "chm", "hlp", "msc", "xll", "msix", "msixbundle", "appx", "appxbundle", "appinstaller",
+    "vhd", "vhdx", "html", "htm", "xhtml", "xht", "mht", "mhtml", "svg",
+    "py", "pyw", "pyz", "pl", "rb", "jnlp", "xbap", "iqy", "slk", "one", "onepkg",
+    "settingcontent-ms", "library-ms", "searchconnector-ms", "diagcab",
+    "mdb", "mde", "accde", "ade", "adp", "website", "msh", "msh1", "msh2", "mshxml", "ins", "isp", "shs",
+    "app", "command", "tool", "pkg", "dmg", "mpkg",
+    "scpt", "scptd", "workflow", "action", "osascript",
+    "sh", "bash", "csh", "ksh", "zsh", "fish",
+    "run", "bin", "out", "deb", "rpm", "appimage",
+    "jar", "class", "apk", "ipa",
+    "docm", "dotm", "xlsm", "xltm", "xlam", "pptm", "potm", "ppam", "sldm",
+    "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz",
+    "cab", "iso", "img", "wim", "arj", "lzh", "lha", "z",
+];
+
+/// True when a sanitised attachment name must be saved, never opened.
+fn is_blocked_for_open(sanitized: &str) -> bool {
+    match sanitized.rsplit_once('.') {
+        Some((_, ext)) => BLOCKED_OPEN_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()),
+        None => false,
+    }
 }
 
 /// Fetch one attachment's bytes from the server.
@@ -3140,7 +3176,11 @@ async fn open_attachment(
     // Write to a per-email temp directory so different attachments don't collide
     let tmp_dir = std::env::temp_dir().join("mail_attachments").join(&email_id);
     std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
-    let tmp_path = tmp_dir.join(sanitize_attachment_filename(&filename));
+    let safe_name = sanitize_attachment_filename(&filename);
+    if is_blocked_for_open(&safe_name) {
+        return Err(format!("\"{}\" can run code when opened. Use Save As… instead.", safe_name));
+    }
+    let tmp_path = tmp_dir.join(safe_name);
     std::fs::write(&tmp_path, &bytes).map_err(|e| e.to_string())?;
 
     // A missing handler surfaces here as an opaque opener error — name the
@@ -7069,5 +7109,15 @@ SUMMARY:Planning Review\r\n",
         assert_eq!(sanitize_attachment_filename("report.pdf"), "report.pdf");
         assert_eq!(sanitize_attachment_filename(".."), "attachment");
         assert_eq!(sanitize_attachment_filename("  "), "attachment");
+    }
+
+    #[test]
+    fn dangerous_attachments_cannot_be_opened() {
+        for name in ["invoice.exe", "invoice.exe.", "invoice.EXE . .", "help.chm", "page.html", "disk.vhdx", "app.msix", "add.xll", "snap.msc"] {
+            let safe = sanitize_attachment_filename(name);
+            assert!(is_blocked_for_open(&safe), "{name} opened as {safe}");
+        }
+        assert_eq!(sanitize_attachment_filename("invoice.pdf:x.exe"), "invoice.pdf");
+        assert!(!is_blocked_for_open(&sanitize_attachment_filename("report.pdf.")));
     }
 }

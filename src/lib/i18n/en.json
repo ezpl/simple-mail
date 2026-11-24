@@ -84,6 +84,8 @@
     "authWarning": "Authentication warning: {results}",
     "loadingMessage": "Loading message…",
     "bodyUnavailable": "Couldn't load this message. Select it again to retry.",
+    "remoteBlocked": "Remote images in this message are blocked.",
+    "loadRemote": "Load images",
     "emailBody": "Email body",
     "selectMessage": "Select a message to read",
     "selectMessageHint": "Choose an item from the message list",
