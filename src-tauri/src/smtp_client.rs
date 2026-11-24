@@ -61,13 +61,15 @@ async fn build_transport(settings: &MailServerSettings) -> Result<AsyncSmtpTrans
                 .credentials(creds)
                 .build()
         }
-        _ => {
+        "none" => {
             // No encryption (not recommended)
             AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&settings.smtp_server)
                 .port(settings.smtp_port as u16)
                 .credentials(creds)
                 .build()
         }
+        // Only an explicit "none" may send the password unencrypted.
+        other => anyhow::bail!("Unsupported SMTP security mode '{}' for {}:{}", other, settings.smtp_server, settings.smtp_port),
     };
 
     Ok(transport)
@@ -192,8 +194,8 @@ pub async fn send_email(
     // per-user connection cap is hit) hangs this future forever — the send
     // spinner never resolves and nothing is ever logged.
     log::info!(
-        "SMTP: sending via {}:{} ({}) from {}",
-        settings.smtp_server, settings.smtp_port, settings.smtp_security, from_email
+        "SMTP: sending via {}:{} ({})",
+        settings.smtp_server, settings.smtp_port, settings.smtp_security
     );
     tokio::time::timeout(std::time::Duration::from_secs(60), transport.send(message))
         .await
@@ -529,5 +531,13 @@ mod send_tests {
         .await
         .expect("send through local SMTP should succeed");
         assert!(!raw.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unknown_security_mode_is_refused() {
+        for mode in ["", "plain", "starttls"] {
+            let settings = MailServerSettings { smtp_security: mode.into(), ..local_settings() };
+            assert!(build_transport(&settings).await.is_err(), "{mode:?} must not fall back to plaintext");
+        }
     }
 }

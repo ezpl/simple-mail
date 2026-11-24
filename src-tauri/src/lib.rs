@@ -3174,7 +3174,7 @@ async fn open_attachment(
     let (filename, bytes) = load_attachment_bytes(&state, &account_id, &email_id, attachment_index).await?;
 
     // Write to a per-email temp directory so different attachments don't collide
-    let tmp_dir = std::env::temp_dir().join("mail_attachments").join(&email_id);
+    let tmp_dir = opened_attachments_dir().join(&email_id);
     std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
     let safe_name = sanitize_attachment_filename(&filename);
     if is_blocked_for_open(&safe_name) {
@@ -3438,7 +3438,7 @@ async fn respond_to_calendar_invite(
     .await
     .map_err(|e| format!("Couldn't send the reply: {:#}", e))?;
 
-    log::info!("RSVP [{}]: {} sent to {}", email_id, partstat, organizer_email);
+    log::info!("RSVP [{}]: {} sent", email_id, partstat);
     Ok(organizer_email)
 }
 
@@ -6712,6 +6712,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
+            // Leftovers from a run that ended without a clean exit.
+            std::thread::spawn(clear_opened_attachments);
             let storage_dir = resolve_storage_dir(app);
             migrate_legacy_database(app, &storage_dir);
             std::fs::create_dir_all(&storage_dir).expect("failed to create storage dir");
@@ -6842,8 +6844,32 @@ pub fn run() {
             classify_inbox,
             ai_draft_reply,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                clear_opened_attachments();
+            }
+        });
+}
+
+/// Attachments opened from mail are written here so the desktop can open them.
+fn opened_attachments_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("mail_attachments")
+}
+
+/// Deletes opened attachments file by file, so one still held open by another
+/// program is left for the next run instead of stopping the rest.
+fn clear_opened_attachments() {
+    let Ok(dirs) = std::fs::read_dir(opened_attachments_dir()) else { return };
+    for dir in dirs.flatten() {
+        if let Ok(files) = std::fs::read_dir(dir.path()) {
+            for f in files.flatten() {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+        let _ = std::fs::remove_dir(dir.path());
+    }
 }
 
 #[cfg(test)]

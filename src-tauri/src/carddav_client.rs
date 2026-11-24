@@ -688,7 +688,7 @@ fn parse_vcard(vcard_data: &str, resource_url: &str, etag: &str) -> Option<Parse
                     let label = pick_location_label(&types);
                     let is_default = types.iter().any(|t| t == "pref");
                     emails.push(ContactEmail {
-                        email: value.to_string(),
+                        email: vcard_unescape(value),
                         label,
                         is_default,
                     });
@@ -702,7 +702,7 @@ fn parse_vcard(vcard_data: &str, resource_url: &str, etag: &str) -> Option<Parse
                         .collect();
                     let is_default = types.iter().any(|t| t == "pref");
                     phones.push(ContactPhone {
-                        number: value.to_string(),
+                        number: vcard_unescape(value),
                         label,
                         subtypes,
                         is_default,
@@ -1041,7 +1041,7 @@ fn build_vcard(contact: &ParsedContact) -> String {
         let label = if email.label.is_empty() { "other" } else { email.label.as_str() };
         types.push(label);
         if email.is_default { types.push("pref"); }
-        vcard.push_str(&format!("EMAIL;TYPE={}:{}\r\n", types.join(","), email.email));
+        vcard.push_str(&format!("EMAIL;TYPE={}:{}\r\n", types.join(","), esc(&email.email)));
     }
     for phone in &contact.phones {
         let mut types: Vec<String> = Vec::new();
@@ -1051,7 +1051,7 @@ fn build_vcard(contact: &ParsedContact) -> String {
             if !st.is_empty() { types.push(st.clone()); }
         }
         if phone.is_default { types.push("pref".to_string()); }
-        vcard.push_str(&format!("TEL;TYPE={}:{}\r\n", types.join(","), phone.number));
+        vcard.push_str(&format!("TEL;TYPE={}:{}\r\n", types.join(","), esc(&phone.number)));
     }
 
     if let Some(ref photo) = contact.photo_url {

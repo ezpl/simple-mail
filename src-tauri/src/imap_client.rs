@@ -237,7 +237,7 @@ async fn connect_inner(settings: &MailServerSettings) -> Result<ImapSession> {
         }
     };
 
-    log::info!("IMAP connected to {}:{} using '{}', attempting login as '{}'", host, port, security, settings.incoming_username);
+    log::info!("IMAP connected to {}:{} using '{}', attempting login", host, port, security);
 
     let mut session = match client
         .login(&settings.incoming_username, &settings.incoming_password)

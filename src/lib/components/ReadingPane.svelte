@@ -4,7 +4,7 @@
   import { isCalendarAttachment, shouldForceSaveAs } from '$lib/utils/attachments';
   import { ensureReadableTextColors } from '$lib/readableColors';
   import { buildMailDocument, hasRemoteContent, isHtmlDocument, unwrapHtmlDocument } from '$lib/emailBody';
-  import { sanitizeMailHtml } from '$lib/sanitizeHtml';
+  import { escapeHtml, sanitizeMailHtml } from '$lib/sanitizeHtml';
   import { beginRenderTrace, installRenderTraceConsole, DISABLED_TRACE, type RenderTrace } from '$lib/renderTrace';
   import { open } from '@tauri-apps/plugin-shell';
   import { locale, t } from '$lib/i18n/index.svelte';
@@ -99,9 +99,10 @@
   function formatAuthBadges(authResults: string): string {
     return authResults.split(/\s+/).map((part) => {
       const [proto, result] = part.split('=');
-      if (!proto || !result) return part;
+      // The sender controls these values through a forged header.
+      if (!proto || !result) return escapeHtml(part);
       const cls = result === 'pass' ? 'auth-pass' : result === 'fail' || result === 'softfail' ? 'auth-fail' : 'auth-neutral';
-      return `<span class="auth-badge ${cls}">${proto.toUpperCase()}=${result}</span>`;
+      return `<span class="auth-badge ${cls}">${escapeHtml(proto.toUpperCase())}=${escapeHtml(result)}</span>`;
     }).join(' ');
   }
 

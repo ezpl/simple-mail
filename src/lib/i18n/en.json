@@ -323,6 +323,7 @@
     "protocol": "Protocol",
     "port": "Port",
     "security": "Security",
+    "unencryptedWarning": "No encryption: the password and every message cross the network readable by anyone on the way.",
     "username": "Username",
     "password": "Password",
     "syncInterval": "Sync Interval",

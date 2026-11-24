@@ -119,7 +119,7 @@ pub fn revoke_key(conn: &Connection, id: &str) -> Result<(), String> {
 }
 
 /// Constant-time byte comparison (no early return on mismatch).
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

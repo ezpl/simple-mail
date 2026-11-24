@@ -637,7 +637,7 @@ fn parse_ical_event(ical_data: &str, resource_url: &str, etag: &str) -> Option<P
             for prop in &event.properties {
                 match prop.name.as_str() {
                     "UID" => uid = prop.value.clone().unwrap_or_default(),
-                    "SUMMARY" => summary = prop.value.clone().unwrap_or_default(),
+                    "SUMMARY" => summary = ical_unescape(&prop.value.clone().unwrap_or_default()),
                     "DTSTART" => {
                         let val = prop.value.clone().unwrap_or_default();
                         // Check if it's a date-only value (all-day event) — by value format or VALUE=DATE param
@@ -655,8 +655,8 @@ fn parse_ical_event(ical_data: &str, resource_url: &str, etag: &str) -> Option<P
                         let val = prop.value.clone().unwrap_or_default();
                         dtend = normalize_ical_datetime(&val, tzid_param(prop).as_deref(), &zones);
                     }
-                    "LOCATION" => location = prop.value.clone().filter(|s| !s.is_empty()),
-                    "DESCRIPTION" => description = prop.value.clone().filter(|s| !s.is_empty()),
+                    "LOCATION" => location = prop.value.as_deref().filter(|s| !s.is_empty()).map(ical_unescape),
+                    "DESCRIPTION" => description = prop.value.as_deref().filter(|s| !s.is_empty()).map(ical_unescape),
                     "RRULE" => {
                         rrule = prop.value.clone().filter(|s| !s.is_empty());
                     }
@@ -1177,11 +1177,50 @@ pub async fn delete_event(
     Ok(())
 }
 
+/// RFC 5545 §3.3.11 TEXT escaping, so a value cannot end its line or add properties.
+fn ical_text(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace(';', "\\;")
+        .replace(',', "\\,")
+        .replace("\r\n", "\\n")
+        .replace(['\r', '\n'], "\\n")
+}
+
+/// Reverse of `ical_text`; the ical crate hands TEXT values over still escaped.
+fn ical_unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') | Some('N') => out.push('\n'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// RFC 5545 §3.2 parameter value, quoted when it holds `;`, `:` or `,`.
+/// A DQUOTE or control character has no escape there and is dropped.
+fn ical_param(s: &str) -> String {
+    let clean: String = s.chars().filter(|c| *c != '"' && !c.is_control()).collect();
+    if clean.contains([';', ':', ',']) { format!("\"{}\"", clean) } else { clean }
+}
+
+/// A mailto address has no escape mechanism; control characters are dropped.
+fn ical_addr(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
+}
+
 /// Build an iCalendar VCALENDAR/VEVENT string from our event model.
 fn build_ical_event(event: &ParsedEvent) -> String {
     let mut ical = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Mail//CalDAV//EN\r\nBEGIN:VEVENT\r\n");
     ical.push_str(&format!("UID:{}\r\n", event.uid));
-    ical.push_str(&format!("SUMMARY:{}\r\n", event.summary));
+    ical.push_str(&format!("SUMMARY:{}\r\n", ical_text(&event.summary)));
 
     if event.is_all_day {
         let ds = event.dtstart.replace("-", "").replace("T00:00:00", "");
@@ -1198,17 +1237,17 @@ fn build_ical_event(event: &ParsedEvent) -> String {
     }
 
     if let Some(ref loc) = event.location {
-        ical.push_str(&format!("LOCATION:{}\r\n", loc));
+        ical.push_str(&format!("LOCATION:{}\r\n", ical_text(loc)));
     }
     if let Some(ref desc) = event.description {
-        ical.push_str(&format!("DESCRIPTION:{}\r\n", desc));
+        ical.push_str(&format!("DESCRIPTION:{}\r\n", ical_text(desc)));
     }
     if let Some((ref org_name, ref org_email)) = event.organizer {
-        ical.push_str(&format!("ORGANIZER;CN={}:mailto:{}\r\n", org_name, org_email));
+        ical.push_str(&format!("ORGANIZER;CN={}:mailto:{}\r\n", ical_param(org_name), ical_addr(org_email)));
     }
     for (name, email, role) in &event.attendees {
         let role_param = if role == "optional" { "OPT-PARTICIPANT" } else { "REQ-PARTICIPANT" };
-        ical.push_str(&format!("ATTENDEE;ROLE={};PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN={}:mailto:{}\r\n", role_param, name, email));
+        ical.push_str(&format!("ATTENDEE;ROLE={};PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN={}:mailto:{}\r\n", role_param, ical_param(name), ical_addr(email)));
     }
     if let Some(ref rule) = event.rrule {
         if !rule.is_empty() {
@@ -1387,11 +1426,11 @@ pub fn build_imip_reply(
     ical.push_str(&format!("DTSTAMP:{}Z\r\n", chrono::Utc::now().format("%Y%m%dT%H%M%S")));
 
     if let Some((ref org_name, ref org_email)) = event.organizer {
-        ical.push_str(&format!("ORGANIZER;CN={}:mailto:{}\r\n", org_name, org_email));
+        ical.push_str(&format!("ORGANIZER;CN={}:mailto:{}\r\n", ical_param(org_name), ical_addr(org_email)));
     }
     ical.push_str(&format!(
         "ATTENDEE;CN={};PARTSTAT={}:mailto:{}\r\n",
-        attendee_name, partstat, attendee_email
+        ical_param(attendee_name), partstat, ical_addr(attendee_email)
     ));
 
     // The times are echoed back so a calendar that never saw the request can
@@ -1406,7 +1445,7 @@ pub fn build_imip_reply(
         }
     }
 
-    ical.push_str(&format!("SUMMARY:{}\r\n", event.summary));
+    ical.push_str(&format!("SUMMARY:{}\r\n", ical_text(&event.summary)));
     ical.push_str("END:VEVENT\r\nEND:VCALENDAR\r\n");
     ical
 }

@@ -196,7 +196,8 @@
   let editPhotoInput = $state<HTMLInputElement | undefined>();
 
   // DAV server form state (server addr + user list are pushed in via props)
-  let davBindAddr = $state('0.0.0.0:5232');
+  // Loopback by default: the server speaks plain HTTP with Basic auth.
+  let davBindAddr = $state('127.0.0.1:5232');
   let davNewEmail = $state('');
   let davNewPassword = $state('');
   let davNewAccountId = $state('');
@@ -1719,7 +1720,7 @@
               {#if !davServerAddr}
                 <label class="form-row">
                   <span class="form-label">{t('settings.bindAddress')}</span>
-                  <input autocomplete="off" class="form-input" type="text" bind:value={davBindAddr} placeholder="0.0.0.0:5232" />
+                  <input autocomplete="off" class="form-input" type="text" bind:value={davBindAddr} placeholder="127.0.0.1:5232" />
                 </label>
               {/if}
 
@@ -2197,6 +2198,9 @@
                   </div>
                 </label>
               </div>
+              {#if accountForm.incomingSecurity === 'none'}
+                <div class="autodiscover-note error" role="alert">{t('settings.unencryptedWarning')}</div>
+              {/if}
               <label class="form-row">
                 <span class="form-label">{t('settings.username')}</span>
                 <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.incomingUsername} oninput={() => { queueAutoDiscover(); propagateUsername(accountForm.incomingUsername, 'imap', 'smtpUsername', 'calDavUsername', 'cardDavUsername'); }} />
@@ -2286,6 +2290,9 @@
                   </div>
                 </label>
               </div>
+              {#if accountForm.smtpSecurity === 'none'}
+                <div class="autodiscover-note error" role="alert">{t('settings.unencryptedWarning')}</div>
+              {/if}
               <label class="form-row">
                 <span class="form-label">{t('settings.username')}</span>
                 <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.smtpUsername} oninput={() => propagateUsername(accountForm.smtpUsername, 'smtp', 'calDavUsername', 'cardDavUsername')} />

@@ -42,6 +42,44 @@ pub struct DavState {
     /// Map of email → (account_id, password_hash) for Basic Auth.
     /// Populated from the `dav_server_users` settings table.
     pub users: Arc<Mutex<HashMap<String, (String, String)>>>,
+    auth_limiter: Arc<Mutex<AuthLimiter>>,
+}
+
+/// Failed logins allowed before the server refuses all logins for a while.
+const MAX_AUTH_FAILURES: u32 = 5;
+const AUTH_LOCKOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Server-wide brake on password guessing. Global rather than per client, so
+/// a guesser cannot sidestep it by changing address or user name.
+#[derive(Default)]
+struct AuthLimiter {
+    failures: u32,
+    locked_until: Option<std::time::Instant>,
+}
+
+impl AuthLimiter {
+    fn is_locked(&self, now: std::time::Instant) -> bool {
+        self.locked_until.is_some_and(|t| now < t)
+    }
+
+    fn record(&mut self, ok: bool, now: std::time::Instant) {
+        if ok {
+            self.failures = 0;
+            return;
+        }
+        self.failures += 1;
+        if self.failures >= MAX_AUTH_FAILURES {
+            self.failures = 0;
+            self.locked_until = Some(now + AUTH_LOCKOUT);
+        }
+    }
+}
+
+/// Compares passwords in constant time. Hashing first gives both sides the
+/// same length, so the length of the stored password does not leak either.
+fn password_matches(stored: &str, presented: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    crate::agent_mcp::ct_eq(&Sha256::digest(stored.as_bytes()), &Sha256::digest(presented.as_bytes()))
 }
 
 /// Handle for the running server — used to stop it.
@@ -74,6 +112,7 @@ pub async fn start_server(
     let state = DavState {
         db,
         users: Arc::new(Mutex::new(users)),
+        auth_limiter: Arc::new(Mutex::new(AuthLimiter::default())),
     };
 
     let app = Router::new()
@@ -178,59 +217,34 @@ fn authenticate(headers: &HeaderMap, state: &DavState) -> Result<String, Respons
                 .unwrap()
         })?;
 
-    if !auth_header.starts_with("Basic ") {
+    let now = std::time::Instant::now();
+    if state.auth_limiter.lock().unwrap().is_locked(now) {
         return Err(Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .header("WWW-Authenticate", "Basic realm=\"Mail DAV\"")
+            .status(StatusCode::TOO_MANY_REQUESTS)
             .body(Body::empty())
             .unwrap());
     }
 
+    let account_id = check_basic_credentials(auth_header, &state.users.lock().unwrap());
+    state.auth_limiter.lock().unwrap().record(account_id.is_some(), now);
+    account_id.ok_or_else(|| {
+        Response::builder()
+            .status(StatusCode::UNAUTHORIZED)
+            .header("WWW-Authenticate", "Basic realm=\"Mail DAV\"")
+            .body(Body::empty())
+            .unwrap()
+    })
+}
+
+/// Returns the account_id when the Basic credentials match a configured user.
+fn check_basic_credentials(auth_header: &str, users: &HashMap<String, (String, String)>) -> Option<String> {
     use base64::Engine;
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(auth_header.trim_start_matches("Basic "))
-        .map_err(|_| {
-            Response::builder()
-                .status(StatusCode::UNAUTHORIZED)
-                .header("WWW-Authenticate", "Basic realm=\"Mail DAV\"")
-                .body(Body::empty())
-                .unwrap()
-        })?;
-
-    let cred = String::from_utf8(decoded).map_err(|_| {
-        Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .header("WWW-Authenticate", "Basic realm=\"Mail DAV\"")
-            .body(Body::empty())
-            .unwrap()
-    })?;
-
-    let (email, password) = cred.split_once(':').ok_or_else(|| {
-        Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .header("WWW-Authenticate", "Basic realm=\"Mail DAV\"")
-            .body(Body::empty())
-            .unwrap()
-    })?;
-
-    let users = state.users.lock().unwrap();
-    let (stored_pw, account_id) = users.get(&email.to_lowercase()).ok_or_else(|| {
-        Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .header("WWW-Authenticate", "Basic realm=\"Mail DAV\"")
-            .body(Body::empty())
-            .unwrap()
-    })?;
-
-    if stored_pw != password {
-        return Err(Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .header("WWW-Authenticate", "Basic realm=\"Mail DAV\"")
-            .body(Body::empty())
-            .unwrap());
-    }
-
-    Ok(account_id.clone())
+    let encoded = auth_header.strip_prefix("Basic ")?;
+    let decoded = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
+    let cred = String::from_utf8(decoded).ok()?;
+    let (email, password) = cred.split_once(':')?;
+    let (stored_pw, account_id) = users.get(&email.to_lowercase())?;
+    password_matches(stored_pw, password).then(|| account_id.clone())
 }
 
 // ── Well-known redirects ────────────────────────────────
@@ -1241,4 +1255,42 @@ fn make_avatar_color(email: &str) -> String {
     ];
     let hash = email.bytes().fold(0usize, |acc, b| acc.wrapping_add(b as usize));
     colors[hash % colors.len()].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine;
+
+    fn basic(user: &str, pw: &str) -> String {
+        format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pw}")))
+    }
+
+    #[test]
+    fn only_the_exact_password_authenticates() {
+        let users = HashMap::from([("a@example.com".to_string(), ("secret".to_string(), "acc1".to_string()))]);
+        assert_eq!(check_basic_credentials(&basic("A@example.com", "secret"), &users).as_deref(), Some("acc1"));
+        for wrong in ["", "secre", "secret ", "Secret", "secrex"] {
+            assert_eq!(check_basic_credentials(&basic("a@example.com", wrong), &users), None, "{wrong:?}");
+        }
+        assert_eq!(check_basic_credentials(&basic("b@example.com", "secret"), &users), None);
+    }
+
+    #[test]
+    fn repeated_failures_lock_logins_until_the_lockout_ends() {
+        let t0 = std::time::Instant::now();
+        let mut lim = AuthLimiter::default();
+        for _ in 0..MAX_AUTH_FAILURES - 1 {
+            lim.record(false, t0);
+        }
+        assert!(!lim.is_locked(t0));
+        lim.record(true, t0);
+        for _ in 0..MAX_AUTH_FAILURES - 1 {
+            lim.record(false, t0);
+        }
+        assert!(!lim.is_locked(t0), "a success must reset the count");
+        lim.record(false, t0);
+        assert!(lim.is_locked(t0 + AUTH_LOCKOUT / 2));
+        assert!(!lim.is_locked(t0 + AUTH_LOCKOUT));
+    }
 }
