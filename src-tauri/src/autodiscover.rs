@@ -144,15 +144,10 @@ async fn wellknown_autoconfig(domain: &str) -> Result<DiscoveredConfig> {
 
 // ── 4. Microsoft Autodiscover ───────────────────────────
 
-/// Try Microsoft Autodiscover v2 (JSON) — used by Outlook.com, Office 365, Exchange Online.
-/// URL: https://outlook.office365.com/autodiscover/autodiscover.json/v1.0/{email}?Protocol=...
+/// Try Microsoft Autodiscover v2 (JSON) on the mail domain's own host only;
+/// the shared Office 365 endpoint would learn every address being set up.
 async fn ms_autodiscover(domain: &str, email: &str) -> Result<DiscoveredConfig> {
-    // Try the well-known Office 365 endpoint first
     let urls = [
-        format!(
-            "https://outlook.office365.com/autodiscover/autodiscover.json/v1.0/{}?Protocol=Imap",
-            email
-        ),
         format!(
             "https://autodiscover.{}/autodiscover/autodiscover.json/v1.0/{}?Protocol=Imap",
             domain, email
