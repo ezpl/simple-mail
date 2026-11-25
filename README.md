@@ -136,7 +136,7 @@ npm run tauri dev
 npm run tauri build
 ```
 
-The production binary and installer are output to `src-tauri/target/release/bundle/`.
+The production binary and installer are output to `src-tauri/target/release/bundle/`. Build output installers are copied to `Nextcloud\Projects\Installers\simple-mail`.
 
 ## Credential Storage
 
