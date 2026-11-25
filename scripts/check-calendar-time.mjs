@@ -6,7 +6,7 @@
  * Exits non-zero on any failure.
  */
 
-import { draggedStartMinutes, endAfterStartChange, parseTypedTime, parseTypedDate } from '../src/lib/calendarTime.ts';
+import { draggedStartMinutes, endAfterStartChange, parseTypedTime, parseTypedDate, minutesAtY, oneHourFrom } from '../src/lib/calendarTime.ts';
 
 let failed = 0;
 function check(name, actual, expected) {
@@ -46,6 +46,14 @@ check('date 25.11 takes this year', parseTypedDate('25.11', dmy, 2026), [2026, 1
 check('date month first', parseTypedDate('11/25/2026', ['M', 'd', 'y'], 2026), [2026, 11, 25]);
 check('date 31.02 rejected', parseTypedDate('31.02.2026', dmy, 2026), null);
 check('date text rejected', parseTypedDate('tomorrow', dmy, 2026), null);
+
+// A point in a day column snaps down to 15 minutes; a new appointment lasts an hour and ends at midnight at the latest.
+check('position 9:14 snaps down to 9:00', minutesAtY(9 * 48 + 11, 48), 540);
+check('position 9:15 is 9:15', minutesAtY(9 * 48 + 12, 48), 555);
+check('position below the grid stays in the day', minutesAtY(30 * 48, 48), 1425);
+check('one hour from 9:00', oneHourFrom(540), { from: 540, to: 600 });
+check('one hour from 23:00 ends at midnight', oneHourFrom(1380), { from: 1380, to: 1440 });
+check('one hour from 23:30 is cut at midnight', oneHourFrom(1410), { from: 1410, to: 1440 });
 
 if (failed) { console.error(`${failed} failed`); process.exit(1); }
 console.log('calendar time: all checks pass');

@@ -537,7 +537,10 @@
     "calWork": "업무",
     "calBirthdays": "생일",
     "calHolidays": "공휴일",
-    "weekNumber": "{number}주차"
+    "weekNumber": "{number}주차",
+    "timeGrid": "시간 표",
+    "selectedPeriod": "선택됨: {date} {start}~{end}",
+    "focusedSlot": "{date} {time}"
   },
   "datePicker": {
     "selectDate": "날짜 선택",

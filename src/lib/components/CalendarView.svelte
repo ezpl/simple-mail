@@ -13,7 +13,7 @@
     weekdayNames,
     weekNumber,
   } from '$lib/utils';
-  import { draggedStartMinutes, endAfterStartChange } from '$lib/calendarTime';
+  import { draggedStartMinutes, endAfterStartChange, minutesAtY, oneHourFrom } from '$lib/calendarTime';
   import { flushSync } from 'svelte';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { t, locale } from '$lib/i18n/index.svelte';
@@ -57,6 +57,7 @@
   }
 
   const HOUR_HEIGHT = 48;
+  const SLOT_MINUTES = 15;
   const START_HOUR = 0;
   const END_HOUR = 24;
   const hours = Array.from({ length: END_HOUR - START_HOUR }, (_, i) => i + START_HOUR);
@@ -479,16 +480,94 @@
   // null means nothing selected; minutes=null means date-only (month view)
   let selectedSlot = $state<{ date: Date; minutes: number | null } | null>(null);
 
+  // ── Selected period: dragged over empty space or extended with Shift+Up/Down, one day column only ──
+  let selection = $state<{ date: Date; anchor: number; from: number; to: number } | null>(null);
+  let selectionDrag: { date: Date; anchor: number; y: number; moved: boolean } | null = null;
+  let clearSelectionTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function columnMinutes(e: MouseEvent, col: HTMLElement): number {
+    // getBoundingClientRect().top is already scroll-adjusted (viewport coords)
+    return minutesAtY(e.clientY - col.getBoundingClientRect().top, HOUR_HEIGHT);
+  }
+
+  function selectBetween(date: Date, anchor: number, slot: number) {
+    selection = { date, anchor, from: Math.min(anchor, slot), to: Math.max(anchor, slot) + SLOT_MINUTES };
+  }
+
+  function inSelection(date: Date, minutes: number): boolean {
+    return !!selection && isSameDay(selection.date, date) && minutes >= selection.from && minutes < selection.to;
+  }
+
+  export function clearSelection(): boolean {
+    if (!selection) return false;
+    selection = null;
+    return true;
+  }
+
+  function startSelect(e: PointerEvent, day: Date) {
+    if (e.button !== 0 || (e.target as HTMLElement).closest('.event-block')) return;
+    const col = e.currentTarget as HTMLElement;
+    selectionDrag = { date: day, anchor: columnMinutes(e, col), y: e.clientY, moved: false };
+    const move = (ev: PointerEvent) => {
+      if (!selectionDrag) return;
+      if (!selectionDrag.moved && Math.abs(ev.clientY - selectionDrag.y) < 4) return;
+      selectionDrag.moved = true;
+      selectBetween(selectionDrag.date, selectionDrag.anchor, columnMinutes(ev, col));
+    };
+    const finish = (ev: Event) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('keydown', escape, true);
+      if (selectionDrag?.moved && ev.type === 'pointerup') swallowNextClick();
+      selectionDrag = null;
+    };
+    const escape = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      selection = null;
+      finish(ev);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('keydown', escape, true);
+  }
+
   function handleDayColumnClick(e: MouseEvent, day: Date) {
     const target = e.target as HTMLElement;
     if (target.closest('.event-block')) return;
-    const col = e.currentTarget as HTMLElement;
-    // getBoundingClientRect().top is already scroll-adjusted (viewport coords)
-    const y = e.clientY - col.getBoundingClientRect().top;
-    const rawMinutes = (y / HOUR_HEIGHT) * 60;
-    const snapped = Math.round(rawMinutes / 30) * 30;
-    const minutes = Math.max(0, Math.min(snapped, 23 * 60 + 30));
+    const minutes = columnMinutes(e, e.currentTarget as HTMLElement);
     selectedSlot = { date: day, minutes };
+    // A click inside the selection may be the first half of a double-click that uses it.
+    clearTimeout(clearSelectionTimer);
+    if (e.detail === 1 && inSelection(day, minutes)) clearSelectionTimer = setTimeout(() => (selection = null), 400);
+    else if (e.detail === 1) selection = null;
+  }
+
+  function handleDayColumnDblClick(e: MouseEvent, day: Date) {
+    if ((e.target as HTMLElement).closest('.event-block')) return;
+    clearTimeout(clearSelectionTimer);
+    createAt(day, columnMinutes(e, e.currentTarget as HTMLElement));
+  }
+
+  function atMinutes(day: Date, minutes: number): Date {
+    return new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, minutes);
+  }
+
+  let gridStatus = $derived.by(() => {
+    const longDay = (d: Date) => formatRegional(d, { weekday: 'long', day: 'numeric', month: 'long' });
+    if (selection) {
+      return t('calendar.selectedPeriod', { date: longDay(selection.date), start: formatTime(atMinutes(selection.date, selection.from)), end: formatTime(atMinutes(selection.date, selection.to)) });
+    }
+    if (selectedSlot?.minutes != null) return t('calendar.focusedSlot', { date: longDay(selectedSlot.date), time: formatTime(atMinutes(selectedSlot.date, selectedSlot.minutes)) });
+    return '';
+  });
+
+  /** Double-click and Enter both land here: the selected period when `minutes` falls inside it, otherwise one hour from `minutes`. */
+  function createAt(date: Date, minutes: number) {
+    const range = inSelection(date, minutes) ? { from: selection!.from, to: selection!.to } : oneHourFrom(minutes);
+    selectedSlot = { date, minutes };
+    openNewEvent({ date, ...range });
   }
 
   function handleMonthCellClick(e: MouseEvent, day: Date) {
@@ -815,17 +894,14 @@
     }
   }
 
-  function openNewEvent() {
+  function openNewEvent(range?: { date: Date; from: number; to: number }) {
     editingEventId = null;
-    const d = selectedSlot?.date ?? currentDate;
-    const startMin = selectedSlot?.minutes ?? 9 * 60;
-    const endMin   = Math.min(startMin + 60, 23 * 60 + 30);
-    const sh = Math.floor(startMin / 60), sm = startMin % 60;
-    const eh = Math.floor(endMin / 60),   em = endMin % 60;
-    evDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    evStartTime = `${String(sh).padStart(2, '0')}:${String(sm).padStart(2, '0')}`;
-    evEndTime   = `${String(eh).padStart(2, '0')}:${String(em).padStart(2, '0')}`;
-    evEndDays = 0;
+    const d = range?.date ?? selectedSlot?.date ?? currentDate;
+    const { from, to } = range ?? oneHourFrom(selectedSlot?.minutes ?? 9 * 60);
+    evDate = dayKey(d);
+    evStartTime = fromMinutes(from);
+    evEndTime = fromMinutes(to % 1440);
+    evEndDays = Math.floor(to / 1440);
     evTitle = '';
     evLocation = '';
     evDescription = '';
@@ -955,6 +1031,7 @@
     };
 
     onSaveEvent?.(ev);
+    if (!editingEventId) selection = null;
     showEventModal = false;
   }
 
@@ -1046,7 +1123,7 @@
     }
   }
 
-  export function navigateMainCal(key: string): void {
+  export function navigateMainCal(key: string, shift = false): void {
     if (viewMode === 'month') {
       if (key === 'Enter') {
         const first = getMonthEventsForDay(currentDate)[0];
@@ -1064,21 +1141,24 @@
     // Day / Week mode: navigate time slots
     const slotDate = selectedSlot?.date ?? new Date(currentDate);
     const slotMin  = selectedSlot?.minutes ?? 9 * 60;
+    // Enter does what a double-click at the focused slot does: open the event there, otherwise create one.
     if (key === 'Enter') {
+      const focusedBlock = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.event-block, .all-day-event');
+      if (focusedBlock) { focusedBlock.click(); return; }
+      if (selection) { createAt(selection.date, selection.from); return; }
       const first = getEventsForDay(slotDate).find(e => {
         const startMin = e.start.getHours() * 60 + e.start.getMinutes();
         const endMin   = e.end.getHours() * 60 + e.end.getMinutes();
-        return startMin < slotMin + 30 && endMin > slotMin;
+        return startMin < slotMin + SLOT_MINUTES && endMin > slotMin;
       });
       if (first) selectedEvent = first;
+      else createAt(slotDate, slotMin);
       return;
     }
-    if (key === 'ArrowUp') {
-      const m = Math.max(0, slotMin - 30);
-      selectedSlot = { date: slotDate, minutes: m };
-      scrollSlotIntoView(m);
-    } else if (key === 'ArrowDown') {
-      const m = Math.min(23 * 60 + 30, slotMin + 30);
+    if (key === 'ArrowUp' || key === 'ArrowDown') {
+      const m = Math.max(0, Math.min(24 * 60 - SLOT_MINUTES, slotMin + (key === 'ArrowUp' ? -SLOT_MINUTES : SLOT_MINUTES)));
+      if (shift) selectBetween(slotDate, selection && isSameDay(selection.date, slotDate) ? selection.anchor : slotMin, m);
+      else selection = null;
       selectedSlot = { date: slotDate, minutes: m };
       scrollSlotIntoView(m);
     } else if (key === 'ArrowLeft' || key === 'ArrowRight') {
@@ -1086,6 +1166,7 @@
       d.setDate(d.getDate() + (key === 'ArrowLeft' ? -1 : 1));
       currentDate = d;
       selectedSlot = { date: d, minutes: slotMin };
+      selection = null;
     }
   }
 
@@ -1518,7 +1599,8 @@
               {/each}
             </div>
 
-            <div class="day-columns">
+            <div class="day-columns" role="region" aria-label={t('calendar.timeGrid')} aria-describedby="cal-grid-status">
+              <div id="cal-grid-status" class="visually-hidden" aria-live="polite">{gridStatus}</div>
               {#each hours as hour}
                 <div class="hour-line" style="top: {hour * HOUR_HEIGHT}px"></div>
                 <div class="half-hour-line" style="top: {hour * HOUR_HEIGHT + HOUR_HEIGHT / 2}px"></div>
@@ -1526,12 +1608,14 @@
 
               {#each viewMode === 'day' ? [currentDate] : weekDays as day}
                 {@const isWeekday = day.getDay() >= 1 && day.getDay() <= 5}
-                <!-- svelte-ignore a11y_click_events_have_key_events -->
+                <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
                 <div
                   class="day-column"
                   class:today={isSameDay(day, today)}
                   data-drop-day={dayKey(day)}
+                  onpointerdown={(e) => startSelect(e, day)}
                   onclick={(e) => handleDayColumnClick(e, day)}
+                  ondblclick={(e) => handleDayColumnDblClick(e, day)}
                 >
                   {#if viewMode === 'week' && !isWeekday}
                     <div class="non-working-shade" style="top: 0; bottom: 0"></div>
@@ -1542,8 +1626,14 @@
                   {#if selectedSlot && isSameDay(selectedSlot.date, day) && selectedSlot.minutes !== null}
                     <div
                       class="slot-highlight"
-                      style="top: {(selectedSlot.minutes / 60) * HOUR_HEIGHT}px; height: {HOUR_HEIGHT}px"
+                      style="top: {(selectedSlot.minutes / 60) * HOUR_HEIGHT}px; height: {HOUR_HEIGHT * SLOT_MINUTES / 60}px"
                     ></div>
+                  {/if}
+                  {#if selection && isSameDay(selection.date, day)}
+                    <div
+                      class="selection-block"
+                      style="top: {(selection.from / 60) * HOUR_HEIGHT}px; height: {((selection.to - selection.from) / 60) * HOUR_HEIGHT}px"
+                    >{formatTimeRange(atMinutes(day, selection.from), atMinutes(day, selection.to))}</div>
                   {/if}
                   {#each layoutEventsForDay(getEventsForDay(day)) as { event, column, totalColumns }}
                     <button
@@ -2414,6 +2504,30 @@
 
   .day-column.today {
     background: rgba(0, 120, 212, 0.03);
+  }
+
+  .selection-block {
+    position: absolute;
+    left: 0;
+    right: 0;
+    padding: 2px 6px;
+    font-size: 11px;
+    color: var(--text-primary);
+    background: color-mix(in srgb, var(--accent) 25%, transparent);
+    border: 1px solid var(--accent-active);
+    border-radius: 4px;
+    pointer-events: none;
+    z-index: 1;
+    overflow: hidden;
+  }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .slot-highlight {

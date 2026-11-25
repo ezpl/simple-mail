@@ -538,7 +538,10 @@
     "calWork": "工作",
     "calBirthdays": "生日",
     "calHolidays": "节假日",
-    "weekNumber": "第 {number} 周"
+    "weekNumber": "第 {number} 周",
+    "timeGrid": "时间网格",
+    "selectedPeriod": "已选择：{date} {start} 至 {end}",
+    "focusedSlot": "{date} {time}"
   },
   "datePicker": {
     "selectDate": "选择日期",

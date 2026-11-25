@@ -537,7 +537,10 @@
     "calWork": "Travail",
     "calBirthdays": "Anniversaires",
     "calHolidays": "Jours fériés",
-    "weekNumber": "Semaine {number}"
+    "weekNumber": "Semaine {number}",
+    "timeGrid": "Grille horaire",
+    "selectedPeriod": "Sélection : {date}, de {start} à {end}",
+    "focusedSlot": "{date}, {time}"
   },
   "datePicker": {
     "selectDate": "Sélectionner une date",

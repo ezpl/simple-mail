@@ -37,6 +37,16 @@ export function endAfterStartChange(oldStart: number, oldEnd: number, newStart: 
   return newStart + Math.max(0, oldEnd - oldStart);
 }
 
+/** Slot start for a point `y` px down a day column, snapped down to `snap` minutes. */
+export function minutesAtY(y: number, hourHeight: number, snap = 15): number {
+  return Math.max(0, Math.min(24 * 60 - snap, Math.floor((y / hourHeight) * 60 / snap) * snap));
+}
+
+/** A new appointment of one hour from `start`, ending at midnight at the latest. */
+export function oneHourFrom(start: number): { from: number; to: number } {
+  return { from: start, to: Math.min(start + 60, 24 * 60) };
+}
+
 /** Start of an event dragged `deltaPx` down the grid, snapped to `snap` minutes, end kept inside the day. */
 export function draggedStartMinutes(startMinutes: number, deltaPx: number, hourHeight: number, durationMinutes: number, snap = 15): number {
   const snapped = Math.round((startMinutes + (deltaPx / hourHeight) * 60) / snap) * snap;

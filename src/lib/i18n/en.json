@@ -544,7 +544,10 @@
     "calWork": "Work",
     "calBirthdays": "Birthdays",
     "calHolidays": "Holidays",
-    "weekNumber": "Week {number}"
+    "weekNumber": "Week {number}",
+    "timeGrid": "Time grid",
+    "selectedPeriod": "Selected {date}, {start} to {end}",
+    "focusedSlot": "{date}, {time}"
   },
   "datePicker": {
     "selectDate": "Select a date",

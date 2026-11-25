@@ -788,6 +788,7 @@
         // ── Escape: exit calendar inner pane ──
         if (e.key === 'Escape' && !calendarViewRef?.hasDetailModal()) {
             e.preventDefault();
+            if (calendarViewRef?.clearSelection()) return;
             focusedPane = 'cal-sidebar';
             calInnerPane = 'none';
             return;
@@ -890,7 +891,7 @@
           e.stopPropagation();
           // Inner pane navigation - forward to CalendarView
           if (calInnerPane === 'cal-mini-inner') { calendarViewRef?.navigateMiniCal(e.key); return; }
-          if (calInnerPane === 'cal-main-inner' && !searchQuery.trim()) { calendarViewRef?.navigateMainCal(e.key); return; }
+          if (calInnerPane === 'cal-main-inner' && !searchQuery.trim()) { calendarViewRef?.navigateMainCal(e.key, e.shiftKey); return; }
           if (focusedPane === 'cal-sidebar') {
             if (e.key === 'ArrowLeft') {
                 calInnerPane = 'none';
@@ -3264,7 +3265,7 @@
   let contactsFocusedPane = $state<'nav' | 'list' | 'detail' | null>('list');
   let contactsRequestFocusPane = $state<'nav' | 'list' | 'detail' | 'none' | null>(null);
   let contactsViewRef = $state<{ navigateArrow: (key: string) => void; emailSelected: () => void; meetSelected: () => void; callSelected: () => void; toggleSelectedFavorite: () => void; toggleShowMuted: () => void } | null>(null);
-  let calendarViewRef = $state<{ navigateCalList: (key: string) => 'at-top' | 'at-bottom' | 'moved'; navigateMiniCal: (key: string) => void; navigateMainCal: (key: string) => void; goToToday: () => void; focusSearchResults: () => void; navigateSearchResults: (key: string) => boolean; toggleFocusedCalListItem: () => boolean; editSearchSelectedEvent: () => void; deleteSearchSelectedEvent: () => void; joinMeeting: () => boolean; hasDetailModal: () => boolean } | null>(null);
+  let calendarViewRef = $state<{ navigateCalList: (key: string) => 'at-top' | 'at-bottom' | 'moved'; navigateMiniCal: (key: string) => void; navigateMainCal: (key: string, shift?: boolean) => void; clearSelection: () => boolean; goToToday: () => void; focusSearchResults: () => void; navigateSearchResults: (key: string) => boolean; toggleFocusedCalListItem: () => boolean; editSearchSelectedEvent: () => void; deleteSearchSelectedEvent: () => void; joinMeeting: () => boolean; hasDetailModal: () => boolean } | null>(null);
   let messageListRef = $state<{ cycleInboxTab: () => boolean } | null>(null);
   let readingPaneRef = $state<{ focus: () => void; scroll: (delta: number) => void; toggleHeaders: () => void } | null>(null);
   let composePaneRef = $state<{ focus: () => void; insertAiDraft: (html: string) => void } | null>(null);

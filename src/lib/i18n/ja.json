@@ -537,7 +537,10 @@
     "calWork": "仕事",
     "calBirthdays": "誕生日",
     "calHolidays": "祝日",
-    "weekNumber": "第 {number} 週"
+    "weekNumber": "第 {number} 週",
+    "timeGrid": "時間グリッド",
+    "selectedPeriod": "選択中: {date} {start}～{end}",
+    "focusedSlot": "{date} {time}"
   },
   "datePicker": {
     "selectDate": "日付を選択",
