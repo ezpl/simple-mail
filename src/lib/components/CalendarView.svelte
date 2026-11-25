@@ -13,7 +13,7 @@
     weekdayNames,
     weekNumber,
   } from '$lib/utils';
-  import { draggedStartMinutes } from '$lib/calendarTime';
+  import { draggedStartMinutes, endAfterStartChange } from '$lib/calendarTime';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { t, locale } from '$lib/i18n/index.svelte';
   import { firstDayOfWeek, firstWeekRule, showWeekNumbers, formatLocale } from '$lib/regional.svelte';
@@ -609,6 +609,25 @@
   let evDate = $state('');
   let evStartTime = $state('09:00');
   let evEndTime = $state('10:00');
+  /** Whole days from the start date to the end date; the form has one date field, so a multi-day span lives here. */
+  let evEndDays = $state(0);
+
+  const toMinutes = (hhmm: string) => { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; };
+  const fromMinutes = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+
+  /** A new start time moves the end by the same amount, so the duration standing now is kept. */
+  function setStartTime(v: string) {
+    const end = endAfterStartChange(toMinutes(evStartTime), evEndDays * 1440 + toMinutes(evEndTime), toMinutes(v));
+    evStartTime = v;
+    evEndDays = Math.floor(end / 1440);
+    evEndTime = fromMinutes(end % 1440);
+  }
+
+  let evEndDate = $derived.by(() => {
+    if (!evDate) return null;
+    const [y, m, d] = evDate.split('-').map(Number);
+    return new Date(y, m - 1, d + evEndDays);
+  });
   let evLocation = $state('');
   let evDescription = $state('');
   let evCalendarId = $state('');
@@ -805,6 +824,7 @@
     evDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     evStartTime = `${String(sh).padStart(2, '0')}:${String(sm).padStart(2, '0')}`;
     evEndTime   = `${String(eh).padStart(2, '0')}:${String(em).padStart(2, '0')}`;
+    evEndDays = 0;
     evTitle = '';
     evLocation = '';
     evDescription = '';
@@ -830,6 +850,9 @@
     evStartTime = `${String(s.getHours()).padStart(2, '0')}:${String(s.getMinutes()).padStart(2, '0')}`;
     const e = event.end;
     evEndTime = `${String(e.getHours()).padStart(2, '0')}:${String(e.getMinutes()).padStart(2, '0')}`;
+    // An all-day end at the next midnight belongs to the day before.
+    const endDay = event.isAllDay ? new Date(e.getTime() - 1) : e;
+    evEndDays = Math.max(0, Math.round((new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate()).getTime() - new Date(s.getFullYear(), s.getMonth(), s.getDate()).getTime()) / 86400000));
     evTitle = event.title;
     evLocation = event.location ?? '';
     evDescription = event.description ?? '';
@@ -894,7 +917,7 @@
     const [sh, sm] = evStartTime.split(':').map(Number);
     const [eh, em] = evEndTime.split(':').map(Number);
     const start = new Date(y, m - 1, d, evIsAllDay ? 0 : sh, evIsAllDay ? 0 : sm);
-    const end = new Date(y, m - 1, d, evIsAllDay ? 23 : eh, evIsAllDay ? 59 : em);
+    const end = new Date(y, m - 1, d + evEndDays, evIsAllDay ? 23 : eh, evIsAllDay ? 59 : em);
     const cat = categories.find((c) => c.id === evCalendarId);
 
     // Auto-set yearly recurrence for birthday/anniversary calendars
@@ -1679,10 +1702,10 @@
           <div class="ev-time-row">
             <div class="ev-field ev-field-half">
               <label class="ev-label" for="ev-start">{t('calendar.start')}</label>
-              <TimePicker id="ev-start" bind:value={evStartTime} />
+              <TimePicker id="ev-start" bind:value={() => evStartTime, setStartTime} />
             </div>
             <div class="ev-field ev-field-half">
-              <label class="ev-label" for="ev-end">{t('calendar.end')}</label>
+              <label class="ev-label" for="ev-end">{t('calendar.end')}{#if evEndDays > 0 && evEndDate}{` · ${formatShortDate(evEndDate)}`}{/if}</label>
               <TimePicker id="ev-end" bind:value={evEndTime} />
             </div>
           </div>
