@@ -13,6 +13,7 @@
     weekdayNames,
     weekNumber,
   } from '$lib/utils';
+  import { draggedStartMinutes } from '$lib/calendarTime';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { t, locale } from '$lib/i18n/index.svelte';
   import { firstDayOfWeek, firstWeekRule, showWeekNumbers, formatLocale } from '$lib/regional.svelte';
@@ -84,7 +85,10 @@
   });
 
   let filteredEvents = $derived(
-    events.filter((e) => visibleCategories.includes(e.calendarId))
+    events.filter((e) => visibleCategories.includes(e.calendarId)).map((e) => {
+      const moved = drag?.moved && !drag.cancelled && drag.id === e.id ? drag : pendingMoves[e.id];
+      return moved ? { ...e, start: moved.start, end: moved.end } : e;
+    })
   );
 
   // ── Search results ──
@@ -491,6 +495,83 @@
     if (target.closest('.month-event-pill')) return;
     currentDate = day;
     selectedSlot = null;
+  }
+
+  // ── Drag an event to a new time or day ──
+  // Recurring events are not dragged: the edit path saves the whole series, with no single-occurrence edit.
+  type DragKind = 'timed' | 'allDay' | 'month';
+  let drag = $state<{
+    id: string; kind: DragKind; x: number; y: number; origStart: Date; origEnd: Date;
+    start: Date; end: Date; moved: boolean; cancelled: boolean;
+  } | null>(null);
+  /** Dropped events shown at their new place until the saved copy comes back from the server. */
+  let pendingMoves = $state<Record<string, { start: Date; end: Date }>>({});
+
+  $effect(() => {
+    for (const [id, m] of Object.entries(pendingMoves)) {
+      const e = events.find((ev) => ev.id === id);
+      if (!e || e.start.getTime() === m.start.getTime()) delete pendingMoves[id];
+    }
+  });
+
+  function dayKey(d: Date): string {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function startDrag(e: PointerEvent, event: CalendarEvent, kind: DragKind) {
+    if (e.button !== 0 || event.recurrence) return;
+    drag = { id: event.id, kind, x: e.clientX, y: e.clientY, origStart: event.start, origEnd: event.end, start: event.start, end: event.end, moved: false, cancelled: false };
+    window.addEventListener('pointermove', moveDrag);
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('keydown', dragKeydown, true);
+  }
+
+  function moveDrag(e: PointerEvent) {
+    if (!drag || drag.cancelled) return;
+    if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) return;
+    const key = (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)?.closest<HTMLElement>('[data-drop-day]')?.dataset.dropDay;
+    const [y, m, d] = key ? key.split('-').map(Number) : [drag.start.getFullYear(), drag.start.getMonth() + 1, drag.start.getDate()];
+    const o = drag.origStart;
+    const duration = drag.origEnd.getTime() - o.getTime();
+    const start = drag.kind === 'timed'
+      ? new Date(y, m - 1, d, 0, draggedStartMinutes(o.getHours() * 60 + o.getMinutes(), e.clientY - drag.y, HOUR_HEIGHT, duration / 60000))
+      : new Date(y, m - 1, d, o.getHours(), o.getMinutes(), o.getSeconds());
+    drag.start = start;
+    drag.end = new Date(start.getTime() + duration);
+    drag.moved = true;
+  }
+
+  function endDrag() {
+    const d = drag;
+    stopDrag();
+    if (!d?.moved) return;
+    swallowNextClick();
+    if (d.cancelled || d.start.getTime() === d.origStart.getTime()) return;
+    const original = events.find((ev) => ev.id === d.id);
+    if (!original) return;
+    pendingMoves[d.id] = { start: d.start, end: d.end };
+    onSaveEvent?.({ ...original, start: d.start, end: d.end });
+  }
+
+  function dragKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || !drag) return;
+    e.preventDefault();
+    e.stopPropagation();
+    drag.cancelled = true;
+  }
+
+  function stopDrag() {
+    drag = null;
+    window.removeEventListener('pointermove', moveDrag);
+    window.removeEventListener('pointerup', endDrag);
+    window.removeEventListener('keydown', dragKeydown, true);
+  }
+
+  /** The click that ends a drag neither opens the event nor selects a slot. */
+  function swallowNextClick() {
+    const stop = (ev: Event) => { ev.stopPropagation(); ev.preventDefault(); };
+    window.addEventListener('click', stop, { capture: true, once: true });
+    setTimeout(() => window.removeEventListener('click', stop, true), 0);
   }
 
   // Auto-scroll Day/Week view to earliest event or 6 AM (minus 15 min gap)
@@ -1328,6 +1409,7 @@
               class:other-month={day.getMonth() !== currentDate.getMonth()}
               class:today={isSameDay(day, today)}
               class:selected={isSameDay(day, currentDate)}
+              data-drop-day={dayKey(day)}
               onclick={(e) => handleMonthCellClick(e, day)}
             >
               {#if showWeekNumbers() && i % 7 === 0}
@@ -1338,6 +1420,8 @@
                 {#each getMonthEventsForDay(day).slice(0, 3) as event}
                   <button
                     class="month-event-pill"
+                    class:dragging={drag?.moved && drag.id === event.id}
+                    onpointerdown={(e) => startDrag(e, event, 'month')}
                     style="background: {event.color}80; color: var(--text-primary); border-left: 4px solid {event.color};"
                     onclick={() => (selectedEvent = event)}
                     data-tooltip={event.title}
@@ -1376,10 +1460,12 @@
         <div class="all-day-row">
           <div class="time-gutter-header"></div>
           {#each viewMode === 'day' ? [currentDate] : weekDays as day}
-            <div class="all-day-cell">
+            <div class="all-day-cell" data-drop-day={dayKey(day)}>
               {#each getAllDayEventsForDay(day) as event}
                 <button
                   class="all-day-event"
+                  class:dragging={drag?.moved && drag.id === event.id}
+                  onpointerdown={(e) => startDrag(e, event, 'allDay')}
                   style="background: {event.color}80; color: var(--text-primary); border-left: 4px solid {event.color};"
                   onclick={() => (selectedEvent = event)}
                   data-tooltip={event.title}
@@ -1417,6 +1503,7 @@
                 <div
                   class="day-column"
                   class:today={isSameDay(day, today)}
+                  data-drop-day={dayKey(day)}
                   onclick={(e) => handleDayColumnClick(e, day)}
                 >
                   {#if viewMode === 'week' && !isWeekday}
@@ -1434,6 +1521,8 @@
                   {#each layoutEventsForDay(getEventsForDay(day)) as { event, column, totalColumns }}
                     <button
                       class="event-block"
+                      class:dragging={drag?.moved && drag.id === event.id}
+                      onpointerdown={(e) => startDrag(e, event, 'timed')}
                       style={getEventStyle(event, column, totalColumns)}
                       onclick={() => (selectedEvent = event)}
                       data-tooltip={getEventTooltip(event)}
@@ -1441,7 +1530,9 @@
                       aria-label={event.title}
                     >
                       <span class="event-title">{event.title}</span>
-                      {#if event.location}
+                      {#if drag?.moved && drag.id === event.id}
+                        <span class="event-location">{formatTimeRange(event.start, event.end)}</span>
+                      {:else if event.location}
                         <span class="event-location">{event.location}</span>
                       {/if}
                     </button>
@@ -2327,6 +2418,13 @@
   .event-block:hover {
     filter: brightness(0.92);
     z-index: 999;
+  }
+
+  .event-block, .all-day-event, .month-event-pill { touch-action: none; user-select: none; }
+  .event-block.dragging, .all-day-event.dragging, .month-event-pill.dragging {
+    cursor: grabbing;
+    opacity: 0.85;
+    z-index: 1000;
   }
 
   .event-title {
