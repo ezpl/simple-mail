@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from '$lib/i18n/index.svelte';
+  import { formatTime } from '$lib/utils';
 
   interface Props {
     value: string;   // HH:MM (24-hour), bindable
@@ -24,9 +25,7 @@
   function fmt(v: string): string {
     if (!v) return '';
     const [h, m] = v.split(':').map(Number);
-    const ampm = h >= 12 ? t('timePicker.pm') : t('timePicker.am');
-    const h12  = h % 12 || 12;
-    return `${h12}:${String(m).padStart(2,'0')} ${ampm}`;
+    return formatTime(new Date(2024, 0, 1, h, m));
   }
 
   function toggle() {

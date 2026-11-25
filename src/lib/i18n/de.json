@@ -355,7 +355,21 @@
     "discoverFailed": "Servereinstellungen konnten nicht automatisch ermittelt werden.",
     "discoverSuccess": "Servereinstellungen automatisch ausgefüllt von {source}.",
     "invalidEmail": "Bitte gültige E-Mail-Adresse eingeben.",
-    "saveFailed": "Speichern fehlgeschlagen: {error}"
+    "saveFailed": "Speichern fehlgeschlagen: {error}",
+    "dateAndTime": "Datum und Uhrzeit",
+    "dateFormat": "Datumsformat",
+    "timeFormat": "Zeitformat",
+    "time12": "12-Stunden-Format ({example})",
+    "time24": "24-Stunden-Format ({example})",
+    "calendarView": "Kalenderansicht",
+    "firstDayOfWeek": "Erster Wochentag",
+    "firstWeekOfYear": "Erste Woche des Jahres",
+    "firstWeekJanuary1": "Beginnt am 1. Januar",
+    "firstWeekFull": "Erste volle Woche",
+    "firstWeekFourDays": "Erste Woche mit mindestens vier Tagen",
+    "showWeekNumbers": "Kalenderwochen anzeigen",
+    "useComputerSetting": "Computereinstellung verwenden",
+    "computerSetting": "Computereinstellung: {value}"
   },
   "contacts": {
     "toggleMuted": "Stummgeschaltete Kontakte umschalten",
@@ -522,37 +536,17 @@
     "calPersonal": "Kalender",
     "calWork": "Arbeit",
     "calBirthdays": "Geburtstage",
-    "calHolidays": "Feiertage"
+    "calHolidays": "Feiertage",
+    "weekNumber": "Woche {number}"
   },
   "datePicker": {
     "selectDate": "Datum auswählen",
     "datePicker": "Datumsauswahl",
     "previousMonth": "Vorheriger Monat",
-    "nextMonth": "Nächster Monat",
-    "month0": "Januar",
-    "month1": "Februar",
-    "month2": "März",
-    "month3": "April",
-    "month4": "Mai",
-    "month5": "Juni",
-    "month6": "Juli",
-    "month7": "August",
-    "month8": "September",
-    "month9": "Oktober",
-    "month10": "November",
-    "month11": "Dezember",
-    "weekday0": "So",
-    "weekday1": "Mo",
-    "weekday2": "Di",
-    "weekday3": "Mi",
-    "weekday4": "Do",
-    "weekday5": "Fr",
-    "weekday6": "Sa"
+    "nextMonth": "Nächster Monat"
   },
   "timePicker": {
-    "selectTime": "Uhrzeit auswählen",
-    "am": "AM",
-    "pm": "PM"
+    "selectTime": "Uhrzeit auswählen"
   },
   "activity": {
     "receiving": "Empfange von {host} · {account}",

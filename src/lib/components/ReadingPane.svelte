@@ -1,13 +1,13 @@
 <script lang="ts">
   import type { Email } from '$lib/types';
-  import { formatFullDate } from '$lib/utils';
+  import { formatFullDate, formatRegional, formatTime } from '$lib/utils';
   import { isCalendarAttachment, shouldForceSaveAs } from '$lib/utils/attachments';
   import { ensureReadableTextColors } from '$lib/readableColors';
   import { buildMailDocument, hasRemoteContent, isHtmlDocument, unwrapHtmlDocument } from '$lib/emailBody';
   import { escapeHtml, sanitizeMailHtml } from '$lib/sanitizeHtml';
   import { beginRenderTrace, installRenderTraceConsole, DISABLED_TRACE, type RenderTrace } from '$lib/renderTrace';
   import { open } from '@tauri-apps/plugin-shell';
-  import { locale, t } from '$lib/i18n/index.svelte';
+  import { t } from '$lib/i18n/index.svelte';
 
   interface Props {
     email: Email | null;
@@ -632,8 +632,8 @@
           </svg>
           {#if repliedDate}
             {t('readingPane.repliedAt', {
-              time: repliedDate.toLocaleTimeString(locale(), { hour: 'numeric', minute: '2-digit' }),
-              date: repliedDate.toLocaleDateString(locale(), { month: 'long', day: 'numeric', year: 'numeric' })
+              time: formatTime(repliedDate),
+              date: formatRegional(repliedDate, { month: 'long', day: 'numeric', year: 'numeric' })
             })}
           {:else}
             {t('readingPane.replied')}

@@ -355,7 +355,21 @@
     "discoverFailed": "Impossible de découvrir automatiquement les paramètres du serveur.",
     "discoverSuccess": "Paramètres du serveur remplis automatiquement depuis {source}.",
     "invalidEmail": "Veuillez saisir une adresse e-mail valide.",
-    "saveFailed": "Échec de l'enregistrement : {error}"
+    "saveFailed": "Échec de l'enregistrement : {error}",
+    "dateAndTime": "Date et heure",
+    "dateFormat": "Format de date",
+    "timeFormat": "Format d'heure",
+    "time12": "Horloge de 12 heures ({example})",
+    "time24": "Horloge de 24 heures ({example})",
+    "calendarView": "Affichage du calendrier",
+    "firstDayOfWeek": "Premier jour de la semaine",
+    "firstWeekOfYear": "Première semaine de l'année",
+    "firstWeekJanuary1": "Commence le 1er janvier",
+    "firstWeekFull": "Première semaine complète",
+    "firstWeekFourDays": "Première semaine d’au moins quatre jours",
+    "showWeekNumbers": "Afficher les numéros de semaine",
+    "useComputerSetting": "Utiliser le paramètre de l'ordinateur",
+    "computerSetting": "Paramètre de l'ordinateur : {value}"
   },
   "contacts": {
     "toggleMuted": "Afficher/masquer les contacts en sourdine",
@@ -522,37 +536,17 @@
     "calPersonal": "Calendrier",
     "calWork": "Travail",
     "calBirthdays": "Anniversaires",
-    "calHolidays": "Jours fériés"
+    "calHolidays": "Jours fériés",
+    "weekNumber": "Semaine {number}"
   },
   "datePicker": {
     "selectDate": "Sélectionner une date",
     "datePicker": "Sélecteur de date",
     "previousMonth": "Mois précédent",
-    "nextMonth": "Mois suivant",
-    "month0": "Janvier",
-    "month1": "Février",
-    "month2": "Mars",
-    "month3": "Avril",
-    "month4": "Mai",
-    "month5": "Juin",
-    "month6": "Juillet",
-    "month7": "Août",
-    "month8": "Septembre",
-    "month9": "Octobre",
-    "month10": "Novembre",
-    "month11": "Décembre",
-    "weekday0": "Di",
-    "weekday1": "Lu",
-    "weekday2": "Ma",
-    "weekday3": "Me",
-    "weekday4": "Je",
-    "weekday5": "Ve",
-    "weekday6": "Sa"
+    "nextMonth": "Mois suivant"
   },
   "timePicker": {
-    "selectTime": "Sélectionner une heure",
-    "am": "AM",
-    "pm": "PM"
+    "selectTime": "Sélectionner une heure"
   },
   "activity": {
     "receiving": "Réception depuis {host} · {account}",

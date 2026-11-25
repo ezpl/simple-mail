@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { getMonthGrid, isSameDay } from '$lib/utils';
+  import { getMonthGrid, isSameDay, formatShortDate, formatMonthYear, weekdayNames } from '$lib/utils';
   import { t } from '$lib/i18n/index.svelte';
+  import { firstDayOfWeek } from '$lib/regional.svelte';
 
   interface Props {
     value: string;      // YYYY-MM-DD, bindable
@@ -20,13 +21,7 @@
 
   // Parse value to a local-midnight Date so there are no UTC-offset surprises
   let selected = $derived(value ? new Date(value + 'T12:00:00') : null);
-  let grid     = $derived(getMonthGrid(viewYear, viewMonth));
-
-  function displayValue(d: Date | null): string {
-    if (!d) return '';
-    const month = t(`datePicker.month${d.getMonth()}`);
-    return `${month} ${d.getDate()}, ${d.getFullYear()}`;
-  }
+  let grid     = $derived(getMonthGrid(viewYear, viewMonth, firstDayOfWeek()));
 
   function toggle() {
     if (open) { open = false; return; }
@@ -67,7 +62,7 @@
     aria-haspopup="true"
     aria-expanded={open}
   >
-    <span class:dp-placeholder={!selected}>{selected ? displayValue(selected) : (placeholder ?? t('datePicker.selectDate'))}</span>
+    <span class:dp-placeholder={!selected}>{selected ? formatShortDate(selected) :(placeholder ?? t('datePicker.selectDate'))}</span>
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/>
       <line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>
@@ -81,13 +76,13 @@
         <button type="button" class="dp-nav" onclick={prevMonth} aria-label={t('datePicker.previousMonth')}>
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
         </button>
-        <span class="dp-month">{t(`datePicker.month${viewMonth}`)} {viewYear}</span>
+        <span class="dp-month">{formatMonthYear(new Date(viewYear, viewMonth))}</span>
         <button type="button" class="dp-nav" onclick={nextMonth} aria-label={t('datePicker.nextMonth')}>
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg>
         </button>
       </div>
       <div class="dp-weekdays">
-        {#each [0,1,2,3,4,5,6] as d}<span>{t(`datePicker.weekday${d}`)}</span>{/each}
+        {#each weekdayNames(firstDayOfWeek(), 'short') as name}<span>{name}</span>{/each}
       </div>
       <div class="dp-grid">
         {#each grid as day}

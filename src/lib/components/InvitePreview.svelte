@@ -9,8 +9,8 @@
    */
   import type { CalendarCategory, CalendarInvite } from '$lib/types';
   import Select from './Select.svelte';
-  import { formatTimeRange } from '$lib/utils';
-  import { locale, t } from '$lib/i18n/index.svelte';
+  import { formatRegional, formatShortDate, formatTime, formatTimeRange } from '$lib/utils';
+  import { t } from '$lib/i18n/index.svelte';
 
   interface Props {
     invite: CalendarInvite;
@@ -51,17 +51,16 @@
   /** "Tuesday, 16 September 2026, 2:00 PM – 3:00 PM" — or just the day for all-day events. */
   let whenLabel = $derived.by(() => {
     if (!datesValid) return invite.start;
-    const loc = locale();
-    const day = start.toLocaleDateString(loc, {
+    const day = formatRegional(start, {
       weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
     });
     if (invite.isAllDay) return `${day} · ${t('invite.allDay')}`;
     // A meeting that runs past midnight needs the end date spelled out too.
     if (start.toDateString() !== end.toDateString()) {
-      const endDay = end.toLocaleDateString(loc, { month: 'long', day: 'numeric' });
-      return `${day}, ${start.toLocaleTimeString(loc, { hour: 'numeric', minute: '2-digit' })} – ${endDay}, ${end.toLocaleTimeString(loc, { hour: 'numeric', minute: '2-digit' })}`;
+      const endDay = formatRegional(end, { month: 'long', day: 'numeric' });
+      return `${day}, ${formatTime(start)} – ${endDay}, ${formatTime(end)}`;
     }
-    return `${day}, ${formatTimeRange(start, end, loc)}`;
+    return `${day}, ${formatTimeRange(start, end)}`;
   });
 
   let repeatLabel = $derived.by(() => {
@@ -69,7 +68,7 @@
     if (!r) return '';
     const every = r.interval > 1 ? t('invite.repeatsEvery', { interval: r.interval, freq: t(`invite.freq.${r.freq}`) })
                                  : t(`invite.repeats.${r.freq}`);
-    return r.endDate ? `${every} · ${t('invite.until', { date: r.endDate })}` : every;
+    return r.endDate ? `${every} · ${t('invite.until', { date: formatShortDate(new Date(r.endDate + 'T12:00:00')) })}` : every;
   });
 
   /** The METHOD tells the user whether this adds, changes, or cancels. */

@@ -356,7 +356,21 @@
     "discoverFailed": "无法自动发现服务器设置。",
     "discoverSuccess": "已从 {source} 自动填充服务器设置。",
     "invalidEmail": "请输入有效的电子邮件地址。",
-    "saveFailed": "保存失败：{error}"
+    "saveFailed": "保存失败：{error}",
+    "dateAndTime": "日期和时间",
+    "dateFormat": "日期格式",
+    "timeFormat": "时间格式",
+    "time12": "12 小时制 ({example})",
+    "time24": "24 小时制 ({example})",
+    "calendarView": "日历视图",
+    "firstDayOfWeek": "一周的第一天",
+    "firstWeekOfYear": "一年的第一周",
+    "firstWeekJanuary1": "从 1 月 1 日开始",
+    "firstWeekFull": "第一个完整周",
+    "firstWeekFourDays": "第一个至少有四天的周",
+    "showWeekNumbers": "显示周数",
+    "useComputerSetting": "使用计算机设置",
+    "computerSetting": "计算机设置：{value}"
   },
   "contacts": {
     "toggleMuted": "切换静音联系人",
@@ -523,37 +537,17 @@
     "calPersonal": "日历",
     "calWork": "工作",
     "calBirthdays": "生日",
-    "calHolidays": "节假日"
+    "calHolidays": "节假日",
+    "weekNumber": "第 {number} 周"
   },
   "datePicker": {
     "selectDate": "选择日期",
     "datePicker": "日期选择器",
     "previousMonth": "上个月",
-    "nextMonth": "下个月",
-    "month0": "一月",
-    "month1": "二月",
-    "month2": "三月",
-    "month3": "四月",
-    "month4": "五月",
-    "month5": "六月",
-    "month6": "七月",
-    "month7": "八月",
-    "month8": "九月",
-    "month9": "十月",
-    "month10": "十一月",
-    "month11": "十二月",
-    "weekday0": "日",
-    "weekday1": "一",
-    "weekday2": "二",
-    "weekday3": "三",
-    "weekday4": "四",
-    "weekday5": "五",
-    "weekday6": "六"
+    "nextMonth": "下个月"
   },
   "timePicker": {
-    "selectTime": "选择时间",
-    "am": "上午",
-    "pm": "下午"
+    "selectTime": "选择时间"
   },
   "activity": {
     "receiving": "正在从 {host} 接收 · {account}",

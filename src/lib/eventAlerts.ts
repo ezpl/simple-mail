@@ -7,6 +7,7 @@
  */
 
 import type { CalendarEvent } from '$lib/types';
+import { formatTime } from '$lib/utils';
 
 interface AlertEntry {
   eventId: string;       // base event id
@@ -116,7 +117,7 @@ function fireAlert(entry: AlertEntry) {
   if (typeof Notification === 'undefined') return;
   if (Notification.permission !== 'granted') return;
 
-  const timeStr = entry.eventStart.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const timeStr = formatTime(entry.eventStart);
   const body = entry.location
     ? `${timeStr} — ${entry.location}`
     : timeStr;

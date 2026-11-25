@@ -355,7 +355,21 @@
     "discoverFailed": "서버 설정을 자동으로 검색할 수 없습니다.",
     "discoverSuccess": "서버 설정이 {source}에서 자동으로 채워졌습니다.",
     "invalidEmail": "유효한 이메일 주소를 입력하세요.",
-    "saveFailed": "저장하지 못했습니다: {error}"
+    "saveFailed": "저장하지 못했습니다: {error}",
+    "dateAndTime": "날짜 및 시간",
+    "dateFormat": "날짜 형식",
+    "timeFormat": "시간 형식",
+    "time12": "12시간제 ({example})",
+    "time24": "24시간제 ({example})",
+    "calendarView": "일정 보기",
+    "firstDayOfWeek": "한 주의 첫째 요일",
+    "firstWeekOfYear": "한 해의 첫째 주",
+    "firstWeekJanuary1": "1월 1일부터 시작",
+    "firstWeekFull": "첫 번째 전체 주",
+    "firstWeekFourDays": "4일 이상인 첫 번째 주",
+    "showWeekNumbers": "주 번호 표시",
+    "useComputerSetting": "컴퓨터 설정 사용",
+    "computerSetting": "컴퓨터 설정: {value}"
   },
   "contacts": {
     "toggleMuted": "음소거된 연락처 토글",
@@ -522,37 +536,17 @@
     "calPersonal": "일정",
     "calWork": "업무",
     "calBirthdays": "생일",
-    "calHolidays": "공휴일"
+    "calHolidays": "공휴일",
+    "weekNumber": "{number}주차"
   },
   "datePicker": {
     "selectDate": "날짜 선택",
     "datePicker": "날짜 선택기",
     "previousMonth": "이전 달",
-    "nextMonth": "다음 달",
-    "month0": "1월",
-    "month1": "2월",
-    "month2": "3월",
-    "month3": "4월",
-    "month4": "5월",
-    "month5": "6월",
-    "month6": "7월",
-    "month7": "8월",
-    "month8": "9월",
-    "month9": "10월",
-    "month10": "11월",
-    "month11": "12월",
-    "weekday0": "일",
-    "weekday1": "월",
-    "weekday2": "화",
-    "weekday3": "수",
-    "weekday4": "목",
-    "weekday5": "금",
-    "weekday6": "토"
+    "nextMonth": "다음 달"
   },
   "timePicker": {
-    "selectTime": "시간 선택",
-    "am": "오전",
-    "pm": "오후"
+    "selectTime": "시간 선택"
   },
   "activity": {
     "receiving": "{host}에서 수신 중 · {account}",

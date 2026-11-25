@@ -362,7 +362,21 @@
     "discoverFailed": "Could not auto-discover server settings.",
     "discoverSuccess": "Server settings auto-filled from {source}.",
     "invalidEmail": "Please enter a valid email address.",
-    "saveFailed": "Couldn't save: {error}"
+    "saveFailed": "Couldn't save: {error}",
+    "dateAndTime": "Date and time",
+    "dateFormat": "Date format",
+    "timeFormat": "Time format",
+    "time12": "12-hour clock ({example})",
+    "time24": "24-hour clock ({example})",
+    "calendarView": "Calendar view",
+    "firstDayOfWeek": "First day of the week",
+    "firstWeekOfYear": "First week of the year",
+    "firstWeekJanuary1": "Starts on 1 January",
+    "firstWeekFull": "First full week",
+    "firstWeekFourDays": "First week with at least four days",
+    "showWeekNumbers": "Show week numbers",
+    "useComputerSetting": "Use computer setting",
+    "computerSetting": "Computer setting: {value}"
   },
   "contacts": {
     "toggleMuted": "Toggle muted contacts",
@@ -529,37 +543,17 @@
     "calPersonal": "Calendar",
     "calWork": "Work",
     "calBirthdays": "Birthdays",
-    "calHolidays": "Holidays"
+    "calHolidays": "Holidays",
+    "weekNumber": "Week {number}"
   },
   "datePicker": {
     "selectDate": "Select a date",
     "datePicker": "Date picker",
     "previousMonth": "Previous month",
-    "nextMonth": "Next month",
-    "month0": "January",
-    "month1": "February",
-    "month2": "March",
-    "month3": "April",
-    "month4": "May",
-    "month5": "June",
-    "month6": "July",
-    "month7": "August",
-    "month8": "September",
-    "month9": "October",
-    "month10": "November",
-    "month11": "December",
-    "weekday0": "Su",
-    "weekday1": "Mo",
-    "weekday2": "Tu",
-    "weekday3": "We",
-    "weekday4": "Th",
-    "weekday5": "Fr",
-    "weekday6": "Sa"
+    "nextMonth": "Next month"
   },
   "timePicker": {
-    "selectTime": "Select a time",
-    "am": "AM",
-    "pm": "PM"
+    "selectTime": "Select a time"
   },
   "activity": {
     "receiving": "Receiving from {host} · {account}",

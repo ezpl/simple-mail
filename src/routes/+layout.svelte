@@ -2,6 +2,7 @@
   import '../app.css';
   import type { Snippet } from 'svelte';
   import { onMount } from 'svelte';
+  import { loadRegional } from '$lib/regional.svelte';
 
   interface Props {
     children: Snippet;
@@ -10,6 +11,8 @@
   let { children }: Props = $props();
 
   onMount(() => {
+    loadRegional().catch((err) => console.error('regional_settings failed:', err));
+
     // Renderer errors into the backend log file (no devtools in a release
     // build). Best effort: never throws, never recurses.
     if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {

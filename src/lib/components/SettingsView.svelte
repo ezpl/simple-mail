@@ -32,9 +32,38 @@
     type AgentKeyInfo,
   } from '$lib/stores/settingsStore.svelte';
   import { t } from '$lib/i18n/index.svelte';
-  import { isLikelyEmail } from '$lib/utils';
+  import { isLikelyEmail, formatShortDate, weekdayNames } from '$lib/utils';
+  import { computerRegional, regionalOverrides, setRegionalOverride, formatLocale, type RegionalOverrides } from '$lib/regional.svelte';
   import type { DiscoveredConfig, ServerConfig } from '$lib/data/dataService';
   import Select from './Select.svelte';
+
+  // 'computer' stands for no override in the regional dropdowns.
+  const COMPUTER = 'computer';
+  const DATE_PATTERNS = ['dd.MM.yyyy', 'dd/MM/yyyy', 'dd-MM-yyyy', 'M/d/yyyy', 'yyyy-MM-dd'];
+  const sampleDate = new Date(new Date().getFullYear(), 11, 31, 13, 45);
+
+  let regionalLabels = $derived.by(() => {
+    const pc = computerRegional();
+    const days = weekdayNames(0, 'long');
+    const clock = (h12: boolean) => t(h12 ? 'settings.time12' : 'settings.time24', {
+      example: sampleDate.toLocaleTimeString(formatLocale(), { hour: 'numeric', minute: '2-digit', hour12: h12 }),
+    });
+    const weekRules = [t('settings.firstWeekJanuary1'), t('settings.firstWeekFull'), t('settings.firstWeekFourDays')];
+    const useComputer = { value: COMPUTER, label: t('settings.useComputerSetting') };
+    return {
+      firstDay: { computer: days[pc.firstDay], options: [useComputer, ...days.map((label, value) => ({ value, label }))] },
+      firstWeek: { computer: weekRules[pc.firstWeek], options: [useComputer, ...weekRules.map((label, value) => ({ value, label }))] },
+      dateFormat: {
+        computer: formatShortDate(sampleDate, true, pc.dateFormat),
+        options: [useComputer, ...DATE_PATTERNS.map((p) => ({ value: p, label: formatShortDate(sampleDate, true, p) }))],
+      },
+      hour12: { computer: clock(pc.hour12), options: [useComputer, { value: true, label: clock(true) }, { value: false, label: clock(false) }] },
+    };
+  });
+
+  function onRegionalChange(key: Exclude<keyof RegionalOverrides, 'showWeekNumbers'>, value: unknown) {
+    setRegionalOverride(key, (value === COMPUTER ? null : value) as never);
+  }
 
   interface Props {
     theme: Theme;
@@ -889,10 +918,12 @@
   }
 
   function formatBytes(n: number): string {
-    if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
-    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(0)} MB`;
-    if (n >= 1024) return `${(n / 1024).toFixed(0)} KB`;
-    return `${n} B`;
+    const num = (v: number, digits: number) =>
+      new Intl.NumberFormat(formatLocale(), { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(v);
+    if (n >= 1024 * 1024 * 1024) return `${num(n / (1024 * 1024 * 1024), 1)} GB`;
+    if (n >= 1024 * 1024) return `${num(n / (1024 * 1024), 0)} MB`;
+    if (n >= 1024) return `${num(n / 1024, 0)} KB`;
+    return `${num(n, 0)} B`;
   }
 
   function beginEditStorage() {
@@ -1698,6 +1729,52 @@
               {/each}
             </div>
           </section>
+
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.dateAndTime')}</h4>
+            <div class="detail-form">
+              {@render regionalRow('dateFormat', t('settings.dateFormat'))}
+              {@render regionalRow('hour12', t('settings.timeFormat'))}
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.calendarView')}</h4>
+            <div class="detail-form">
+              {@render regionalRow('firstDay', t('settings.firstDayOfWeek'))}
+              {@render regionalRow('firstWeek', t('settings.firstWeekOfYear'))}
+              <div class="form-row toggle-row">
+                <button
+                  type="button"
+                  class="toggle-switch"
+                  class:on={regionalOverrides().showWeekNumbers}
+                  aria-pressed={regionalOverrides().showWeekNumbers}
+                  aria-label={t('settings.showWeekNumbers')}
+                  onclick={() => setRegionalOverride('showWeekNumbers', !regionalOverrides().showWeekNumbers)}
+                >
+                  <span class="toggle-knob"></span>
+                </button>
+                <span class="form-label toggle-label">{t('settings.showWeekNumbers')}</span>
+              </div>
+            </div>
+          </section>
+
+          {#snippet regionalRow(key: 'dateFormat' | 'hour12' | 'firstDay' | 'firstWeek', label: string)}
+            <div class="form-row">
+              <span class="form-label">{label}</span>
+              <div class="regional-row">
+                <div class="form-select">
+                  <Select
+                    value={regionalOverrides()[key] ?? COMPUTER}
+                    options={regionalLabels[key].options}
+                    ariaLabel={label}
+                    onchange={(v) => onRegionalChange(key, v)}
+                  />
+                </div>
+                <span class="storage-hint">{t('settings.computerSetting', { value: regionalLabels[key].computer })}</span>
+              </div>
+            </div>
+          {/snippet}
 
           {#if appVersion}
             <p class="app-version">{t('settings.version')} {appVersion}</p>
@@ -3385,6 +3462,17 @@
     font-size: 12px;
     color: var(--text-secondary);
     margin-top: 4px;
+  }
+  .regional-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .regional-row .form-select {
+    width: 280px;
+  }
+  .regional-row .storage-hint {
+    margin-top: 0;
   }
   .toggle-row {
     flex-direction: row;

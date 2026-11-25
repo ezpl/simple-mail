@@ -21,6 +21,7 @@ mod reply_policy;
 mod mail_service;
 mod search_text;
 mod bench;
+mod regional;
 
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -420,6 +421,13 @@ fn get_all_accounts(state: tauri::State<'_, AppState>) -> Result<Vec<Account>, S
 #[tauri::command]
 fn window_chrome() -> chrome::WindowChrome {
     chrome::detect()
+}
+
+/// Regional format: locale name, week rules, short date and time patterns.
+/// Asked once at start-up.
+#[tauri::command]
+fn regional_settings() -> regional::Regional {
+    regional::detect()
 }
 
 #[tauri::command]
@@ -6759,6 +6767,7 @@ pub fn run() {
             bench::bench_append,
             get_all_accounts,
             window_chrome,
+            regional_settings,
             get_setting,
             set_setting,
             get_storage_info,

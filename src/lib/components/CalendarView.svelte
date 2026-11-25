@@ -8,9 +8,14 @@
     formatTimeRange,
     formatDayHeader,
     formatMonthYear,
+    formatRegional,
+    formatShortDate,
+    weekdayNames,
+    weekNumber,
   } from '$lib/utils';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { t, locale } from '$lib/i18n/index.svelte';
+  import { firstDayOfWeek, firstWeekRule, showWeekNumbers, formatLocale } from '$lib/regional.svelte';
   import DatePicker from './DatePicker.svelte';
   import Select from './Select.svelte';
   import TimePicker from './TimePicker.svelte';
@@ -60,8 +65,8 @@
   let miniCalMonth = $state(today.getMonth());
   let miniCalYear = $state(today.getFullYear());
 
-  let weekDays = $derived(getWeekDays(currentDate));
-  let miniCalGrid = $derived(getMonthGrid(miniCalYear, miniCalMonth));
+  let weekDays = $derived(getWeekDays(currentDate, firstDayOfWeek()));
+  let miniCalGrid = $derived(getMonthGrid(miniCalYear, miniCalMonth, firstDayOfWeek()));
   let visibleCategories = $derived(categories.filter((c) => c.visible).map((c) => c.id));
 
   // ── Keyboard nav state ──
@@ -244,15 +249,15 @@
     miniCalYear = date.getFullYear();
   }
 
-  /** Check whether a date falls in the same week (Mon–Sun) as currentDate */
+  /** Check whether a date falls in the same week as currentDate */
   function isInSelectedWeek(date: Date): boolean {
-    const week = getWeekDays(currentDate);
+    const week = getWeekDays(currentDate, firstDayOfWeek());
     return week.some((d) => isSameDay(d, date));
   }
 
   function getEventTooltip(event: CalendarEvent): string {
     let tip = event.title;
-    tip += '\n' + formatTimeRange(event.start, event.end, locale());
+    tip += '\n' + formatTimeRange(event.start, event.end);
     if (event.location) tip += '\n' + event.location;
     return tip;
   }
@@ -446,22 +451,21 @@
 
   function getHeaderLabel(): string {
     if (viewMode === 'day') {
-      return currentDate.toLocaleDateString(locale(), { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+      return formatRegional(currentDate, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
     }
     if (viewMode === 'month') {
-      return formatMonthYear(currentDate, locale());
+      return formatMonthYear(currentDate);
     }
-    const week = getWeekDays(currentDate);
-    const first = week[0];
-    const last = week[6];
-    if (first.getMonth() === last.getMonth()) {
-      return `${first.toLocaleDateString(locale(), { month: 'long' })} ${first.getDate()}–${last.getDate()}, ${first.getFullYear()}`;
-    }
-    return `${first.toLocaleDateString(locale(), { month: 'short' })} ${first.getDate()} – ${last.toLocaleDateString(locale(), { month: 'short' })} ${last.getDate()}, ${last.getFullYear()}`;
+    const week = getWeekDays(currentDate, firstDayOfWeek());
+    return new Intl.DateTimeFormat(formatLocale(), { month: 'long', day: 'numeric', year: 'numeric' }).formatRange(week[0], week[6]);
+  }
+
+  function weekLabel(day: Date): string {
+    return t('calendar.weekNumber', { number: weekNumber(day, firstDayOfWeek(), firstWeekRule()) });
   }
 
   function getMonthViewGrid(): Date[] {
-    return getMonthGrid(currentDate.getFullYear(), currentDate.getMonth());
+    return getMonthGrid(currentDate.getFullYear(), currentDate.getMonth(), firstDayOfWeek());
   }
 
   let timeGridScrollEl = $state<HTMLDivElement | null>(null);
@@ -1009,7 +1013,7 @@
     <div class="mini-cal" onmousedown={() => onFocusPaneRequest?.('cal-mini-inner')}>
       <div class="mini-cal-header">
         <div class="mini-cal-color"></div>
-        <span class="mini-cal-title" class:active={calInnerPane === 'cal-mini-inner'}>{formatMonthYear(new Date(miniCalYear, miniCalMonth), locale())}</span>
+        <span class="mini-cal-title" class:active={calInnerPane === 'cal-mini-inner'}>{formatMonthYear(new Date(miniCalYear, miniCalMonth))}</span>
         <div class="mini-cal-nav">
           <button class="mini-cal-btn" tabindex="-1" onclick={miniCalPrev} data-tooltip={t('calendar.previousMonth')} data-tooltip-position="bottom" aria-label={t('calendar.previousMonth')}>
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
@@ -1019,13 +1023,17 @@
           </button>
         </div>
       </div>
-      <div class="mini-cal-weekdays">
-        {#each Array.from({ length: 7 }, (_, i) => new Date(2024, 0, 7 + i).toLocaleDateString(locale(), { weekday: 'narrow' })) as day}
+      <div class="mini-cal-weekdays" class:with-weeks={showWeekNumbers()}>
+        {#if showWeekNumbers()}<span class="mini-cal-week"></span>{/if}
+        {#each weekdayNames(firstDayOfWeek(), 'narrow') as day}
           <span class="mini-cal-weekday">{day}</span>
         {/each}
       </div>
-      <div class="mini-cal-days" class:week-mode={viewMode === 'week'}>
-        {#each miniCalGrid as day}
+      <div class="mini-cal-days" class:week-mode={viewMode === 'week'} class:with-weeks={showWeekNumbers()}>
+        {#each miniCalGrid as day, i}
+          {#if showWeekNumbers() && i % 7 === 0}
+            <span class="mini-cal-week" title={weekLabel(day)}>{weekNumber(day, firstDayOfWeek(), firstWeekRule())}</span>
+          {/if}
           <button
             class="mini-cal-day"
             class:other-month={day.getMonth() !== miniCalMonth}
@@ -1123,9 +1131,9 @@
                 <div class="search-event-info">
                   <span class="search-event-title">{event.title}</span>
                   <span class="search-event-time">
-                    {event.start.toLocaleDateString(locale(), { weekday: 'short', month: 'short', day: 'numeric' })}
+                    {formatRegional(event.start, { weekday: 'short', month: 'short', day: 'numeric' })}
                     {#if !event.isAllDay}
-                      — {formatTimeRange(event.start, event.end, locale())}
+                      — {formatTimeRange(event.start, event.end)}
                     {:else}
                       — {t('calendar.allDay')}
                     {/if}
@@ -1167,9 +1175,9 @@
                 <div class="search-event-info">
                   <span class="search-event-title">{event.title}</span>
                   <span class="search-event-time">
-                    {event.start.toLocaleDateString(locale(), { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
+                    {formatRegional(event.start, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
                     {#if !event.isAllDay}
-                      — {formatTimeRange(event.start, event.end, locale())}
+                      — {formatTimeRange(event.start, event.end)}
                     {:else}
                       — {t('calendar.allDay')}
                     {/if}
@@ -1216,9 +1224,9 @@
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
                 <span>
                   {#if searchSelectedEvent.isAllDay}
-                    {t('calendar.allDay')} — {searchSelectedEvent.start.toLocaleDateString(locale(), { weekday: 'long', month: 'long', day: 'numeric' })}
+                    {t('calendar.allDay')} — {formatRegional(searchSelectedEvent.start, { weekday: 'long', month: 'long', day: 'numeric' })}
                   {:else}
-                    {searchSelectedEvent.start.toLocaleDateString(locale(), { weekday: 'short', month: 'short', day: 'numeric' })}, {formatTimeRange(searchSelectedEvent.start, searchSelectedEvent.end, locale())}
+                    {formatRegional(searchSelectedEvent.start, { weekday: 'short', month: 'short', day: 'numeric' })}, {formatTimeRange(searchSelectedEvent.start, searchSelectedEvent.end)}
                   {/if}
                 </span>
               </div>
@@ -1227,7 +1235,7 @@
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                     <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/>
                   </svg>
-                  <span>Repeats {searchSelectedEvent.recurrence.freq}{searchSelectedEvent.recurrence.interval > 1 ? ` every ${searchSelectedEvent.recurrence.interval}` : ''}{searchSelectedEvent.recurrence.endDate ? ` until ${searchSelectedEvent.recurrence.endDate}` : ''}</span>
+                  <span>Repeats {searchSelectedEvent.recurrence.freq}{searchSelectedEvent.recurrence.interval > 1 ? ` every ${searchSelectedEvent.recurrence.interval}` : ''}{searchSelectedEvent.recurrence.endDate ? ` until ${formatShortDate(new Date(searchSelectedEvent.recurrence.endDate + 'T12:00:00'))}` : ''}</span>
                 </div>
               {/if}
               {#if searchSelectedEvent.location}
@@ -1308,7 +1316,7 @@
       <!-- Month View -->
       <div class="month-view">
         <div class="month-weekday-headers">
-          {#each Array.from({ length: 7 }, (_, i) => new Date(2024, 0, 7 + i).toLocaleDateString(locale(), { weekday: 'long' })) as day}
+          {#each weekdayNames(firstDayOfWeek(), 'long') as day}
             <div class="month-weekday-header">{day}</div>
           {/each}
         </div>
@@ -1322,6 +1330,9 @@
               class:selected={isSameDay(day, currentDate)}
               onclick={(e) => handleMonthCellClick(e, day)}
             >
+              {#if showWeekNumbers() && i % 7 === 0}
+                <span class="month-cell-week">{weekLabel(day)}</span>
+              {/if}
               <span class="month-cell-day" class:today-circle={isSameDay(day, today)}>{day.getDate()}</span>
               <div class="month-cell-events">
                 {#each getMonthEventsForDay(day).slice(0, 3) as event}
@@ -1333,7 +1344,7 @@
                     data-tooltip-position="bottom"
                   >
                     {#if !event.isAllDay}
-                      <span class="month-event-time">{formatTime(event.start, locale())}</span>
+                      <span class="month-event-time">{formatTime(event.start)}</span>
                     {/if}
                     <span>{event.title}</span>
                   </button>
@@ -1351,9 +1362,9 @@
       <div class="week-view">
         <!-- Day column headers -->
         <div class="week-header">
-          <div class="time-gutter-header"></div>
+          <div class="time-gutter-header week-number-label">{showWeekNumbers() ? weekLabel(currentDate) : ''}</div>
           {#each viewMode === 'day' ? [currentDate] : weekDays as day}
-            {@const hdr = formatDayHeader(day, locale())}
+            {@const hdr = formatDayHeader(day)}
             <div class="day-column-header" class:today={isSameDay(day, today)}>
               <span class="day-number">{hdr.day}</span>
               <span class="day-weekday">{hdr.weekday}</span>
@@ -1388,7 +1399,7 @@
               {#each hours as hour}
                 <div class="time-label" style="top: {hour * HOUR_HEIGHT}px">
                   {#if hour !== 0}
-                    {new Date(2024, 0, 1, hour).toLocaleTimeString(locale(), { hour: 'numeric' })}
+                    {formatRegional(new Date(2024, 0, 1, hour), { hour: 'numeric' })}
                   {/if}
                 </div>
               {/each}
@@ -1480,9 +1491,9 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
             <span>
               {#if selectedEvent.isAllDay}
-                {t('calendar.allDay')} — {selectedEvent.start.toLocaleDateString(locale(), { weekday: 'long', month: 'long', day: 'numeric' })}
+                {t('calendar.allDay')} — {formatRegional(selectedEvent.start, { weekday: 'long', month: 'long', day: 'numeric' })}
               {:else}
-                {selectedEvent.start.toLocaleDateString(locale(), { weekday: 'short', month: 'short', day: 'numeric' })}, {formatTimeRange(selectedEvent.start, selectedEvent.end, locale())}
+                {formatRegional(selectedEvent.start, { weekday: 'short', month: 'short', day: 'numeric' })}, {formatTimeRange(selectedEvent.start, selectedEvent.end)}
               {/if}
             </span>
           </div>
@@ -1834,6 +1845,39 @@
   .mini-cal-days {
     display: grid;
     grid-template-columns: repeat(7, 0fr);
+  }
+
+  .mini-cal-weekdays.with-weeks, .mini-cal-days.with-weeks {
+    grid-template-columns: repeat(8, 0fr);
+  }
+
+  .with-weeks .mini-cal-weekday, .with-weeks .mini-cal-day {
+    width: 28px;
+  }
+
+  .mini-cal-week {
+    width: 22px;
+    font-size: 9px;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .month-cell-week {
+    align-self: flex-end;
+    font-size: 10px;
+    color: var(--text-secondary);
+    height: 0;
+    overflow: visible;
+  }
+
+  .week-number-label {
+    font-size: 11px;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
 
   .mini-cal-day {
