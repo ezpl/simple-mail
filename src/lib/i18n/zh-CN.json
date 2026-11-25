@@ -544,10 +544,16 @@
     "selectDate": "选择日期",
     "datePicker": "日期选择器",
     "previousMonth": "上个月",
-    "nextMonth": "下个月"
+    "nextMonth": "下个月",
+    "notADate": "“{text}”不是有效日期。请输入类似 {example} 的日期。"
   },
   "timePicker": {
-    "selectTime": "选择时间"
+    "selectTime": "选择时间",
+    "showTimes": "显示时间列表",
+    "notATime": "“{text}”不是有效时间。请输入类似 {example} 的时间。",
+    "oneHour": "1 小时",
+    "hours": "{count} 小时",
+    "minutes": "{count} 分钟"
   },
   "activity": {
     "receiving": "正在从 {host} 接收 · {account}",

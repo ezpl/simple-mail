@@ -6,7 +6,7 @@
  * Exits non-zero on any failure.
  */
 
-import { draggedStartMinutes, endAfterStartChange } from '../src/lib/calendarTime.ts';
+import { draggedStartMinutes, endAfterStartChange, parseTypedTime, parseTypedDate } from '../src/lib/calendarTime.ts';
 
 let failed = 0;
 function check(name, actual, expected) {
@@ -28,6 +28,24 @@ check('start later keeps an hour', endAfterStartChange(540, 600, 630), 690);
 check('start earlier keeps an hour', endAfterStartChange(540, 600, 480), 540);
 check('end passes midnight', endAfterStartChange(1320, 1410, 1410), 1500);
 check('multi-day span kept', endAfterStartChange(600, 600 + 1440, 660), 660 + 1440);
+
+// Typed times: the table from the issue; null means rejected.
+const times = [
+  ['9', 540], ['09', 540], ['930', 570], ['0930', 570], ['9:30', 570], ['9.30', 570], ['9,30', 570],
+  ['21', 1260], ['2130', 1290], ['9p', 1260], ['9pm', 1260], ['9:30 pm', 1290], ['9a', 540],
+  ['12am', 0], ['12pm', 720], ['0:00', 0], ['23:59', 1439],
+  ['25:00', null], ['9:75', null], ['13pm', null], ['24', null], ['', null], ['nine', null], ['9:3', null],
+];
+for (const [text, expected] of times) check(`time "${text}"`, parseTypedTime(text), expected);
+
+// Typed dates in the regional field order.
+const dmy = ['d', 'M', 'y'];
+check('date 25.11.2026', parseTypedDate('25.11.2026', dmy, 2026), [2026, 11, 25]);
+check('date 25/11/26', parseTypedDate('25/11/26', dmy, 2026), [2026, 11, 25]);
+check('date 25.11 takes this year', parseTypedDate('25.11', dmy, 2026), [2026, 11, 25]);
+check('date month first', parseTypedDate('11/25/2026', ['M', 'd', 'y'], 2026), [2026, 11, 25]);
+check('date 31.02 rejected', parseTypedDate('31.02.2026', dmy, 2026), null);
+check('date text rejected', parseTypedDate('tomorrow', dmy, 2026), null);
 
 if (failed) { console.error(`${failed} failed`); process.exit(1); }
 console.log('calendar time: all checks pass');

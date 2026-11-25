@@ -543,10 +543,16 @@
     "selectDate": "選擇日期",
     "datePicker": "日期選擇器",
     "previousMonth": "上個月",
-    "nextMonth": "下個月"
+    "nextMonth": "下個月",
+    "notADate": "「{text}」不是有效日期。請輸入類似 {example} 的日期。"
   },
   "timePicker": {
-    "selectTime": "選擇時間"
+    "selectTime": "選擇時間",
+    "showTimes": "顯示時間清單",
+    "notATime": "「{text}」不是有效時間。請輸入類似 {example} 的時間。",
+    "oneHour": "1 小時",
+    "hours": "{count} 小時",
+    "minutes": "{count} 分鐘"
   },
   "activity": {
     "receiving": "正在從 {host} 接收 · {account}",

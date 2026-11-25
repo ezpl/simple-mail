@@ -550,10 +550,16 @@
     "selectDate": "Select a date",
     "datePicker": "Date picker",
     "previousMonth": "Previous month",
-    "nextMonth": "Next month"
+    "nextMonth": "Next month",
+    "notADate": "“{text}” is not a date. Type a date such as {example}."
   },
   "timePicker": {
-    "selectTime": "Select a time"
+    "selectTime": "Select a time",
+    "showTimes": "Show times",
+    "notATime": "“{text}” is not a time of day. Type a time such as {example}.",
+    "oneHour": "1 hour",
+    "hours": "{count} hours",
+    "minutes": "{count} minutes"
   },
   "activity": {
     "receiving": "Receiving from {host} · {account}",

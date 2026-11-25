@@ -543,10 +543,16 @@
     "selectDate": "날짜 선택",
     "datePicker": "날짜 선택기",
     "previousMonth": "이전 달",
-    "nextMonth": "다음 달"
+    "nextMonth": "다음 달",
+    "notADate": "“{text}”은(는) 날짜가 아닙니다. {example}처럼 입력하세요."
   },
   "timePicker": {
-    "selectTime": "시간 선택"
+    "selectTime": "시간 선택",
+    "showTimes": "시간 목록 표시",
+    "notATime": "“{text}”은(는) 시간이 아닙니다. {example}처럼 입력하세요.",
+    "oneHour": "1시간",
+    "hours": "{count}시간",
+    "minutes": "{count}분"
   },
   "activity": {
     "receiving": "{host}에서 수신 중 · {account}",

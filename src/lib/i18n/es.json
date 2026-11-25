@@ -543,10 +543,16 @@
     "selectDate": "Seleccionar una fecha",
     "datePicker": "Selector de fecha",
     "previousMonth": "Mes anterior",
-    "nextMonth": "Mes siguiente"
+    "nextMonth": "Mes siguiente",
+    "notADate": "«{text}» no es una fecha. Escriba una fecha como {example}."
   },
   "timePicker": {
-    "selectTime": "Seleccionar una hora"
+    "selectTime": "Seleccionar una hora",
+    "showTimes": "Mostrar horas",
+    "notATime": "«{text}» no es una hora. Escriba una hora como {example}.",
+    "oneHour": "1 hora",
+    "hours": "{count} horas",
+    "minutes": "{count} minutos"
   },
   "activity": {
     "receiving": "Recibiendo de {host} · {account}",

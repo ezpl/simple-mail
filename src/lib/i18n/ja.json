@@ -543,10 +543,16 @@
     "selectDate": "日付を選択",
     "datePicker": "日付選択",
     "previousMonth": "前の月",
-    "nextMonth": "次の月"
+    "nextMonth": "次の月",
+    "notADate": "「{text}」は日付ではありません。{example} のように入力してください。"
   },
   "timePicker": {
-    "selectTime": "時刻を選択"
+    "selectTime": "時刻を選択",
+    "showTimes": "時刻の一覧を表示",
+    "notATime": "「{text}」は時刻ではありません。{example} のように入力してください。",
+    "oneHour": "1 時間",
+    "hours": "{count} 時間",
+    "minutes": "{count} 分"
   },
   "activity": {
     "receiving": "{host} から受信中 · {account}",

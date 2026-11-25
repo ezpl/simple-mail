@@ -1,11 +1,43 @@
 // Calendar time arithmetic with no Svelte or regional dependencies, so scripts/check-calendar-time.mjs can load it.
 
-/** End, in minutes after the start day's midnight, once the start moves from `oldStart` to `newStart`: the duration standing at that moment is kept. */
+/** Minutes after midnight for a typed time, or null; without an am/pm marker the hour is on the 24-hour clock. */
+export function parseTypedTime(text: string): number | null {
+  const s = text.trim().toLowerCase().replace(/\s+/g, ' ');
+  const marker = s.match(/\s?([ap])\.?(?:m\.?)?$/);
+  const body = marker ? s.slice(0, marker.index).trim() : s;
+  const parts = body.match(/^(\d{1,2})(?:[:.,h ](\d{2}))?$/) ?? body.match(/^(\d{1,2})(\d{2})$/);
+  if (!parts) return null;
+  let h = Number(parts[1]);
+  const m = parts[2] === undefined ? 0 : Number(parts[2]);
+  if (m > 59) return null;
+  if (marker) {
+    if (h < 1 || h > 12) return null;
+    h = (h % 12) + (marker[1] === 'p' ? 12 : 0);
+  } else if (h > 23) {
+    return null;
+  }
+  return h * 60 + m;
+}
+
+/** A typed date as [year, month, day] in the regional field order, or null; no year means this year. */
+export function parseTypedDate(text: string, order: ('d' | 'M' | 'y')[], currentYear: number): [number, number, number] | null {
+  const nums = text.trim().split(/\D+/).filter(Boolean).map(Number);
+  const fields = nums.length === 3 ? order : nums.length === 2 ? order.filter((f) => f !== 'y') : null;
+  if (!fields) return null;
+  const v: Record<string, number> = { y: currentYear };
+  fields.forEach((f, i) => (v[f] = nums[i]));
+  if (v.y < 100) v.y += 2000;
+  const date = new Date(v.y, v.M - 1, v.d);
+  if (date.getFullYear() !== v.y || date.getMonth() !== v.M - 1 || date.getDate() !== v.d) return null;
+  return [v.y, v.M, v.d];
+}
+
+/** End, in minutes after the start day's midnight, once the start moves: the duration standing then is kept. */
 export function endAfterStartChange(oldStart: number, oldEnd: number, newStart: number): number {
   return newStart + Math.max(0, oldEnd - oldStart);
 }
 
-/** Start, in minutes after midnight, of an event dragged `deltaPx` down the time grid: snapped to `snap` minutes, end kept inside the day. */
+/** Start of an event dragged `deltaPx` down the grid, snapped to `snap` minutes, end kept inside the day. */
 export function draggedStartMinutes(startMinutes: number, deltaPx: number, hourHeight: number, durationMinutes: number, snap = 15): number {
   const snapped = Math.round((startMinutes + (deltaPx / hourHeight) * 60) / snap) * snap;
   return Math.max(0, Math.min(snapped, 24 * 60 - Math.max(durationMinutes, snap)));

@@ -14,6 +14,7 @@
     weekNumber,
   } from '$lib/utils';
   import { draggedStartMinutes, endAfterStartChange } from '$lib/calendarTime';
+  import { flushSync } from 'svelte';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { t, locale } from '$lib/i18n/index.svelte';
   import { firstDayOfWeek, firstWeekRule, showWeekNumbers, formatLocale } from '$lib/regional.svelte';
@@ -912,6 +913,9 @@
   });
 
   function saveEvent() {
+    flushSync();
+    const invalid = evModalEl?.querySelector<HTMLElement>('[aria-invalid="true"]');
+    if (invalid) { invalid.focus(); return; }
     if (!evTitle.trim() || !evDate) return;
     const [y, m, d] = evDate.split('-').map(Number);
     const [sh, sm] = evStartTime.split(':').map(Number);
@@ -1673,7 +1677,16 @@
 {#if showEventModal}
   <div class="ev-modal-overlay" onclick={closeEventModal} role="presentation">
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="ev-modal" bind:this={evModalEl} onclick={(e) => e.stopPropagation()} role="dialog" tabindex="-1" onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); closeEventModal(); } e.stopPropagation(); }}>
+    <div class="ev-modal" bind:this={evModalEl} onclick={(e) => e.stopPropagation()} role="dialog" tabindex="-1" onkeydown={(e) => {
+      if (e.key === 'Escape') { e.preventDefault(); closeEventModal(); }
+      else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && evTitle.trim()) {
+        e.preventDefault();
+        // Leaving the field commits a time or date still being typed before the save reads it.
+        (document.activeElement as HTMLElement | null)?.blur();
+        saveEvent();
+      }
+      e.stopPropagation();
+    }}>
       <div class="ev-modal-header">
         <h2 class="ev-modal-title">{editingEventId ? t('calendar.editEventTitle') : t('calendar.newEventTitle')}</h2>
         <button class="ev-modal-close" tabindex="-1" onclick={closeEventModal} data-tooltip={t('common.close')} data-tooltip-position="bottom" aria-label={t('common.close')}>
@@ -1691,13 +1704,6 @@
           <DatePicker id="ev-date" bind:value={evDate} placeholder={t('calendar.pickDate')} />
         </div>
 
-        <div class="ev-row">
-          <label class="ev-checkbox-label">
-            <button type="button" class="toggle-switch" class:on={evIsAllDay} onclick={() => evIsAllDay = !evIsAllDay} aria-label={t('calendar.toggleAllDay')}><span class="toggle-knob"></span></button>
-            {t('calendar.allDay')}
-          </label>
-        </div>
-
         {#if !evIsAllDay}
           <div class="ev-time-row">
             <div class="ev-field ev-field-half">
@@ -1706,10 +1712,17 @@
             </div>
             <div class="ev-field ev-field-half">
               <label class="ev-label" for="ev-end">{t('calendar.end')}{#if evEndDays > 0 && evEndDate}{` · ${formatShortDate(evEndDate)}`}{/if}</label>
-              <TimePicker id="ev-end" bind:value={evEndTime} />
+              <TimePicker id="ev-end" bind:value={evEndTime} durationFrom={evEndDays === 0 ? toMinutes(evStartTime) : undefined} />
             </div>
           </div>
         {/if}
+
+        <div class="ev-row">
+          <label class="ev-checkbox-label">
+            <button type="button" class="toggle-switch" class:on={evIsAllDay} onclick={() => evIsAllDay = !evIsAllDay} aria-label={t('calendar.toggleAllDay')}><span class="toggle-knob"></span></button>
+            {t('calendar.allDay')}
+          </label>
+        </div>
 
         <!-- Recurrence -->
         <div class="ev-row">
@@ -1744,7 +1757,7 @@
           {/if}
           <div class="ev-field">
             <label class="ev-label" for="ev-recur-end">{t('calendar.endDateOptional')}</label>
-            <DatePicker id="ev-recur-end" bind:value={evRecurEndDate} placeholder={t('calendar.noEndDate')} />
+            <DatePicker id="ev-recur-end" bind:value={evRecurEndDate} placeholder={t('calendar.noEndDate')} optional />
           </div>
         {/if}
 
@@ -2875,6 +2888,7 @@
   }
 
   .ev-field-half {
+    min-width: 0;
     flex: 1;
   }
 
