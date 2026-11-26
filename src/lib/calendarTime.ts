@@ -52,3 +52,8 @@ export function draggedStartMinutes(startMinutes: number, deltaPx: number, hourH
   const snapped = Math.round((startMinutes + (deltaPx / hourHeight) * 60) / snap) * snap;
   return Math.max(0, Math.min(snapped, 24 * 60 - Math.max(durationMinutes, snap)));
 }
+
+/** The next local midnight after `now`, from the calendar date, so a 23- or 25-hour day still lands on 00:00. */
+export function nextLocalMidnight(now: Date): Date {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+}

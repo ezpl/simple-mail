@@ -11,6 +11,7 @@
   import SettingsView from '$lib/components/SettingsView.svelte';
   import FolderModal from '$lib/components/FolderModal.svelte';
   import InvitePreview from '$lib/components/InvitePreview.svelte';
+  import { clockToday } from '$lib/clock.svelte';
   import {
     loadAccounts,
     loadTheme,
@@ -1138,8 +1139,11 @@
   });
 
   // Rebuild event alert queue whenever calendar events change across any account
+  // Also rebuilt each new day: the queue looks a week ahead from when it was built.
+  let todayKey = $derived(clockToday().toDateString());
   $effect(() => {
     const allEvents = accounts.flatMap((a) => a.calendarEvents);
+    void todayKey;
     rebuildAlertQueue(allEvents);
   });
 

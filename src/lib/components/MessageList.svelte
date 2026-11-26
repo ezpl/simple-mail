@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { clockNow } from '$lib/clock.svelte';
   import type { Email } from '$lib/types';
   import { formatDate } from '$lib/utils';
   import { t } from '$lib/i18n/index.svelte';
@@ -364,7 +365,7 @@
           </div>
           <div class="email-subject-row">
             <span class="email-subject">{email.subject || t('messageList.noSubject')}</span>
-            <span class="email-date">{formatDate(email.date)}</span>
+            <span class="email-date">{formatDate(email.date, clockNow())}</span>
             <svg class="indicator-icon" style="visibility: {email.isReplied? 'visible' : 'hidden'}" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="9 17 4 12 9 7" />
               <path d="M20 18v-2a4 4 0 00-4-4H4" />

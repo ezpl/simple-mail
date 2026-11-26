@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { clockToday } from '$lib/clock.svelte';
   import { getMonthGrid, isSameDay, formatShortDate, formatMonthYear, weekdayNames } from '$lib/utils';
   import { t } from '$lib/i18n/index.svelte';
   import { firstDayOfWeek, dateFormatPattern, formatLocale } from '$lib/regional.svelte';
@@ -59,11 +60,11 @@
     } else if (e.key === 'ArrowDown' && e.altKey) { e.preventDefault(); toggle(); }
   }
 
-  const today = new Date();
+  let today = $derived(clockToday());
 
   let open      = $state(false);
-  let viewMonth = $state(today.getMonth());
-  let viewYear  = $state(today.getFullYear());
+  let viewMonth = $state(new Date().getMonth());
+  let viewYear  = $state(new Date().getFullYear());
   let popupStyle = $state('');
   let triggerEl  = $state<HTMLDivElement | null>(null);
 

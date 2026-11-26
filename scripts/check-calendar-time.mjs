@@ -6,7 +6,7 @@
  * Exits non-zero on any failure.
  */
 
-import { draggedStartMinutes, endAfterStartChange, parseTypedTime, parseTypedDate, minutesAtY, oneHourFrom } from '../src/lib/calendarTime.ts';
+import { draggedStartMinutes, endAfterStartChange, parseTypedTime, parseTypedDate, minutesAtY, oneHourFrom, nextLocalMidnight } from '../src/lib/calendarTime.ts';
 
 let failed = 0;
 function check(name, actual, expected) {
@@ -54,6 +54,13 @@ check('position below the grid stays in the day', minutesAtY(30 * 48, 48), 1425)
 check('one hour from 9:00', oneHourFrom(540), { from: 540, to: 600 });
 check('one hour from 23:00 ends at midnight', oneHourFrom(1380), { from: 1380, to: 1440 });
 check('one hour from 23:30 is cut at midnight', oneHourFrom(1410), { from: 1410, to: 1440 });
+
+// The day rolls over at local midnight, also on the 23- and 25-hour days of the Oslo clock change.
+process.env.TZ = 'Europe/Oslo';
+check('midnight after an ordinary evening', nextLocalMidnight(new Date('2026-11-26T23:59:50+01:00')).toISOString(), '2026-11-26T23:00:00.000Z');
+check('spring change: 29 March has 23 hours', nextLocalMidnight(new Date('2026-03-29T00:00:00+01:00')).toISOString(), '2026-03-29T22:00:00.000Z');
+check('autumn change: 25 October has 25 hours', nextLocalMidnight(new Date('2026-10-25T00:00:00+02:00')).toISOString(), '2026-10-25T23:00:00.000Z');
+check('just before midnight on the spring change eve', nextLocalMidnight(new Date('2026-03-28T23:59:59+01:00')).toISOString(), '2026-03-28T23:00:00.000Z');
 
 if (failed) { console.error(`${failed} failed`); process.exit(1); }
 console.log('calendar time: all checks pass');

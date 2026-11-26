@@ -27,8 +27,8 @@ export function formatShortDate(date: Date, withYear = true, pattern = dateForma
   });
 }
 
-export function formatDate(date: Date): string {
-  const now = new Date();
+/** `now` defaults to the clock; passing the reactive clock makes a list re-label at midnight. */
+export function formatDate(date: Date, now: Date = new Date()): string {
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const emailDate = new Date(date.getFullYear(), date.getMonth(), date.getDate());
   const diffDays = Math.floor((today.getTime() - emailDate.getTime()) / (1000 * 60 * 60 * 24));

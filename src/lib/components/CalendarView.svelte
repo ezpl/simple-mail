@@ -14,7 +14,8 @@
     weekNumber,
   } from '$lib/utils';
   import { draggedStartMinutes, endAfterStartChange, minutesAtY, oneHourFrom } from '$lib/calendarTime';
-  import { flushSync } from 'svelte';
+  import { clockNow, clockToday } from '$lib/clock.svelte';
+  import { flushSync, untrack } from 'svelte';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { t, locale } from '$lib/i18n/index.svelte';
   import { firstDayOfWeek, firstWeekRule, showWeekNumbers, formatLocale } from '$lib/regional.svelte';
@@ -61,12 +62,13 @@
   const START_HOUR = 0;
   const END_HOUR = 24;
   const hours = Array.from({ length: END_HOUR - START_HOUR }, (_, i) => i + START_HOUR);
-  const today = new Date();
+  // Today follows the clock, so the app left open overnight moves to the new day.
+  let today = $derived(clockToday());
 
   let currentDate = $state(new Date());
   let selectedEvent = $state<CalendarEvent | null>(null);
-  let miniCalMonth = $state(today.getMonth());
-  let miniCalYear = $state(today.getFullYear());
+  let miniCalMonth = $state(new Date().getMonth());
+  let miniCalYear = $state(new Date().getFullYear());
 
   let weekDays = $derived(getWeekDays(currentDate, firstDayOfWeek()));
   let miniCalGrid = $derived(getMonthGrid(miniCalYear, miniCalMonth, firstDayOfWeek()));
@@ -100,7 +102,7 @@
   let searchResults = $derived.by(() => {
     if (!isSearching) return { upcoming: [] as CalendarEvent[], past: [] as CalendarEvent[] };
     const q = searchQuery.trim().toLowerCase();
-    const now = new Date();
+    const now = clockNow();
 
     // Filter events matching query
     const matched = filteredEvents.filter(e =>
@@ -597,6 +599,24 @@
   function dayKey(d: Date): string {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
+
+  // At a new day, a view that showed the old today moves to the new one; a view the person
+  // navigated elsewhere stays. Waits while an event is dragged; selection and forms are untouched.
+  let shownToday = new Date().toDateString();
+  $effect(() => {
+    const now = today;
+    if (drag || now.toDateString() === shownToday) return;
+    const old = new Date(shownToday);
+    shownToday = now.toDateString();
+    const showedOld = untrack(() =>
+      viewMode === 'day' ? isSameDay(currentDate, old)
+      : viewMode === 'week' ? getWeekDays(currentDate, firstDayOfWeek()).some((d) => isSameDay(d, old))
+      : currentDate.getFullYear() === old.getFullYear() && currentDate.getMonth() === old.getMonth());
+    if (!showedOld) return;
+    currentDate = now;
+    miniCalMonth = now.getMonth();
+    miniCalYear = now.getFullYear();
+  });
 
   function startDrag(e: PointerEvent, event: CalendarEvent, kind: DragKind) {
     if (e.button !== 0 || event.recurrence) return;
@@ -1660,7 +1680,7 @@
 
             <!-- Current time indicator -->
             {#if (viewMode === 'day' ? [currentDate] : weekDays).some((d) => isSameDay(d, today))}
-              {@const nowMinutes = today.getHours() * 60 + today.getMinutes()}
+              {@const nowMinutes = clockNow().getHours() * 60 + clockNow().getMinutes()}
               {@const dayIndex = (viewMode === 'day' ? [currentDate] : weekDays).findIndex((d) => isSameDay(d, today))}
               {#if dayIndex >= 0}
                 <div
