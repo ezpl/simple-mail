@@ -69,7 +69,16 @@
     "noStarred": "Keine markierten Nachrichten",
     "noUnread": "Keine ungelesenen Nachrichten",
     "noMessages": "Keine Nachrichten gefunden",
-    "selectedCount": "{count} ausgewählt"
+    "selectedCount": "{count} ausgewählt",
+    "toRecipients": "An: {names}",
+    "expandConversation": "Unterhaltung anzeigen",
+    "collapseConversation": "Unterhaltung ausblenden",
+    "conversationCount": "{received} empfangen, {sent} gesendet",
+    "unreadInConversation": "{count} ungelesen",
+    "conversationPreview": "Vorschau der Unterhaltung",
+    "previewLatest": "Neueste Nachricht",
+    "previewLatestReceived": "Zuletzt empfangen",
+    "previewFirstUnread": "Erste ungelesene"
   },
   "readingPane": {
     "from": "Von",
@@ -95,7 +104,8 @@
     "attachOpen": "Öffnen",
     "attachSaveAs": "Speichern unter…",
     "repliedAt": "Sie haben am {date} um {time} geantwortet",
-    "replied": "Sie haben auf diese Nachricht geantwortet"
+    "replied": "Sie haben auf diese Nachricht geantwortet",
+    "conversation": "Unterhaltung"
   },
   "compose": {
     "newMail": "Neue E-Mail",
@@ -380,7 +390,12 @@
     "firstWeekFourDays": "Erste Woche mit mindestens vier Tagen",
     "showWeekNumbers": "Kalenderwochen anzeigen",
     "useComputerSetting": "Computereinstellung verwenden",
-    "computerSetting": "Computereinstellung: {value}"
+    "computerSetting": "Computereinstellung: {value}",
+    "mail": "E-Mail",
+    "threadView": "Nachrichten als Unterhaltungen anzeigen",
+    "conversationOrder": "Reihenfolge der Unterhaltung",
+    "newestAtTop": "Neueste oben",
+    "newestAtBottom": "Neueste unten"
   },
   "contacts": {
     "toggleMuted": "Stummgeschaltete Kontakte umschalten",

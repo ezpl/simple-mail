@@ -69,7 +69,16 @@
     "noStarred": "沒有已加星號的郵件",
     "noUnread": "沒有未讀郵件",
     "noMessages": "找不到郵件",
-    "selectedCount": "已選取 {count} 項"
+    "selectedCount": "已選取 {count} 項",
+    "toRecipients": "收件者：{names}",
+    "expandConversation": "顯示交談",
+    "collapseConversation": "隱藏交談",
+    "conversationCount": "收到 {received} 封，寄出 {sent} 封",
+    "unreadInConversation": "{count} 封未讀",
+    "conversationPreview": "交談預覽",
+    "previewLatest": "最新郵件",
+    "previewLatestReceived": "最新收到的郵件",
+    "previewFirstUnread": "第一封未讀郵件"
   },
   "readingPane": {
     "from": "寄件者",
@@ -95,7 +104,8 @@
     "attachOpen": "開啟",
     "attachSaveAs": "另存新檔…",
     "repliedAt": "您於 {date} {time} 回覆了此郵件",
-    "replied": "您已回覆此郵件"
+    "replied": "您已回覆此郵件",
+    "conversation": "交談"
   },
   "compose": {
     "newMail": "新郵件",
@@ -380,7 +390,12 @@
     "firstWeekFourDays": "第一個至少有四天的週",
     "showWeekNumbers": "顯示週數",
     "useComputerSetting": "使用電腦設定",
-    "computerSetting": "電腦設定：{value}"
+    "computerSetting": "電腦設定：{value}",
+    "mail": "郵件",
+    "threadView": "以交談方式顯示郵件",
+    "conversationOrder": "交談順序",
+    "newestAtTop": "最新的在頂端",
+    "newestAtBottom": "最新的在底端"
   },
   "contacts": {
     "toggleMuted": "切換靜音聯絡人",

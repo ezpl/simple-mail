@@ -41,6 +41,10 @@ pub struct EnvelopeInfo {
     pub cc_list: Vec<(String, String)>, // (name, email)
     pub reply_to: String,
     pub message_id: String,
+    /// `<id>` of the message this one answers; empty when absent.
+    pub in_reply_to: String,
+    /// The References chain as space-separated `<id>` tokens, oldest first.
+    pub references: String,
     pub subject: String,
     pub date: String,
     pub is_read: bool,
@@ -440,9 +444,9 @@ pub async fn sync_folder(
         // round trip. See `parse_delivered_to` for why PEEK and why these
         // three fields specifically.
         let query = if is_gmail {
-            "(UID FLAGS X-GM-LABELS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
+            "(UID FLAGS X-GM-LABELS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
         } else {
-            "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
+            "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
         };
 
         log::info!("sync_folder {}/{}: uid_fetch range='{}' query='{}'", account_id, local_folder, range, query);
@@ -453,6 +457,7 @@ pub async fn sync_folder(
         for fetch in &fetches {
             if let Some(uid) = fetch.uid {
                 let envelope = parse_envelope(fetch);
+                let thread = parse_thread_headers(fetch);
                 let env = EnvelopeInfo {
                     uid,
                     from_name: envelope.0,
@@ -462,6 +467,8 @@ pub async fn sync_folder(
                     cc_list: envelope.3,
                     reply_to: envelope.4,
                     message_id: envelope.5,
+                    in_reply_to: thread.0,
+                    references: thread.1,
                     subject: envelope.6,
                     date: envelope.7,
                     is_read: has_flag(fetch, Flag::Seen),
@@ -501,13 +508,17 @@ pub async fn sync_folder(
         const INITIAL_BODY_FETCH_CAP: usize = 30;
         let is_initial = prev_state.is_none() || result.full_resync;
 
-        let new_uids: Vec<u32> = if is_initial && result.new_emails.len() > INITIAL_BODY_FETCH_CAP {
-            let mut sorted: Vec<u32> = result.new_emails.iter().map(|e| e.uid).collect();
+        // A UID already stored locally (envelopes fetched again for their
+        // headers) keeps the body it has.
+        let known: HashSet<u32> = local_uids.iter().map(|(u, _)| *u).collect();
+        let unknown: Vec<u32> = result.new_emails.iter().map(|e| e.uid).filter(|u| !known.contains(u)).collect();
+        let new_uids: Vec<u32> = if is_initial && unknown.len() > INITIAL_BODY_FETCH_CAP {
+            let mut sorted = unknown;
             sorted.sort_unstable_by(|a, b| b.cmp(a));
             sorted.truncate(INITIAL_BODY_FETCH_CAP);
             sorted
         } else {
-            result.new_emails.iter().map(|e| e.uid).collect()
+            unknown
         };
 
         log::info!(
@@ -603,9 +614,9 @@ pub async fn sync_folder(
 
                 // Batch envelope fetch for the missing UIDs.
                 let query = if is_gmail {
-                    "(UID FLAGS X-GM-LABELS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
+                    "(UID FLAGS X-GM-LABELS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
                 } else {
-                    "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
+                    "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
                 };
                 for chunk in missing.chunks(100) {
                     let range: Vec<String> = chunk.iter().map(|u| u.to_string()).collect();
@@ -616,6 +627,7 @@ pub async fn sync_folder(
                             for fetch in &chunk_fetches {
                                 if let Some(uid) = fetch.uid {
                                     let envelope = parse_envelope(fetch);
+                                    let thread = parse_thread_headers(fetch);
                                     result.new_emails.push(EnvelopeInfo {
                                         uid,
                                         from_name: envelope.0,
@@ -625,6 +637,8 @@ pub async fn sync_folder(
                                         cc_list: envelope.3,
                                         reply_to: envelope.4,
                                         message_id: envelope.5,
+                                        in_reply_to: thread.0,
+                                        references: thread.1,
                                         subject: envelope.6,
                                         date: envelope.7,
                                         is_read: has_flag(fetch, Flag::Seen),
@@ -1292,6 +1306,25 @@ fn parse_envelope(fetch: &Fetch) -> (String, String, Vec<(String, String)>, Vec<
     let has_attachment = false;
 
     (from_name, from_email, to_list, cc_list, reply_to, message_id, subject, date, has_attachment)
+}
+
+/// In-Reply-To and References from the fetched header block, each id in
+/// `<id>` form like `message_id`; References space-separated, oldest first.
+fn parse_thread_headers(fetch: &Fetch) -> (String, String) {
+    let Some(msg) = fetch.header().and_then(|raw| mail_parser::MessageParser::default().parse_headers(raw)) else {
+        return Default::default();
+    };
+    let ids = |v: &mail_parser::HeaderValue<'_>| -> Vec<String> {
+        v.as_text_list()
+            .unwrap_or_default()
+            .iter()
+            .map(|id| id.trim().trim_matches(|c| c == '<' || c == '>'))
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("<{}>", id))
+            .collect()
+    };
+    let in_reply_to = ids(msg.in_reply_to()).into_iter().next().unwrap_or_default();
+    (in_reply_to, ids(msg.references()).join(" "))
 }
 
 /// Parse loose date formats commonly seen in IMAP envelopes.

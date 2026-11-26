@@ -3,6 +3,7 @@
   import { getVersion } from '@tauri-apps/api/app';
   import type { Account, MailServerSettings, CalDavSettings, CardDavSettings, Theme, AiConfigInput, AccountAiFeatures } from '$lib/types';
   import { discoverMailSettings } from '$lib/data/dataService';
+  import { mailView, setThreaded, setConversationOrder, type ConversationOrder } from '$lib/mailView.svelte';
   import type { StorageInfo } from '$lib/data/dataService';
   import { ACCENT_PRESETS, accentPreset, accentSwatch } from '$lib/theme';
   import {
@@ -1755,6 +1756,39 @@
                   <span class="toggle-knob"></span>
                 </button>
                 <span class="form-label toggle-label">{t('settings.showWeekNumbers')}</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.mail')}</h4>
+            <div class="detail-form">
+              <div class="form-row toggle-row">
+                <button
+                  type="button"
+                  class="toggle-switch"
+                  class:on={mailView.threaded}
+                  aria-pressed={mailView.threaded}
+                  aria-label={t('settings.threadView')}
+                  onclick={() => setThreaded(!mailView.threaded)}
+                >
+                  <span class="toggle-knob"></span>
+                </button>
+                <span class="form-label toggle-label">{t('settings.threadView')}</span>
+              </div>
+              <div class="form-row">
+                <span class="form-label">{t('settings.conversationOrder')}</span>
+                <div class="form-select">
+                  <Select
+                    value={mailView.order}
+                    options={[
+                      { value: 'newestFirst', label: t('settings.newestAtTop') },
+                      { value: 'newestLast', label: t('settings.newestAtBottom') },
+                    ]}
+                    ariaLabel={t('settings.conversationOrder')}
+                    onchange={(v) => setConversationOrder(v as ConversationOrder)}
+                  />
+                </div>
               </div>
             </div>
           </section>

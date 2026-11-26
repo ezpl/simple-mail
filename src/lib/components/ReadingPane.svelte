@@ -35,9 +35,18 @@
     onLabelClick?: (label: string) => void;
     /** A meeting invitation in this message, shown in place of its .ics attachments. */
     invitationCard?: Snippet;
+    /** Every message of the conversation, oldest first, this one included. */
+    conversation?: Email[];
+    newestFirst?: boolean;
+    onSelectMessage?: (email: Email) => void;
   }
 
-  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard }: Props = $props();
+  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage }: Props = $props();
+
+  let orderedConversation = $derived(conversation.length > 1 ? (newestFirst ? [...conversation].reverse() : conversation) : []);
+  let openIndex = $derived(orderedConversation.findIndex((m) => m.id === email?.id));
+  let messagesAbove = $derived(openIndex > 0 ? orderedConversation.slice(0, openIndex) : []);
+  let messagesBelow = $derived(openIndex >= 0 ? orderedConversation.slice(openIndex + 1) : []);
 
   // While the invitation card is shown, the raw .ics parts are not listed as attachments.
   let listedAttachments = $derived(
@@ -497,11 +506,27 @@
   // Reset headers view when email changes
 </script>
 
+{#snippet conversationStack(messages: Email[])}
+  {#if messages.length > 0}
+    <div class="conversation-stack" role="group" aria-label={t('readingPane.conversation')}>
+      {#each messages as m (m.id)}
+        <button type="button" class="conversation-card" class:unread={!m.isRead} onclick={() => onSelectMessage?.(m)}>
+          <span class="meta-avatar conversation-avatar" style="background-color: {m.from.color}">{m.from.initials}</span>
+          <span class="conversation-from">{m.from.name || m.from.email}</span>
+          <span class="conversation-preview">{m.preview}</span>
+          <span class="conversation-date">{formatFullDate(m.date)}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
 <section class="reading-pane">
   <div class="reading-pane-indicator"></div>
   {#if email}
     <!-- Email Content -->
     <div class="email-content" class:pane-focused={focused}>
+      {@render conversationStack(messagesAbove)}
       <!-- Header -->
       <div class="email-header">
         <div class="email-subject-row">
@@ -720,6 +745,7 @@
           {/if}
         </div>
       </div>
+      {@render conversationStack(messagesBelow)}
     </div>
     {#if hoveredLink}
       <div class="link-tooltip">{hoveredLink}</div>
@@ -771,6 +797,69 @@
     flex-direction: column;
     overflow: hidden;
     outline: none;
+  }
+
+  .conversation-stack {
+    flex-shrink: 0;
+    max-height: 30%;
+    overflow-y: auto;
+    border-bottom: 1px solid var(--border-light);
+  }
+
+  .email-scroll + .conversation-stack {
+    border-bottom: none;
+    border-top: 1px solid var(--border-light);
+  }
+
+  .conversation-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    max-width: 1000px;
+    padding: 8px 32px;
+    text-align: left;
+    font-size: 13px;
+    color: var(--text-primary);
+  }
+
+  .conversation-card + .conversation-card {
+    border-top: 1px solid var(--border-light);
+  }
+
+  .conversation-card:hover {
+    background: var(--bg-hover);
+  }
+
+  .conversation-card.unread .conversation-from {
+    font-weight: 700;
+  }
+
+  .meta-avatar.conversation-avatar {
+    width: 24px;
+    height: 24px;
+    font-size: 10px;
+    flex-shrink: 0;
+  }
+
+  .conversation-from {
+    flex-shrink: 0;
+    font-weight: 600;
+  }
+
+  .conversation-preview {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--text-secondary);
+  }
+
+  .conversation-date {
+    flex-shrink: 0;
+    font-size: 12px;
+    color: var(--text-secondary);
   }
 
   .email-scroll {

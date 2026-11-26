@@ -69,7 +69,16 @@
     "noStarred": "No starred messages",
     "noUnread": "No unread messages",
     "noMessages": "No messages found",
-    "selectedCount": "{count} selected"
+    "selectedCount": "{count} selected",
+    "toRecipients": "To: {names}",
+    "expandConversation": "Show conversation",
+    "collapseConversation": "Hide conversation",
+    "conversationCount": "{received} received, {sent} sent",
+    "unreadInConversation": "{count} unread",
+    "conversationPreview": "Conversation preview",
+    "previewLatest": "Latest message",
+    "previewLatestReceived": "Latest received",
+    "previewFirstUnread": "First unread"
   },
   "readingPane": {
     "from": "From",
@@ -95,7 +104,8 @@
     "attachOpen": "Open",
     "attachSaveAs": "Save As…",
     "repliedAt": "You replied at {time} on {date}",
-    "replied": "You replied to this message"
+    "replied": "You replied to this message",
+    "conversation": "Conversation"
   },
   "compose": {
     "newMail": "New Mail",
@@ -380,7 +390,12 @@
     "firstWeekFourDays": "First week with at least four days",
     "showWeekNumbers": "Show week numbers",
     "useComputerSetting": "Use computer setting",
-    "computerSetting": "Computer setting: {value}"
+    "computerSetting": "Computer setting: {value}",
+    "mail": "Mail",
+    "threadView": "Show messages as conversations",
+    "conversationOrder": "Conversation order",
+    "newestAtTop": "Newest at the top",
+    "newestAtBottom": "Newest at the bottom"
   },
   "contacts": {
     "toggleMuted": "Toggle muted contacts",

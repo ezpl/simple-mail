@@ -180,6 +180,12 @@ pub struct Email {
     pub no_reply: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub message_id: String,
+    /// `<id>` of the message this one answers.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub in_reply_to: String,
+    /// References header: space-separated `<id>` tokens, oldest first.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub references: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub auth_results: String,
     /// Display-side labels (currently Gmail X-GM-LABELS minus internal markers).
@@ -1917,6 +1923,19 @@ struct MailSyncResult {
     errors: Vec<String>,
 }
 
+/// Write a fetched envelope's In-Reply-To and References onto a stored row.
+/// An envelope without them leaves the row as it is.
+fn store_thread_headers(conn: &rusqlite::Connection, email_id: &str, env: &imap_client::EnvelopeInfo) {
+    if env.in_reply_to.is_empty() && env.references.is_empty() {
+        return;
+    }
+    conn.execute(
+        "UPDATE emails SET in_reply_to = ?1, thread_refs = ?2 WHERE id = ?3",
+        rusqlite::params![env.in_reply_to, env.references, email_id],
+    )
+    .ok();
+}
+
 /// Replace the label set for `email_id` with `labels`, then apply Gmail's
 /// category labels to `is_focused` (Priority bucketing). User-pinned focus
 /// (`is_focused_manual = 1`) is never overridden.
@@ -2135,7 +2154,9 @@ async fn sync_mail(
                         |row| row.get(0),
                     )
                     .ok();
-                if already_mapped.is_some() {
+                if let Some(mapped_id) = already_mapped {
+                    // Envelopes fetched again for their conversation headers.
+                    store_thread_headers(&tx, &mapped_id, env);
                     continue;
                 }
 
@@ -2160,6 +2181,7 @@ async fn sync_mail(
                         "UPDATE emails SET folder = ?1, is_read = ?2, is_starred = ?3 WHERE id = ?4",
                         rusqlite::params![local_id, env.is_read as i32, env.is_starred as i32, existing_id],
                     ).ok();
+                    store_thread_headers(&tx, &existing_id, env);
                     apply_email_labels(&tx, &account_id, &existing_id, &env.labels);
                     sync_state::insert_imap_uid(&tx, &account_id, local_id, env.uid, &existing_id).ok();
                     continue;
@@ -2173,8 +2195,8 @@ async fn sync_mail(
                     "INSERT OR IGNORE INTO emails
                      (id, account_id, from_name, from_email, from_initials, from_color,
                       subject, preview, body, date, is_read, is_starred, is_replied, has_attachment, folder, is_pinned,
-                      reply_to, message_id, auth_results, delivered_to, raw_headers)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,0,?16,?17,?18,?19,?20)",
+                      reply_to, message_id, auth_results, delivered_to, raw_headers, in_reply_to, thread_refs)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,0,?16,?17,?18,?19,?20,?21,?22)",
                     rusqlite::params![
                         email_id, account_id,
                         env.from_name, env.from_email, initials, color,
@@ -2190,6 +2212,7 @@ async fn sync_mail(
                         // "not mine". Conflating them would hide mail.
                         Some(env.delivered_to.as_str()).filter(|s| !s.is_empty()),
                         env.raw_headers,
+                        env.in_reply_to, env.references,
                     ],
                 ).ok();
 
@@ -3685,14 +3708,17 @@ async fn flush_outbox(
             body_html,
             attachments: serde_json::from_str(&att_json).unwrap_or_default(),
             reply_to_email_id: reply_to.clone(),
+            in_reply_to: String::new(),
+            references: String::new(),
         };
 
         // Mark as sending before the SMTP call so a crash here is recoverable
         // via reconcile_sending on the next flush.
-        {
+        let email = {
             let conn = state.db.lock().map_err(|e| e.to_string())?;
             conn.execute("UPDATE outbox_queue SET status = 'sending' WHERE id = ?1", rusqlite::params![id]).ok();
-        }
+            smtp_client::with_thread_headers(&conn, &email)
+        };
 
         let mid = if message_id.is_empty() { None } else { Some(message_id.as_str()) };
         match smtp_client::send_email(&settings, &from_email, &from_name, &email, mid).await {
@@ -5962,7 +5988,7 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
         "SELECT id, from_name, from_email, from_initials, from_color, subject, preview, body, date,
                 is_read, is_starred, has_attachment, folder, is_pinned, is_focused,
                 COALESCE(reply_to, ''), COALESCE(message_id, ''), COALESCE(auth_results, ''),
-                is_replied, replied_at, draft_data
+                is_replied, replied_at, draft_data, in_reply_to, thread_refs
          FROM emails WHERE account_id = ?1{mailbox_clause}
          ORDER BY is_pinned DESC, date DESC",
     );
@@ -5975,11 +6001,12 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
             row.get::<_, i32>(9)?, row.get::<_, i32>(10)?, row.get::<_, i32>(11)?,
             row.get(12)?, row.get::<_, i32>(13)?, row.get::<_, i32>(14)?,
             row.get(15)?, row.get(16)?, row.get(17)?, row.get::<_, i32>(18)?,
-            row.get::<_, Option<String>>(19)?, row.get::<_, Option<String>>(20)?))
+            row.get::<_, Option<String>>(19)?, row.get::<_, Option<String>>(20)?,
+            row.get::<_, String>(21)?, row.get::<_, String>(22)?))
     })
     .unwrap()
     .filter_map(|r| r.ok())
-    .map(|(id, fn_, fe, fi, fc, subj, prev, body, date, read, star, att, folder, pinned, focused, reply_to, message_id, auth_results, replied, replied_at, draft_data): (String, String, String, String, String, String, String, String, String, i32, i32, i32, String, i32, i32, String, String, String, i32, Option<String>, Option<String>)| {
+    .map(|(id, fn_, fe, fi, fc, subj, prev, body, date, read, star, att, folder, pinned, focused, reply_to, message_id, auth_results, replied, replied_at, draft_data, in_reply_to, references): (String, String, String, String, String, String, String, String, String, i32, i32, i32, String, i32, i32, String, String, String, i32, Option<String>, Option<String>, String, String)| {
         let (to_recipients, cc_recipients) = recipients_by_email.remove(&id).unwrap_or_default();
         let photo_url = contact_photos.get(&fe.to_lowercase()).cloned();
         let attachments = attachments_by_email.remove(&id).unwrap_or_default();
@@ -6011,6 +6038,8 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
             reply_to,
             no_reply,
             message_id,
+            in_reply_to,
+            references,
             auth_results,
             labels,
             draft_data: draft_data.and_then(|s| serde_json::from_str(&s).ok()),

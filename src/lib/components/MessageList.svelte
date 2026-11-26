@@ -3,6 +3,7 @@
   import type { Email } from '$lib/types';
   import { formatDate } from '$lib/utils';
   import { t } from '$lib/i18n/index.svelte';
+  import { mailView, setThreadPreview, type ThreadPreview } from '$lib/mailView.svelte';
 
   interface Props {
     emails: Email[];
@@ -22,9 +23,18 @@
     visibleList?: Email[];
     active?: boolean;
     checkedIds?: Set<string>;
+    /** One row per conversation. */
+    threaded?: boolean;
+    /** Every message of the conversation holding `email`, oldest first. */
+    conversationOf?: (email: Email) => Email[];
+    ownAddresses?: string[];
+    /** Display name of a folder, for conversation messages filed elsewhere. */
+    folderLabel?: (folderId: string) => string;
+    /** Ids of the messages standing for a whole conversation row. */
+    threadRowIds?: Set<string>;
   }
 
-  let { emails, selectedEmail, currentFolder, folderName, onSelectEmail, onOpenDraft, onToggleStar, onTogglePin, onToggleFocused, onDeleteEmail, onClearSelection, onPreviewMissing, visibleList = $bindable([]), active = false, checkedIds = $bindable(new Set<string>()) }: Props = $props();
+  let { emails, selectedEmail, currentFolder, folderName, onSelectEmail, onOpenDraft, onToggleStar, onTogglePin, onToggleFocused, onDeleteEmail, onClearSelection, onPreviewMissing, visibleList = $bindable([]), active = false, checkedIds = $bindable(new Set<string>()), threaded = false, conversationOf = (e: Email) => [e], ownAddresses = [], folderLabel = (id: string) => id, threadRowIds = $bindable(new Set<string>()) }: Props = $props();
 
   let activeTab = $state<'focused' | 'other'>('focused');
   let filterSort = $state<'date' | 'starred' | 'unread'>('date');
@@ -75,9 +85,53 @@
     return list;
   });
 
+  interface Row { email: Email; child: boolean; members: Email[]; key: string }
+  let expanded = $state<Set<string>>(new Set());
+  const isOwn = (e: Email) => ownAddresses.includes(e.from.email.toLowerCase());
+
+  function representative(members: Email[], preview: ThreadPreview): Email {
+    const latest = members[members.length - 1];
+    if (preview === 'latestReceived') return members.findLast((m) => !isOwn(m)) ?? latest;
+    if (preview === 'firstUnread') return members.find((m) => !m.isRead) ?? latest;
+    return latest;
+  }
+
+  let rows = $derived.by((): Row[] => {
+    if (!threaded) return visibleEmails.map((e) => ({ email: e, child: false, members: [e], key: e.id }));
+    const seen = new Set<string>();
+    const groups: { members: Email[]; key: string; pinned: boolean; latest: number }[] = [];
+    for (const e of visibleEmails) {
+      const members = conversationOf(e);
+      const key = members[0].id;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      groups.push({ members, key, pinned: e.isPinned, latest: new Date(members[members.length - 1].date).getTime() });
+    }
+    groups.sort((a, b) => (a.pinned !== b.pinned ? (a.pinned ? -1 : 1) : b.latest - a.latest));
+    const out: Row[] = [];
+    for (const g of groups) {
+      const head = representative(g.members, mailView.preview);
+      out.push({ email: head, child: false, members: g.members, key: g.key });
+      if (expanded.has(g.key)) {
+        for (const m of [...g.members].reverse()) if (m.id !== head.id) out.push({ email: m, child: true, members: [m], key: g.key });
+      }
+    }
+    return out;
+  });
+
+  $effect(() => { threadRowIds = new Set(threaded ? rows.filter((r) => !r.child && r.members.length > 1).map((r) => r.email.id) : []); });
+
+  function toggleExpanded(e: Event, key: string) {
+    e.stopPropagation();
+    const next = new Set(expanded);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    expanded = next;
+  }
+
   // ── Multi-select ──
   let multiActive = $derived(checkedIds.size > 1);
-  let allChecked = $derived(visibleEmails.length > 0 && visibleEmails.every(e => checkedIds.has(e.id)));
+  let headRows = $derived(rows.filter((r) => !r.child).map((r) => r.email));
+  let allChecked = $derived(headRows.length > 0 && headRows.every(e => checkedIds.has(e.id)));
 
   function toggleCheck(e: Event, emailId: string) {
     e.stopPropagation();
@@ -91,7 +145,7 @@
     if (allChecked) {
       checkedIds = new Set();
     } else {
-      checkedIds = new Set(visibleEmails.map(e => e.id));
+      checkedIds = new Set(headRows.map(e => e.id));
     }
   }
 
@@ -100,14 +154,15 @@
   }
 
   // Clear reading pane if selected email isn't in the current visible list
+  // (or, with conversations, in none of the listed conversations).
   $effect(() => {
-    if (selectedEmail && !visibleEmails.some((e) => e.id === selectedEmail!.id)) {
+    if (selectedEmail && !rows.some((r) => r.members.some((m) => m.id === selectedEmail!.id))) {
       onClearSelection?.();
     }
   });
 
-  // Expose the visible (sorted+filtered) list to parent for keyboard navigation
-  $effect(() => { visibleList = visibleEmails; });
+  // Expose the visible (sorted+filtered) rows to parent for keyboard navigation
+  $effect(() => { visibleList = rows.map((r) => r.email); });
 
   function handleAction(e: MouseEvent, action: () => void) {
     e.stopPropagation();
@@ -263,6 +318,14 @@
             </svg>
             {t('messageList.unreadOnly')}
           </button>
+          {#if threaded}
+            <div class="filter-heading">{t('messageList.conversationPreview')}</div>
+            {#each [['latest', 'messageList.previewLatest'], ['latestReceived', 'messageList.previewLatestReceived'], ['firstUnread', 'messageList.previewFirstUnread']] as [value, label] (value)}
+              <button class="filter-option" class:active={mailView.preview === value} onclick={() => { setThreadPreview(value as ThreadPreview); showFilterMenu = false; }}>
+                {t(label)}
+              </button>
+            {/each}
+          {/if}
         </div>
       {/if}
     </div>
@@ -270,12 +333,38 @@
 
   <!-- Email Items -->
   <div class="email-items" class:active bind:this={emailItemsEl}>
-    {#each visibleEmails as email (email.id)}
+    {#each rows as row (row.email.id)}
+      {@const email = row.email}
+      {@const isThread = row.members.length > 1}
+      {@const unreadInThread = row.members.filter((m) => !m.isRead).length}
+      {#if row.child}
+      <div
+        class="email-item thread-child"
+        class:selected={selectedEmail?.id === email.id}
+        class:unread={!email.isRead}
+        role="button"
+        tabindex="0"
+        onclick={() => onSelectEmail(email)}
+        onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectEmail(email); } }}
+      >
+        <div class="email-content">
+          <div class="email-top-row">
+            <span class="sender-name">
+              {#if isOwn(email)}{t('messageList.toRecipients', { names: email.to.map((c) => c.name || c.email).join(', ') })}{:else}{email.from.name || email.from.email}{/if}
+            </span>
+            <span class="email-date">{formatDate(email.date, clockNow())}</span>
+          </div>
+          <div class="email-preview-row">
+            <div class="email-preview">{#if email.folder !== currentFolder}<span class="thread-folder">{folderLabel(email.folder)}</span>{/if}{email.preview}</div>
+          </div>
+        </div>
+      </div>
+      {:else}
       <div
         use:observePreview={email}
         class="email-item"
-        class:selected={selectedEmail?.id === email.id}
-        class:unread={!email.isRead}
+        class:selected={selectedEmail?.id === email.id || (isThread && !expanded.has(row.key) && row.members.some((m) => m.id === selectedEmail?.id))}
+        class:unread={threaded ? unreadInThread > 0 : !email.isRead}
         class:pinned={email.isPinned}
         role="button"
         tabindex="0"
@@ -312,6 +401,13 @@
         <!-- Content -->
         <div class="email-content">
           <div class="email-top-row">
+            {#if isThread}
+              <button class="thread-toggle" tabindex="-1" aria-expanded={expanded.has(row.key)} aria-label={expanded.has(row.key) ? t('messageList.collapseConversation') : t('messageList.expandConversation')} onclick={(e) => toggleExpanded(e, row.key)}>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class:open={expanded.has(row.key)}>
+                  <polyline points="9 6 15 12 9 18" />
+                </svg>
+              </button>
+            {/if}
             {#if email.folder === 'drafts'}
               <span class="sender-name draft-sender">
                 <span class="draft-tag">[Draft]</span>
@@ -365,6 +461,14 @@
           </div>
           <div class="email-subject-row">
             <span class="email-subject">{email.subject || t('messageList.noSubject')}</span>
+            {#if isThread}
+              {@const sent = row.members.filter(isOwn).length}
+              <span class="thread-count" aria-label={t('messageList.conversationCount', { received: row.members.length - sent, sent })} data-tooltip={t('messageList.conversationCount', { received: row.members.length - sent, sent })}>
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 7L7 17M7 9v8h8" /></svg>{row.members.length - sent}
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7M9 7h8v8" /></svg>{sent}
+              </span>
+              {#if unreadInThread > 0}<span class="thread-unread" data-tooltip={t('messageList.unreadInConversation', { count: unreadInThread })}>{unreadInThread}</span>{/if}
+            {/if}
             <span class="email-date">{formatDate(email.date, clockNow())}</span>
             <svg class="indicator-icon" style="visibility: {email.isReplied? 'visible' : 'hidden'}" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="9 17 4 12 9 7" />
@@ -379,6 +483,7 @@
           </div>
         </div>
       </div>
+      {/if}
     {/each}
 
     {#if visibleEmails.length === 0}
@@ -855,6 +960,63 @@
   }
 
   /* ── Indicators ── */
+
+  .thread-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    margin-right: 4px;
+    color: var(--text-secondary);
+    flex-shrink: 0;
+  }
+
+  .thread-toggle svg {
+    transition: transform 0.12s;
+  }
+
+  .thread-toggle svg.open {
+    transform: rotate(90deg);
+  }
+
+  .thread-count,
+  .thread-unread {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+    font-size: 11px;
+    padding: 0 5px;
+    margin-right: 6px;
+    border-radius: 8px;
+    color: var(--text-secondary);
+    background: var(--bg-hover);
+  }
+
+  .thread-unread {
+    color: var(--text-on-accent);
+    background: var(--accent);
+    font-weight: 700;
+  }
+
+  .thread-child {
+    padding-left: 40px;
+  }
+
+  .thread-folder {
+    margin-right: 6px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  .filter-heading {
+    padding: 7px 10px 3px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    border-top: 1px solid var(--border-light);
+  }
 
   .indicator-icon {
     color: var(--text-tertiary);

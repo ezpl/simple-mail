@@ -1,6 +1,6 @@
 {
   "name": "simple-mail",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "",
   "type": "module",
   "scripts": {
@@ -13,6 +13,7 @@
     "check:bodies": "node scripts/check-body-unwrap.mjs",
     "check:retention": "node scripts/check-body-retention.mjs",
     "check:calendar-time": "node scripts/check-calendar-time.mjs",
+    "check:threading": "node scripts/check-threading.mjs",
     "bench:reading": "bash scripts/bench-reading.sh",
     "tauri": "node scripts/tauri.mjs",
     "version": "node scripts/sync-version.mjs && git add src-tauri/Cargo.toml src-tauri/Cargo.lock"

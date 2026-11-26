@@ -69,7 +69,16 @@
     "noStarred": "Aucun message suivi",
     "noUnread": "Aucun message non lu",
     "noMessages": "Aucun message trouvé",
-    "selectedCount": "{count} sélectionnés"
+    "selectedCount": "{count} sélectionnés",
+    "toRecipients": "À : {names}",
+    "expandConversation": "Afficher la conversation",
+    "collapseConversation": "Masquer la conversation",
+    "conversationCount": "{received} reçus, {sent} envoyés",
+    "unreadInConversation": "{count} non lus",
+    "conversationPreview": "Aperçu de la conversation",
+    "previewLatest": "Dernier message",
+    "previewLatestReceived": "Dernier reçu",
+    "previewFirstUnread": "Premier non lu"
   },
   "readingPane": {
     "from": "De",
@@ -95,7 +104,8 @@
     "attachOpen": "Ouvrir",
     "attachSaveAs": "Enregistrer sous…",
     "repliedAt": "Vous avez répondu à {time} le {date}",
-    "replied": "Vous avez répondu à ce message"
+    "replied": "Vous avez répondu à ce message",
+    "conversation": "Conversation"
   },
   "compose": {
     "newMail": "Nouveau message",
@@ -380,7 +390,12 @@
     "firstWeekFourDays": "Première semaine d’au moins quatre jours",
     "showWeekNumbers": "Afficher les numéros de semaine",
     "useComputerSetting": "Utiliser le paramètre de l'ordinateur",
-    "computerSetting": "Paramètre de l'ordinateur : {value}"
+    "computerSetting": "Paramètre de l'ordinateur : {value}",
+    "mail": "Courrier",
+    "threadView": "Afficher les messages en conversations",
+    "conversationOrder": "Ordre de la conversation",
+    "newestAtTop": "Plus récents en haut",
+    "newestAtBottom": "Plus récents en bas"
   },
   "contacts": {
     "toggleMuted": "Afficher/masquer les contacts en sourdine",

@@ -69,7 +69,16 @@
     "noStarred": "スター付きメッセージはありません",
     "noUnread": "未読メッセージはありません",
     "noMessages": "メッセージが見つかりません",
-    "selectedCount": "{count} 件選択中"
+    "selectedCount": "{count} 件選択中",
+    "toRecipients": "宛先: {names}",
+    "expandConversation": "スレッドを表示",
+    "collapseConversation": "スレッドを隠す",
+    "conversationCount": "受信 {received} 件、送信 {sent} 件",
+    "unreadInConversation": "未読 {count} 件",
+    "conversationPreview": "スレッドのプレビュー",
+    "previewLatest": "最新のメッセージ",
+    "previewLatestReceived": "最新の受信メッセージ",
+    "previewFirstUnread": "最初の未読メッセージ"
   },
   "readingPane": {
     "from": "差出人",
@@ -95,7 +104,8 @@
     "attachOpen": "開く",
     "attachSaveAs": "名前を付けて保存…",
     "repliedAt": "{date} {time} に返信しました",
-    "replied": "このメッセージに返信しました"
+    "replied": "このメッセージに返信しました",
+    "conversation": "スレッド"
   },
   "compose": {
     "newMail": "新規メール",
@@ -380,7 +390,12 @@
     "firstWeekFourDays": "4 日以上ある最初の週",
     "showWeekNumbers": "週番号を表示する",
     "useComputerSetting": "コンピューターの設定を使用",
-    "computerSetting": "コンピューターの設定: {value}"
+    "computerSetting": "コンピューターの設定: {value}",
+    "mail": "メール",
+    "threadView": "メッセージをスレッドで表示",
+    "conversationOrder": "スレッドの並び順",
+    "newestAtTop": "新しい順に上から",
+    "newestAtBottom": "新しいものを下に"
   },
   "contacts": {
     "toggleMuted": "ミュート済み連絡先の表示切替",

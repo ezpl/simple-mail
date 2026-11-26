@@ -69,7 +69,16 @@
     "noStarred": "没有已加星标的邮件",
     "noUnread": "没有未读邮件",
     "noMessages": "未找到邮件",
-    "selectedCount": "已选择 {count} 项"
+    "selectedCount": "已选择 {count} 项",
+    "toRecipients": "收件人：{names}",
+    "expandConversation": "显示会话",
+    "collapseConversation": "隐藏会话",
+    "conversationCount": "收到 {received} 封，发出 {sent} 封",
+    "unreadInConversation": "{count} 封未读",
+    "conversationPreview": "会话预览",
+    "previewLatest": "最新邮件",
+    "previewLatestReceived": "最新收到的邮件",
+    "previewFirstUnread": "第一封未读邮件"
   },
   "readingPane": {
     "from": "发件人",
@@ -95,7 +104,8 @@
     "attachOpen": "打开",
     "attachSaveAs": "另存为…",
     "repliedAt": "您于 {date} {time} 回复了此邮件",
-    "replied": "您已回复此邮件"
+    "replied": "您已回复此邮件",
+    "conversation": "会话"
   },
   "compose": {
     "newMail": "新邮件",
@@ -380,7 +390,12 @@
     "firstWeekFourDays": "第一个至少有四天的周",
     "showWeekNumbers": "显示周数",
     "useComputerSetting": "使用计算机设置",
-    "computerSetting": "计算机设置：{value}"
+    "computerSetting": "计算机设置：{value}",
+    "mail": "邮件",
+    "threadView": "按会话显示邮件",
+    "conversationOrder": "会话顺序",
+    "newestAtTop": "最新的在顶部",
+    "newestAtBottom": "最新的在底部"
   },
   "contacts": {
     "toggleMuted": "切换静音联系人",

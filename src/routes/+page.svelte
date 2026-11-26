@@ -149,6 +149,8 @@
   import type { Email, Contact, NavItem, CalendarViewMode, ComposeMode, Theme, Account, CalendarEvent, EventAttendee, FullContact, ComposeDraft, ContactList } from '$lib/types';
   import { parseSearchQuery, emailMatchesQuery, buildSearchText } from '$lib/searchQuery';
   import { retainBody, releaseBody } from '$lib/bodyRetention';
+  import { groupThreads } from '$lib/threading';
+  import { mailView, loadMailView, FLAT_FOLDERS } from '$lib/mailView.svelte';
   import type { PendingActivity } from '$lib/networkActivity.svelte';
   import { startBenchIfConfigured, installBenchConsole } from '$lib/bench';
   import { ensureReadableTextColors } from '$lib/readableColors';
@@ -1012,6 +1014,7 @@
       const loadedAccent = await loadAccentColor();
       const loadedLocale = await loadLocale();
       setLocale(loadedLocale ?? detectLocale());
+      await loadMailView();
       accounts = loadedAccounts;
       theme = loadedTheme;
       accentColor = loadedAccent;
@@ -2026,6 +2029,51 @@
     [activeAccount?.email, activeAccount?.alias].filter((a): a is string => !!a).map((a) => a.toLowerCase()),
   );
 
+  // Conversations span folders, Archive included; Trash and drafts never join one.
+  let threadPool = $derived(emails.filter((e) => e.folder !== 'deleted' && e.folder !== 'drafts' && !e.isSending));
+  // Grouping costs ~100 ms at 20000 messages; a flag change must not pay it.
+  let lastThreadSignature = '';
+  let lastThreadKeys = new Map<string, string>();
+  let threadKeys = $derived.by(() => {
+    const signature = ownAddresses.join() + threadPool.map((e) => `${e.id} ${e.messageId ?? ''} ${e.inReplyTo ?? ''} ${e.references ?? ''} ${e.subject}`).join('\n');
+    if (signature !== lastThreadSignature) {
+      lastThreadSignature = signature;
+      lastThreadKeys = groupThreads(threadPool, ownAddresses);
+    }
+    return lastThreadKeys;
+  });
+  let threadMembers = $derived.by(() => {
+    const byKey = new Map<string, Email[]>();
+    for (const e of threadPool) {
+      const key = threadKeys.get(e.id)!;
+      const list = byKey.get(key);
+      if (list) list.push(e); else byKey.set(key, [e]);
+    }
+    for (const list of byKey.values()) list.sort((a, b) => a.date.getTime() - b.date.getTime());
+    return byKey;
+  });
+  function conversationOf(email: Email): Email[] {
+    const key = threadKeys.get(email.id);
+    return (key && threadMembers.get(key)) || [email];
+  }
+  let threadedList = $derived(mailView.threaded && !FLAT_FOLDERS.has(activeFolder));
+  /** Messages shown as a whole conversation's row; an action on one reaches the conversation. */
+  let threadRowIds = $state<Set<string>>(new Set());
+  let selectedConversation = $derived(mailView.threaded && selectedEmail ? conversationOf(selectedEmail) : []);
+
+  /** A conversation row's action covers its messages; removing from outside Sent leaves the user's sent copies. */
+  function expandThreads(targets: Email[], removing = false): Email[] {
+    if (!threadedList) return targets;
+    const out = new Map<string, Email>();
+    for (const target of targets) {
+      for (const m of threadRowIds.has(target.id) ? conversationOf(target) : [target]) {
+        if (removing && activeFolder !== 'sent' && m.folder === 'sent') continue;
+        out.set(m.id, m);
+      }
+    }
+    return [...out.values()];
+  }
+
   /** The organiser when someone else organised the meeting. */
   function foreignOrganizer(o: EventAttendee | undefined): EventAttendee | undefined {
     return o && !ownAddresses.includes(o.email.toLowerCase()) ? o : undefined;
@@ -2219,11 +2267,11 @@
    * Any checked mails win over the active mail; when nothing is checked,
    * actions apply to the active mail (shown in ReadingPane).
    */
-  function getActionTargets(): Email[] {
-    if (checkedEmailIds.size > 0) {
-      return emails.filter((e) => checkedEmailIds.has(e.id));
-    }
-    return selectedEmail ? [selectedEmail] : [];
+  function getActionTargets(conversations: 'single' | 'all' | 'removing' = 'all'): Email[] {
+    const base = checkedEmailIds.size > 0
+      ? emails.filter((e) => checkedEmailIds.has(e.id))
+      : selectedEmail ? [selectedEmail] : [];
+    return conversations === 'single' ? base : expandThreads(base, conversations === 'removing');
   }
 
   function clearBatchSelection() {
@@ -2264,13 +2312,17 @@
 
   function handleDeleteSelectedEmail() {
     if (!activeAccountId) return;
-    const targets = getActionTargets();
+    const targets = getActionTargets('removing');
     if (targets.length === 0) return;
     if (targets.length === 1) {
-      handleDeleteEmail(targets[0]);
+      handleDeleteEmail(targets[0], false);
       clearBatchSelection();
       return;
     }
+    deleteMany(targets);
+  }
+
+  function deleteMany(targets: Email[]) {
     // Permanent-delete items (already in 'deleted' folder) are NOT undoable,
     // so only move-to-trash items go into the batch undo entry.
     const undoable = targets.filter((e) => e.folder !== 'deleted');
@@ -2305,8 +2357,12 @@
     }
   }
 
-  function handleDeleteEmail(email: Email) {
+  function handleDeleteEmail(email: Email, wholeConversation = true) {
     if (!activeAccountId) return;
+    const conversation = wholeConversation ? expandThreads([email], true) : [email];
+    if (conversation.length > 1) { deleteMany(conversation); return; }
+    if (conversation.length === 0) return;
+    email = conversation[0];
     if (email.folder === 'deleted') {
       // Permanent delete — NOT undoable; clear undo slot
       undoMail = null; dismissToast();
@@ -2338,7 +2394,7 @@
 
   function handleArchiveSelectedEmail() {
     if (!activeAccountId) return;
-    const targets = getActionTargets().filter((e) => e.folder !== 'archive');
+    const targets = getActionTargets('removing').filter((e) => e.folder !== 'archive');
     if (targets.length === 0) return;
     const entries: MailSingleUndo[] = targets.map((e) => ({
       view: 'mail', action: 'archive', emailId: e.id, prevFolder: e.folder,
@@ -2356,7 +2412,7 @@
 
   function handleJunkSelectedEmail() {
     if (!activeAccountId) return;
-    const targets = getActionTargets();
+    const targets = getActionTargets('single');
     if (targets.length === 0) return;
     // Batch rule: if *any* target is not in junk, move everything to junk;
     // otherwise (all already in junk) move everything back to inbox. This
@@ -2448,6 +2504,14 @@
   }
 
   function handleToggleStar(email: Email) {
+    const conversation = expandThreads([email]);
+    if (conversation.length > 1) {
+      const newVal = !conversation.some((e) => e.isStarred);
+      const entries: MailSingleUndo[] = conversation.map((e) => ({ view: 'mail', action: 'toggleStar', emailId: e.id, prevIsStarred: e.isStarred }));
+      conversation.forEach((e) => { patchEmail(e.id, { isStarred: newVal }); fireToggleStar(activeAccountId, e.id, newVal); });
+      pushUndo({ view: 'mail', action: 'batch', entries }, `${newVal ? 'Starred' : 'Unstarred'} ${entries.length} — Ctrl+Z to undo`);
+      return;
+    }
     pushUndo({ view: 'mail', action: 'toggleStar', emailId: email.id, prevIsStarred: email.isStarred }, `${email.isStarred ? 'Unstarred' : 'Starred'} — Ctrl+Z to undo`);
     const newVal = !email.isStarred;
     patchEmail(email.id, { isStarred: newVal });
@@ -3577,7 +3641,12 @@
                 onToggleStar={handleToggleStar}
                 onTogglePin={handleTogglePin}
                 onToggleFocused={handleToggleFocused}
-                onDeleteEmail={handleDeleteEmail}
+                onDeleteEmail={(email) => handleDeleteEmail(email)}
+                threaded={threadedList}
+                {conversationOf}
+                {ownAddresses}
+                folderLabel={(id) => activeAccount?.folders.find((f) => f.id === id)?.name ?? id}
+                bind:threadRowIds
                 onClearSelection={() => (selectedEmailId = '')}
                 onPreviewMissing={handlePreviewMissing}
                 bind:visibleList={messageVisibleList}
@@ -3609,7 +3678,7 @@
             {/key}
           {:else}
             <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} /></div>
+            <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} /></div>
           {/if}
         {:else if activeNav === 'calendar'}
           <CalendarView

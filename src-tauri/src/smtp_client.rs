@@ -29,6 +29,32 @@ pub struct OutboundEmail {
     /// once SMTP has actually accepted the reply, which may be a retry hours later.
     #[serde(default)]
     pub reply_to_email_id: Option<String>,
+    /// In-Reply-To and References for a reply, filled from the original by
+    /// [`with_thread_headers`]; empty for a new message.
+    #[serde(default)]
+    pub in_reply_to: String,
+    #[serde(default)]
+    pub references: String,
+}
+
+/// The email with In-Reply-To and References taken from the message it
+/// replies to: the original's Message-ID, appended to its own References.
+pub fn with_thread_headers(conn: &Connection, email: &OutboundEmail) -> OutboundEmail {
+    let mut out = email.clone();
+    let Some(original) = email.reply_to_email_id.as_deref() else { return out };
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT COALESCE(message_id, ''), COALESCE(thread_refs, '') FROM emails WHERE id = ?1",
+            rusqlite::params![original],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    if let Some((mid, refs)) = row.filter(|(mid, _)| !mid.trim().is_empty()) {
+        let mid = mid.trim().to_string();
+        out.references = if refs.trim().is_empty() { mid.clone() } else { format!("{} {}", refs.trim(), mid) };
+        out.in_reply_to = mid;
+    }
+    out
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,6 +122,12 @@ pub async fn build_message(
         .message_id(message_id.map(|s| s.to_string()))
         .user_agent(crate::identity::mail_user_agent())
         .subject(&email.subject);
+    if !email.in_reply_to.is_empty() {
+        builder = builder.in_reply_to(email.in_reply_to.clone());
+    }
+    if !email.references.is_empty() {
+        builder = builder.references(email.references.clone());
+    }
 
     // Add To recipients
     for addr in &email.to {
@@ -357,7 +389,7 @@ pub fn queue_email(
     let message_id = format!("<{}@{}>", uuid::Uuid::new_v4(), domain);
     let now = chrono::Utc::now().to_rfc3339();
 
-    let email = spool_attachments(storage_dir, &id, email)?;
+    let email = with_thread_headers(conn, &spool_attachments(storage_dir, &id, email)?);
 
     conn.execute(
         "INSERT INTO outbox_queue (id, account_id, to_addrs, cc_addrs, bcc_addrs, subject, body_html, attachments, created_at, status, message_id, reply_to_email_id)
@@ -521,6 +553,8 @@ mod send_tests {
             body_html: "<p>hello</p>".into(),
             attachments: vec![],
             reply_to_email_id: None,
+            in_reply_to: String::new(),
+            references: String::new(),
         };
         let raw = send_email(
             &local_settings(),

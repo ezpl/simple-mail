@@ -192,6 +192,8 @@ async fn move_outbox_row_to_drafts(
             body_html,
             attachments: serde_json::from_str(&atts).unwrap_or_default(),
             reply_to_email_id: None,
+            in_reply_to: String::new(),
+            references: String::new(),
         };
         (settings, from_email, from_name, email, mid)
     };
@@ -709,6 +711,8 @@ pub async fn upload_draft(
         body_html: field("body"),
         attachments,
         reply_to_email_id: None,
+        in_reply_to: String::new(),
+        references: String::new(),
     };
 
     // Fresh Message-ID per save: the previous server copy is replaced, and

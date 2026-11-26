@@ -515,6 +515,16 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     // this column existed.
     conn.execute_batch("ALTER TABLE emails ADD COLUMN raw_headers TEXT NOT NULL DEFAULT ''").ok();
 
+    // Conversation headers (idempotent). When the columns are new, every
+    // folder's envelopes are fetched again from UID 1 so stored mail gains them.
+    let thread_columns_added = conn
+        .execute_batch("ALTER TABLE emails ADD COLUMN in_reply_to TEXT NOT NULL DEFAULT ''")
+        .is_ok();
+    conn.execute_batch("ALTER TABLE emails ADD COLUMN thread_refs TEXT NOT NULL DEFAULT ''").ok();
+    if thread_columns_added {
+        conn.execute("UPDATE imap_folder_state SET uid_next = 1", []).ok();
+    }
+
     // Add message_id column to outbox_queue (idempotent) — used to reconcile
     // "sending"-state rows after a crash by searching the Sent folder.
     conn.execute_batch("ALTER TABLE outbox_queue ADD COLUMN message_id TEXT NOT NULL DEFAULT ''").ok();

@@ -87,6 +87,10 @@ export interface Email {
    * verdict). Reply / Reply All are disabled; Forward stays available. */
   noReply?: boolean;
   messageId?: string;
+  /** `<id>` of the message this one answers. */
+  inReplyTo?: string;
+  /** References header: space-separated `<id>` tokens, oldest first. */
+  references?: string;
   /** SPF/DKIM/DMARC authentication results, e.g. "spf=pass dkim=pass dmarc=pass" */
   authResults?: string;
   /** Whether the email has been replied to (\Answered IMAP flag). */
