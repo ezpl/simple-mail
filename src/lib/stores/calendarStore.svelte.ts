@@ -103,11 +103,15 @@ export interface SaveCalendarEventArgs {
   description?: string;
   isAllDay: boolean;
   calendarId: string;
-  attendees: { name: string; email: string; initials: string; color: string; role: string }[];
+  attendees: { name: string; email: string; initials: string; color: string; role: string; status?: string }[];
   recurrence?: { freq: string; interval: number; endDate?: string; byDay?: string; exdates?: string[] };
   isOnlineMeeting: boolean;
   meetingUrl?: string;
   alertMinutes?: number;
+  /** Someone else's meeting: saved with them as organiser, never mailed to the attendees. */
+  organizer?: { name: string; email: string; initials: string; color: string; role: string };
+  /** UID for a new event, so an invitation or imported event keeps its own. */
+  uid?: string;
 }
 
 export function fireSaveCalendarEvent(args: SaveCalendarEventArgs): void {
@@ -128,6 +132,8 @@ export function fireSaveCalendarEvent(args: SaveCalendarEventArgs): void {
     isOnlineMeeting: args.isOnlineMeeting,
     meetingUrl: args.meetingUrl ?? null,
     alertMinutes: args.alertMinutes ?? null,
+    organizer: args.organizer ?? null,
+    uid: args.uid ?? null,
   }).catch((err) => {
     console.error('save_calendar_event rejected:', err);
     decOp(k);

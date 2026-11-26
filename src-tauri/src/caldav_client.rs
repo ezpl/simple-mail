@@ -37,13 +37,16 @@ pub struct ParsedEvent {
     pub description: Option<String>,
     pub is_all_day: bool,
     pub organizer: Option<(String, String)>, // (name, email) of the account owner
-    pub attendees: Vec<(String, String, String)>, // (name, email, role: "required"/"optional")
+    /// (name, email, role "required"/"optional", PARTSTAT such as "ACCEPTED" or "NEEDS-ACTION")
+    pub attendees: Vec<(String, String, String, String)>,
     pub rrule: Option<String>,
     pub exdates: Option<Vec<String>>,  // exception dates, e.g. ["2026-04-15"]
     pub alert_minutes: Option<i32>,
     /// TZID the start time was written in, kept only so the UI can name the
     /// organiser's zone. `dtstart`/`dtend` are already resolved to UTC.
     pub source_tzid: Option<String>,
+    /// RECURRENCE-ID: set on a VEVENT that changes one occurrence of a series.
+    pub recurrence_id: Option<String>,
     pub resource_url: String,
     pub etag: String,
 }
@@ -594,10 +597,20 @@ async fn fetch_events_multiget(
 
 // ── iCalendar parsing ───────────────────────────────────
 
-/// Parse iCalendar data (VCALENDAR/VEVENT) into our event model.
+/// Parse iCalendar data (VCALENDAR/VEVENT) into our event model: the first
+/// event that is not a change to one occurrence, else the first event.
 fn parse_ical_event(ical_data: &str, resource_url: &str, etag: &str) -> Option<ParsedEvent> {
+    let mut all = parse_ical_events(ical_data, resource_url, etag);
+    let at = all.iter().position(|e| e.recurrence_id.is_none()).unwrap_or(0);
+    if all.is_empty() { None } else { Some(all.swap_remove(at)) }
+}
+
+/// Every VEVENT with a UID in the data, in file order. Unknown properties are
+/// ignored; nothing is fetched (ATTACH and URL values stay unread text).
+pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec<ParsedEvent> {
     use ical::parser::ical::IcalParser;
 
+    let mut out = Vec::new();
     let parser = IcalParser::new(ical_data.as_bytes());
     for calendar in parser {
         let calendar = match calendar {
@@ -621,6 +634,7 @@ fn parse_ical_event(ical_data: &str, resource_url: &str, etag: &str) -> Option<P
             let mut exdates: Vec<String> = Vec::new();
             let mut alert_minutes: Option<i32> = None;
             let mut source_tzid: Option<String> = None;
+            let mut recurrence_id: Option<String> = None;
 
             // Parse VALARM from alarms sub-components
             for alarm in &event.alarms {
@@ -660,6 +674,10 @@ fn parse_ical_event(ical_data: &str, resource_url: &str, etag: &str) -> Option<P
                     "RRULE" => {
                         rrule = prop.value.clone().filter(|s| !s.is_empty());
                     }
+                    "RECURRENCE-ID" => {
+                        let val = prop.value.clone().unwrap_or_default();
+                        recurrence_id = Some(normalize_ical_datetime(&val, tzid_param(prop).as_deref(), &zones));
+                    }
                     "EXDATE" => {
                         if let Some(ref val) = prop.value {
                             for part in val.split(',') {
@@ -696,14 +714,19 @@ fn parse_ical_event(ical_data: &str, resource_url: &str, etag: &str) -> Option<P
                         } else {
                             "required".to_string()
                         };
-                        attendees.push((name, email, role));
+                        let partstat = prop.params.as_ref()
+                            .and_then(|p| p.iter().find(|(k, _)| k == "PARTSTAT"))
+                            .map(|(_, v)| v.join(",").trim().to_uppercase())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "NEEDS-ACTION".to_string());
+                        attendees.push((name, email, role, partstat));
                     }
                     _ => {}
                 }
             }
 
             if !uid.is_empty() {
-                return Some(ParsedEvent {
+                out.push(ParsedEvent {
                     uid,
                     summary,
                     dtstart,
@@ -717,13 +740,14 @@ fn parse_ical_event(ical_data: &str, resource_url: &str, etag: &str) -> Option<P
                     exdates: if exdates.is_empty() { None } else { Some(exdates) },
                     alert_minutes,
                     source_tzid,
+                    recurrence_id,
                     resource_url: resource_url.to_string(),
                     etag: etag.to_string(),
                 });
             }
         }
     }
-    None
+    out
 }
 
 // ── Time zones ──────────────────────────────────────────
@@ -1216,6 +1240,17 @@ fn ical_addr(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).collect()
 }
 
+/// A PARTSTAT value safe to write: one of the RFC 5545 tokens, else NEEDS-ACTION.
+pub fn ical_partstat(s: &str) -> &'static str {
+    match s.trim().to_uppercase().as_str() {
+        "ACCEPTED" => "ACCEPTED",
+        "DECLINED" => "DECLINED",
+        "TENTATIVE" => "TENTATIVE",
+        "DELEGATED" => "DELEGATED",
+        _ => "NEEDS-ACTION",
+    }
+}
+
 /// Build an iCalendar VCALENDAR/VEVENT string from our event model.
 fn build_ical_event(event: &ParsedEvent) -> String {
     let mut ical = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Mail//CalDAV//EN\r\nBEGIN:VEVENT\r\n");
@@ -1245,9 +1280,11 @@ fn build_ical_event(event: &ParsedEvent) -> String {
     if let Some((ref org_name, ref org_email)) = event.organizer {
         ical.push_str(&format!("ORGANIZER;CN={}:mailto:{}\r\n", ical_param(org_name), ical_addr(org_email)));
     }
-    for (name, email, role) in &event.attendees {
+    for (name, email, role, partstat) in &event.attendees {
         let role_param = if role == "optional" { "OPT-PARTICIPANT" } else { "REQ-PARTICIPANT" };
-        ical.push_str(&format!("ATTENDEE;ROLE={};PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN={}:mailto:{}\r\n", role_param, ical_param(name), ical_addr(email)));
+        let partstat = ical_partstat(partstat);
+        let rsvp = if partstat == "NEEDS-ACTION" { ";RSVP=TRUE" } else { "" };
+        ical.push_str(&format!("ATTENDEE;ROLE={};PARTSTAT={}{};CN={}:mailto:{}\r\n", role_param, partstat, rsvp, ical_param(name), ical_addr(email)));
     }
     if let Some(ref rule) = event.rrule {
         if !rule.is_empty() {

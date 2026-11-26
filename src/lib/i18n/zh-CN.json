@@ -188,7 +188,9 @@
     "editContact": "编辑 (Shift+E)",
     "readOnly": "此联系人为只读",
     "hideHeaders": "隐藏邮件头 (Alt+H)",
-    "showHeaders": "显示邮件头 (Alt+H)"
+    "showHeaders": "显示邮件头 (Alt+H)",
+    "openCalendarFile": "打开文件",
+    "openCalendarFileShortcut": "打开 iCalendar 文件 (Ctrl+O)"
   },
   "settings": {
     "general": "常规",
@@ -547,7 +549,9 @@
     "weekNumber": "第 {number} 周",
     "timeGrid": "时间网格",
     "selectedPeriod": "已选择：{date} {start} 至 {end}",
-    "focusedSlot": "{date} {time}"
+    "focusedSlot": "{date} {time}",
+    "readOnlyInvitation": "只有组织者可以更改此会议。答复可以更改。",
+    "yourAnswer": "你的答复"
   },
   "datePicker": {
     "selectDate": "选择日期",
@@ -587,7 +591,6 @@
     "allDay": "全天",
     "addTo": "添加到日历",
     "noCalendars": "没有可用的日历",
-    "import": "添加到日历",
     "close": "关闭",
     "until": "截至 {date}",
     "repeatsEvery": "每 {interval} {freq}重复一次",
@@ -599,12 +602,40 @@
     "freq.weekly": "周",
     "freq.monthly": "个月",
     "freq.yearly": "年",
-    "importNote": "作为个人日程导入，不会向组织者发送答复。",
     "zoneNote": "按您的时区显示 · 组织者时区：{zone}",
     "accept": "接受",
     "tentative": "暂定",
     "decline": "拒绝",
     "sending": "正在发送…",
-    "rsvpNote": "您的答复将以邮件发送给 {organizer}。接受后还会添加到上面的日历。"
+    "rsvpNote": "您的答复将以邮件发送给 {organizer}。接受后还会添加到上面的日历。",
+    "status.ACCEPTED": "已接受",
+    "status.TENTATIVE": "暂定",
+    "status.DECLINED": "已拒绝",
+    "status.NEEDS-ACTION": "尚未答复",
+    "status.DELEGATED": "已委托",
+    "yourResponse": "你的答复：{status}",
+    "cancelledNote": "组织者已取消此会议。",
+    "notInCalendar": "组织者已取消此会议。该会议不在日历中。",
+    "removeFromCalendar": "从日历中删除",
+    "replySent.accepted": "已接受。答复已发送给 {organizer}。",
+    "replySent.tentative": "已暂定接受。答复已发送给 {organizer}。",
+    "replySent.declined": "已拒绝。答复已发送给 {organizer}。"
+  },
+  "icsImport": {
+    "heading": "导入事件：已选择 {selected} 个，共 {total} 个",
+    "selectAll": "全选",
+    "selectNone": "全不选",
+    "import": "导入",
+    "unreadable": "无法读取开始时间",
+    "invitationFrom": "来自 {name} 的邀请。不会发送答复。",
+    "changedOccurrences": "对单次重复的更改不会导入。",
+    "exists": "已在此日历中，将被更新",
+    "refused": "未导入任何内容。以下事件无法读取：{titles}",
+    "done": "已将 {count} 个事件导入 {calendar}",
+    "fileType": "iCalendar 文件",
+    "error.too-large": "文件大于 5 MB，超过日历文件所需。未导入任何内容。",
+    "error.unreadable": "无法打开文件。未导入任何内容。",
+    "error.no-events": "文件中没有可读取的日历事件。未导入任何内容。",
+    "error.answer": "此文件是对邀请的答复或取消，没有可导入的内容。"
   }
 }

@@ -12,6 +12,9 @@
   import FolderModal from '$lib/components/FolderModal.svelte';
   import InvitePreview from '$lib/components/InvitePreview.svelte';
   import { clockToday } from '$lib/clock.svelte';
+  import IcsImportDialog from '$lib/components/IcsImportDialog.svelte';
+  import { isCalendarAttachment } from '$lib/utils/attachments';
+  import { getCurrentWebview } from '@tauri-apps/api/webview';
   import {
     loadAccounts,
     loadTheme,
@@ -29,7 +32,13 @@
     saveAttachment,
     previewCalendarAttachment,
     respondToCalendarInvite,
+    respondToCalendarEvent,
+    readCalendarFile,
+    readCalendarAttachment,
+    launchCalendarFile,
     saveHiddenCalendars,
+    loadLastImportCalendar,
+    saveLastImportCalendar,
     getOfflineDownloadStatus,
     addIgnoredAddress,
     removeIgnoredAddress,
@@ -38,7 +47,7 @@
   } from '$lib/data/dataService';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { getCurrentWindow } from '@tauri-apps/api/window';
-  import { save as dialogSave } from '@tauri-apps/plugin-dialog';
+  import { save as dialogSave, open as dialogOpen } from '@tauri-apps/plugin-dialog';
   import { listen } from '$lib/stores/safeListen';
   import {
     fireToggleStar,
@@ -134,7 +143,7 @@
   import { onMount, onDestroy, untrack } from 'svelte';
   import { requestNotificationPermission, rebuildAlertQueue, clearAlertQueue } from '$lib/eventAlerts';
   import { networkActivity, installActivityConsole } from '$lib/networkActivity.svelte';
-  import type { Email, Contact, NavItem, CalendarViewMode, ComposeMode, Theme, Account, CalendarEvent, FullContact, ComposeDraft, ContactList } from '$lib/types';
+  import type { Email, Contact, NavItem, CalendarViewMode, ComposeMode, Theme, Account, CalendarEvent, EventAttendee, FullContact, ComposeDraft, ContactList } from '$lib/types';
   import { parseSearchQuery, emailMatchesQuery, buildSearchText } from '$lib/searchQuery';
   import { retainBody, releaseBody } from '$lib/bodyRetention';
   import type { PendingActivity } from '$lib/networkActivity.svelte';
@@ -620,6 +629,9 @@
       if (target instanceof Element && target.closest('.ev-modal')) return;
       if (document.querySelector('.ev-delete-recur-dialog')) return;
       if (target instanceof Element && target.closest('.ct-modal')) return;
+      if (icsImport) return;
+      // Buttons and fields of the invitation card take Enter, Space and Tab themselves.
+      if (target instanceof Element && target.closest('.invite-card') && !mod) return;
 
       // ── Compose-pane shortcuts (when composing) ──
       // Ctrl+S, Ctrl+Shift+S, Escape are handled by ComposePane's own keydown handler
@@ -670,6 +682,9 @@
 
       // ── Ctrl+T: Go to today (calendar) ──
       if (mod && e.key === 't' && activeNav === 'calendar') { e.preventDefault(); calendarViewRef?.goToToday(); return; }
+
+      // ── Ctrl+O: open an iCalendar file (calendar) ──
+      if (mod && !e.shiftKey && e.key.toLowerCase() === 'o' && activeNav === 'calendar') { e.preventDefault(); pickCalendarFile(); return; }
 
       // ── Ctrl+Shift+N: New contact list (contacts view only) ──
       if (mod && e.shiftKey && (e.key === 'N' || e.key === 'n') && !isEditing && activeNav === 'contacts') {
@@ -1993,43 +2008,60 @@
     }
   }
 
-  // ── Calendar invitations (.ics attachments) ──
-  // The preview is read-only; importing is a separate, explicit step so the
-  // user decides after reading what the invitation actually says.
-  let invitePreview = $state<{ invite: import('$lib/types').CalendarInvite; attachmentIndex: number } | null>(null);
+  // ── Calendar invitations and iCalendar files ──
+  // A meeting request, cancellation or reply in a message is shown as a card in
+  // the reading pane. Other .ics attachments and files open the import dialog.
+  // Mail goes to an organiser only from a button press on the card.
 
-  async function handlePreviewCalendar(attachmentIndex: number) {
-    if (!selectedEmail || !activeAccountId) return;
-    try {
-      const invite = await previewCalendarAttachment(activeAccountId, selectedEmail.id, attachmentIndex);
-      if (invite) invitePreview = { invite, attachmentIndex };
-    } catch (err) {
-      console.error('Failed to read calendar attachment:', err);
-      syncErrors = [...syncErrors, String(err)];
-    }
+  type Invite = import('$lib/types').CalendarInvite;
+  let inlineInvite = $state<{ emailId: string; attachmentIndex: number; invite: Invite } | null>(null);
+
+  let ownAddresses = $derived(
+    [activeAccount?.email, activeAccount?.alias].filter((a): a is string => !!a).map((a) => a.toLowerCase()),
+  );
+
+  /** The organiser when someone else organised the meeting. */
+  function foreignOrganizer(o: EventAttendee | undefined): EventAttendee | undefined {
+    return o && !ownAddresses.includes(o.email.toLowerCase()) ? o : undefined;
   }
+
+  function eventWithUid(uid: string, calendarId?: string): CalendarEvent | undefined {
+    return activeAccount?.calendarEvents.find((e) => (e.uid ?? e.id) === uid && (!calendarId || e.calendarId === calendarId));
+  }
+
+  function myStatus(attendees: EventAttendee[] | undefined): string | undefined {
+    return attendees?.find((a) => ownAddresses.includes(a.email.toLowerCase()))?.status;
+  }
+
+  // Look for an invitation whenever another message with a calendar part is shown.
+  $effect(() => {
+    const email = selectedEmail;
+    const accountId = activeAccountId;
+    const idx = email?.attachments?.find((a) => isCalendarAttachment(a.filename, a.mimeType))?.index;
+    if (!email || idx === undefined || !accountId) { inlineInvite = null; return; }
+    if (untrack(() => inlineInvite?.emailId) === email.id) return;
+    inlineInvite = null;
+    previewCalendarAttachment(accountId, email.id, idx).then((invite) => {
+      if (invite && ['REQUEST', 'CANCEL', 'REPLY'].includes(invite.method) && selectedEmailId === email.id) {
+        inlineInvite = { emailId: email.id, attachmentIndex: idx, invite };
+      }
+    }).catch((err) => console.error('Failed to read calendar attachment:', err));
+  });
 
   let sendingRsvp = $state(false);
 
-  /** RSVP, then file the event unless it was declined. The reply is real mail
-   *  to the organiser, so it goes first: if it fails, nothing is filed and the
-   *  dialog stays open with the error. */
+  /** RSVP, then file the meeting with the answer. The reply is real mail to
+   *  the organiser, so it goes first: if it fails, nothing is filed. A decline
+   *  is filed only when the meeting is already in the calendar. */
   async function handleRespondInvite(response: 'accepted' | 'declined' | 'tentative', calendarId: string) {
-    const preview = invitePreview;
-    if (!preview || !selectedEmail || !activeAccountId) return;
-
+    const card = inlineInvite;
+    if (!card || !activeAccountId) return;
     sendingRsvp = true;
     try {
-      const organizer = await respondToCalendarInvite(
-        activeAccountId, selectedEmail.id, preview.attachmentIndex, response,
-      );
-      if (response !== 'declined') {
-        handleImportInvite(calendarId);
-      } else {
-        invitePreview = null;
-      }
-      const verb = response === 'accepted' ? 'Accepted' : response === 'tentative' ? 'Tentatively accepted' : 'Declined';
-      showToast(`${verb} — reply sent to ${organizer ?? 'the organiser'}`);
+      const organizer = await respondToCalendarInvite(activeAccountId, card.emailId, card.attachmentIndex, response);
+      const existing = eventWithUid(card.invite.uid);
+      if (existing || response !== 'declined') saveInvitation(card.invite, existing?.calendarId ?? calendarId, existing, response);
+      showToast(t(`invite.replySent.${response}`, { organizer: organizer ?? card.invite.organizer?.email ?? '' }));
     } catch (err) {
       console.error('Failed to send invitation reply:', err);
       syncErrors = [...syncErrors, String(err)];
@@ -2038,15 +2070,17 @@
     }
   }
 
-  function handleImportInvite(calendarId: string) {
-    const preview = invitePreview;
-    if (!preview) return;
-    const { invite } = preview;
+  /** File an invitation or imported event; `response` sets the user's own answer. */
+  function saveInvitation(invite: Invite, calendarId: string, existing: CalendarEvent | undefined, response?: string) {
     const category = calendarCategories.find((c) => c.id === calendarId);
-
+    const partstat = response?.toUpperCase();
+    const attendees = invite.attendees.map((a) =>
+      partstat && ownAddresses.includes(a.email.toLowerCase()) ? { ...a, status: partstat } : a,
+    );
     handleSaveEvent({
-      id: crypto.randomUUID(),
-      title: invite.title || 'Untitled event',
+      id: existing?.id ?? invite.uid,
+      uid: invite.uid,
+      title: invite.title || t('invite.untitled'),
       start: new Date(invite.start),
       end: new Date(invite.end),
       color: category?.color ?? '#0078d4',
@@ -2055,25 +2089,104 @@
       isAllDay: invite.isAllDay,
       calendarId,
       calendarName: category?.name ?? '',
-      // Deliberately no attendees. save_calendar_event treats an attendee
-      // list as "I am organising this" — it mails an iMIP REQUEST to everyone
-      // and PUTs the event with the user as ORGANIZER, which a scheduling
-      // CalDAV server would also act on. Importing someone else's invitation
-      // must not send mail, so it lands as a personal entry; the invitation
-      // email itself stays in the mailbox as the record of who is attending.
-      attendees: undefined,
+      attendees: attendees.length > 0 ? attendees : undefined,
+      organizer: invite.organizer,
       recurrence: invite.recurrence,
       isOnlineMeeting: false,
       alertMinutes: invite.alertMinutes,
     });
+  }
 
-    invitePreview = null;
-    // The RSVP path reports "Accepted — reply sent to …" instead; one toast
-    // per action.
-    if (!sendingRsvp) {
-      showToast(`Added "${invite.title || 'event'}" to ${category?.name ?? 'your calendar'}`);
+  function handleRemoveCancelled() {
+    const card = inlineInvite;
+    const existing = card && eventWithUid(card.invite.uid);
+    if (existing) handleDeleteEvent(existing.id, undefined, 'all');
+  }
+
+  /** Change the answer to a meeting in the calendar: reply to the organiser, then save the answer. */
+  async function handleRespondEvent(event: CalendarEvent, response: 'accepted' | 'declined' | 'tentative') {
+    if (!activeAccountId) return;
+    try {
+      const organizer = await respondToCalendarEvent(activeAccountId, event.id, response);
+      const partstat = response.toUpperCase();
+      handleSaveEvent({
+        ...event,
+        attendees: event.attendees?.map((a) => (ownAddresses.includes(a.email.toLowerCase()) ? { ...a, status: partstat } : a)),
+      });
+      showToast(t(`invite.replySent.${response}`, { organizer: organizer ?? event.organizer?.email ?? '' }));
+    } catch (err) {
+      console.error('Failed to send invitation reply:', err);
+      syncErrors = [...syncErrors, String(err)];
     }
   }
+
+  // ── Import dialog ──
+  let icsImport = $state<{ fileName: string; invites: Invite[] } | null>(null);
+  let lastImportCalendarId = $state('');
+  let writableCategories = $derived(calendarCategories.filter((c) => c.group !== 'other'));
+
+  function showCalendarFile(fileName: string, invites: Invite[]) {
+    if (invites.some((i) => i.method === 'CANCEL' || i.method === 'REPLY')) {
+      showToast(t('icsImport.error.answer'));
+      return;
+    }
+    icsImport = { fileName, invites };
+  }
+
+  function calendarFileError(err: unknown) {
+    const code = String(err);
+    showToast(t(['too-large', 'unreadable', 'no-events'].includes(code) ? `icsImport.error.${code}` : 'icsImport.error.no-events'));
+  }
+
+  async function openCalendarPath(path: string) {
+    try {
+      showCalendarFile(path.split(/[\\/]/).pop() ?? path, await readCalendarFile(path));
+    } catch (err) {
+      calendarFileError(err);
+    }
+  }
+
+  async function pickCalendarFile() {
+    const path = await dialogOpen({ multiple: false, directory: false, filters: [{ name: t('icsImport.fileType'), extensions: ['ics'] }] });
+    if (typeof path === 'string') await openCalendarPath(path);
+  }
+
+  /** A non-invitation .ics attachment opens the import dialog. */
+  async function handlePreviewCalendar(attachmentIndex: number) {
+    if (!selectedEmail || !activeAccountId) return;
+    const name = selectedEmail.attachments?.find((a) => a.index === attachmentIndex)?.filename ?? '';
+    try {
+      showCalendarFile(name, await readCalendarAttachment(activeAccountId, selectedEmail.id, attachmentIndex));
+    } catch (err) {
+      calendarFileError(err);
+    }
+  }
+
+  /** Import every selected event into one calendar; an event whose UID is already there is updated. */
+  function handleImportEvents(calendarId: string, selected: Invite[]) {
+    for (const invite of selected) saveInvitation(invite, calendarId, eventWithUid(invite.uid, calendarId));
+    lastImportCalendarId = calendarId;
+    saveLastImportCalendar(calendarId).catch(() => {});
+    const name = calendarCategories.find((c) => c.id === calendarId)?.name ?? '';
+    icsImport = null;
+    showToast(t('icsImport.done', { count: selected.length, calendar: name }));
+  }
+
+  onMount(() => {
+    let unlistenOpen: (() => void) | undefined;
+    let unlistenDrop: (() => void) | undefined;
+    loadLastImportCalendar().then((id) => { if (id) lastImportCalendarId = id; }).catch(() => {});
+    launchCalendarFile().then((path) => { if (path) { activeNav = 'calendar'; openCalendarPath(path); } }).catch(() => {});
+    listen<string>('calendar:open-file', (e) => { activeNav = 'calendar'; openCalendarPath(e.payload); }).then((u) => (unlistenOpen = u));
+    if ('__TAURI_INTERNALS__' in window) {
+      getCurrentWebview().onDragDropEvent((e) => {
+        if (e.payload.type !== 'drop') return;
+        const path = e.payload.paths.find((p) => p.toLowerCase().endsWith('.ics'));
+        if (path) { activeNav = 'calendar'; openCalendarPath(path); }
+      }).then((u) => (unlistenDrop = u)).catch(() => {});
+    }
+    return () => { unlistenOpen?.(); unlistenDrop?.(); };
+  });
 
   function handleSelectFolder(folderId: string) {
     activeFolder = folderId;
@@ -3145,6 +3258,7 @@
       attendees: event.attendees ?? [], recurrence: event.recurrence,
       isOnlineMeeting: event.isOnlineMeeting ?? false,
       meetingUrl: event.meetingUrl, alertMinutes: event.alertMinutes,
+      organizer: foreignOrganizer(event.organizer), uid: event.uid,
     });
   }
 
@@ -3376,6 +3490,7 @@
         {calendarViewMode}
         onChangeCalendarViewMode={(mode) => (calendarViewMode = mode)}
         onNewEvent={() => (newEventTrigger++)}
+        onOpenCalendarFile={pickCalendarFile}
         onNewContact={() => { if (activeNav === 'contacts' && contactsInListMode) newContactListTrigger++; else newContactTrigger++; }}
         onEditContact={() => (editContactTrigger++)}
         onDeleteContact={() => (deleteContactTrigger++)}
@@ -3470,7 +3585,7 @@
             {/key}
           {:else}
             <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} /></div>
+            <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} /></div>
           {/if}
         {:else if activeNav === 'calendar'}
           <CalendarView
@@ -3481,7 +3596,9 @@
             contacts={activeAccount.contacts}
             onSaveEvent={handleSaveEvent}
             onDeleteEvent={handleDeleteEvent}
+            onRespondEvent={handleRespondEvent}
             onVisibilityChange={() => saveHiddenCalendars(activeAccountId, calendarCategories)}
+            {ownAddresses}
             requestNewEvent={newEventTrigger}
             onResetNewEvent={() => (newEventTrigger = 0)}
             {prefillMeeting}
@@ -3635,16 +3752,32 @@
   />
 {/if}
 
-{#if invitePreview}
-  {@const preview = invitePreview}
-  <InvitePreview
-    invite={preview.invite}
-    categories={calendarCategories}
-    onImport={handleImportInvite}
-    onRespond={handleRespondInvite}
-    sending={sendingRsvp}
-    onSaveAs={() => { invitePreview = null; handleSaveAttachment(preview.attachmentIndex, preview.invite.filename); }}
-    onClose={() => (invitePreview = null)}
+{#snippet invitationCard()}
+  {#if inlineInvite}
+    {@const card = inlineInvite}
+    {@const existing = eventWithUid(card.invite.uid)}
+    <InvitePreview
+      invite={card.invite}
+      categories={writableCategories}
+      inCalendar={!!existing}
+      savedStatus={myStatus(existing?.attendees)}
+      onRespond={handleRespondInvite}
+      onRemove={handleRemoveCancelled}
+      onSaveAs={() => handleSaveAttachment(card.attachmentIndex, card.invite.filename)}
+      sending={sendingRsvp}
+    />
+  {/if}
+{/snippet}
+
+{#if icsImport}
+  <IcsImportDialog
+    fileName={icsImport.fileName}
+    invites={icsImport.invites}
+    categories={writableCategories}
+    events={activeAccount?.calendarEvents ?? []}
+    initialCalendarId={lastImportCalendarId}
+    onImport={handleImportEvents}
+    onClose={() => (icsImport = null)}
   />
 {/if}
 

@@ -884,12 +884,12 @@ fn caldav_put(event_id: &str, account_id: &str, state: &DavState, ical_body: &st
     }
 
     // Insert attendees
-    for (name, email, role) in &parsed.attendees {
+    for (name, email, role, partstat) in &parsed.attendees {
         let initials = make_initials(name, email);
         let acolor = make_avatar_color(email);
         conn.execute(
-            "INSERT INTO event_attendees (event_id, name, email, initials, color, role) VALUES (?1,?2,?3,?4,?5,?6)",
-            rusqlite::params![event_id, name, email, initials, acolor, role],
+            "INSERT INTO event_attendees (event_id, name, email, initials, color, role, partstat) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            rusqlite::params![event_id, name, email, initials, acolor, role, partstat],
         ).ok();
     }
 
@@ -1141,11 +1141,11 @@ fn load_events_as_ical(
 
         let etag = generate_etag_from(&format!("{}{}{}{}", e.id, e.title, e.start, e.end));
 
-        let attendees: Vec<(String, String, String)> = e
+        let attendees: Vec<(String, String, String, String)> = e
             .attendees
             .unwrap_or_default()
             .iter()
-            .map(|a| (a.name.clone(), a.email.clone(), a.role.clone()))
+            .map(|a| (a.name.clone(), a.email.clone(), a.role.clone(), a.status.clone().unwrap_or_default()))
             .collect();
         let rrule = e.recurrence.as_ref().map(|r| crate::recurrence_to_rrule(r));
 
@@ -1158,12 +1158,13 @@ fn load_events_as_ical(
             location: e.location,
             description: e.description,
             is_all_day: e.is_all_day,
-            organizer: None,
+            organizer: e.organizer.as_ref().map(|o| (o.name.clone(), o.email.clone())),
             attendees,
             rrule,
             exdates,
             alert_minutes: e.alert_minutes,
             source_tzid: None,
+            recurrence_id: None,
             resource_url: String::new(),
             etag: String::new(),
         };

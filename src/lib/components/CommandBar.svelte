@@ -26,6 +26,7 @@
     calendarViewMode?: CalendarViewMode;
     onChangeCalendarViewMode?: (mode: CalendarViewMode) => void;
     onNewEvent?: () => void;
+    onOpenCalendarFile?: () => void;
     onNewContact?: () => void;
     onEditContact?: () => void;
     onDeleteContact?: () => void;
@@ -59,6 +60,7 @@
     calendarViewMode = 'week',
     onChangeCalendarViewMode,
     onNewEvent,
+    onOpenCalendarFile,
     onNewContact,
     onEditContact,
     onDeleteContact,
@@ -136,6 +138,7 @@
       }
     } else if (activeView === 'calendar') {
       left.push({ kind: 'btn', id: 'newEvent', primary: true, iconKey: 'newEvent', label: t('commandBar.newEvent'), tooltip: t('commandBar.newEventShortcut'), tooltipPosition: 'bottom', onClick: () => onNewEvent?.() });
+      left.push({ kind: 'btn', id: 'openIcs', iconKey: 'openFile', label: t('commandBar.openCalendarFile'), tooltip: t('commandBar.openCalendarFileShortcut'), tooltipPosition: 'bottom', onClick: () => onOpenCalendarFile?.() });
       left.push({ kind: 'caltoggle', id: 'caltoggle' });
     } else if (activeView === 'contacts') {
       left.push({ kind: 'btn', id: 'newContact', primary: true, iconKey: contactListMode ? 'newContactList' : 'newContact', label: contactListMode ? t('commandBar.newContactList') : t('commandBar.newContact'), tooltip: contactListMode ? t('commandBar.newContactListShortcut') : t('commandBar.newContactShortcut'), tooltipPosition: 'bottom', onClick: () => onNewContact?.() });
@@ -267,6 +270,8 @@
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 17 20 12 15 7"/><path d="M4 18v-2a4 4 0 014-4h12"/></svg>
   {:else if key === 'trashStub'}
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>
+  {:else if key === 'openFile'}
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>
   {:else if key === 'newEvent'}
     <svg width="16" height="16" viewBox="0 0 24 24"><path fill="currentColor" d="M17.5 12a5.5 5.5 0 1 1 0 11a5.5 5.5 0 0 1 0-11m.25-9A3.25 3.25 0 0 1 21 6.25l.001 5.773a6.5 6.5 0 0 0-1.5-.71L19.5 8.5h-15v9.25c0 .966.784 1.75 1.75 1.75h5.064c.172.534.412 1.038.709 1.501L6.25 21A3.25 3.25 0 0 1 3 17.75V6.25A3.25 3.25 0 0 1 6.25 3zm-.25 11l-.09.008a.5.5 0 0 0-.402.402L17 14.5V17h-2.5l-.09.008a.5.5 0 0 0-.402.402L14 17.5l.008.09a.5.5 0 0 0 .402.402l.09.008H17v2.5l.008.09a.5.5 0 0 0 .402.402l.09.008l.09-.008a.5.5 0 0 0 .402-.402L18 20.5V18h2.5l.09-.008a.5.5 0 0 0 .402-.402L21 17.5l-.008-.09a.5.5 0 0 0-.402-.402L20.5 17H18v-2.5l-.008-.09a.5.5 0 0 0-.402-.402zm.25-9.5H6.25A1.75 1.75 0 0 0 4.5 6.25V7h15v-.75a1.75 1.75 0 0 0-1.75-1.75"/></svg>
   {:else if key === 'newContact'}

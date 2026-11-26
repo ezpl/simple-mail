@@ -30,7 +30,7 @@ function activityFor(cmd: string, args?: Record<string, unknown>): Activity {
   if (cmd === 'sync_mail' || cmd === 'fetch_email_body' || cmd === 'fetch_previews_around') return { kind: 'imap-fetch', accountId };
   if (cmd === 'sync_calendars') return { kind: 'caldav', accountId };
   if (cmd === 'sync_contacts') return { kind: 'carddav', accountId };
-  if (cmd === 'send_email') return { kind: 'smtp', accountId };
+  if (cmd === 'send_email' || cmd.startsWith('respond_to_calendar_')) return { kind: 'smtp', accountId };
   if (cmd.startsWith('ai_')) return { kind: 'ai', accountId };
   return { kind: 'local', accountId };
 }
@@ -681,6 +681,40 @@ export async function respondToCalendarInvite(
   return (await inv('respond_to_calendar_invite', { accountId, emailId, attachmentIndex, response })) as string;
 }
 
+/** Change the answer to a meeting already in the calendar: mails the
+ *  organiser an iTIP reply when called; returns the address it went to. */
+export async function respondToCalendarEvent(
+  accountId: string,
+  eventId: string,
+  response: 'accepted' | 'declined' | 'tentative',
+): Promise<string | null> {
+  if (!isTauri()) return null;
+  const inv = await getInvoke();
+  if (!inv) return null;
+  return (await inv('respond_to_calendar_event', { accountId, eventId, response })) as string;
+}
+
+type Invites = import('$lib/types').CalendarInvite[];
+
+/** Every event in an iCalendar file on disk, for the import list. Throws a plain-language message for an unreadable file. */
+export async function readCalendarFile(path: string): Promise<Invites> {
+  const inv = await getInvoke();
+  return (await inv('read_calendar_file', { path })) as Invites;
+}
+
+/** Every event in an .ics attachment, for the import list. */
+export async function readCalendarAttachment(accountId: string, emailId: string, attachmentIndex: number): Promise<Invites> {
+  const inv = await getInvoke();
+  return (await inv('read_calendar_attachment', { accountId, emailId, attachmentIndex })) as Invites;
+}
+
+/** The .ics file the app was started with (file association), if any. */
+export async function launchCalendarFile(): Promise<string | null> {
+  if (!isTauri()) return null;
+  const inv = await getInvoke();
+  return (await inv('launch_calendar_file')) as string | null;
+}
+
 // Hidden calendar ids per account: a calendar not listed is visible, so new ones show.
 
 const HIDDEN_CALENDARS_KEY = 'calendar.hiddenCalendars';
@@ -702,6 +736,15 @@ async function applyHiddenCalendars(accounts: Account[]): Promise<Account[]> {
 export async function saveHiddenCalendars(accountId: string, categories: { id: string; visible: boolean }[]): Promise<void> {
   hiddenCalendars = { ...hiddenCalendars, [accountId]: categories.filter((c) => !c.visible).map((c) => c.id) };
   await saveSetting(HIDDEN_CALENDARS_KEY, JSON.stringify(hiddenCalendars));
+}
+
+/** The calendar an import was last saved to, by calendar id. */
+export async function loadLastImportCalendar(): Promise<string | null> {
+  return loadSetting('calendar.lastImportCalendar');
+}
+
+export async function saveLastImportCalendar(calendarId: string): Promise<void> {
+  await saveSetting('calendar.lastImportCalendar', calendarId);
 }
 
 // ── Connection tests ────────────────────────────────────

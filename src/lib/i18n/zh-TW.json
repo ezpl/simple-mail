@@ -188,7 +188,9 @@
     "editContact": "編輯 (Shift+E)",
     "readOnly": "此聯絡人為唯讀",
     "hideHeaders": "隱藏郵件標頭 (Alt+H)",
-    "showHeaders": "顯示郵件標頭 (Alt+H)"
+    "showHeaders": "顯示郵件標頭 (Alt+H)",
+    "openCalendarFile": "開啟檔案",
+    "openCalendarFileShortcut": "開啟 iCalendar 檔案 (Ctrl+O)"
   },
   "settings": {
     "general": "一般",
@@ -547,7 +549,9 @@
     "weekNumber": "第 {number} 週",
     "timeGrid": "時間格線",
     "selectedPeriod": "已選取：{date} {start} 至 {end}",
-    "focusedSlot": "{date} {time}"
+    "focusedSlot": "{date} {time}",
+    "readOnlyInvitation": "只有召集人可以變更此會議。回覆可以變更。",
+    "yourAnswer": "你的回覆"
   },
   "datePicker": {
     "selectDate": "選擇日期",
@@ -587,7 +591,6 @@
     "allDay": "整天",
     "addTo": "加入行事曆",
     "noCalendars": "沒有可用的行事曆",
-    "import": "加入行事曆",
     "close": "關閉",
     "until": "至 {date}",
     "repeatsEvery": "每 {interval} {freq}重複一次",
@@ -599,12 +602,40 @@
     "freq.weekly": "週",
     "freq.monthly": "個月",
     "freq.yearly": "年",
-    "importNote": "以個人行程匯入，不會向召集人傳送回覆。",
     "zoneNote": "依您的時區顯示 · 召集人時區：{zone}",
     "accept": "接受",
     "tentative": "暫定",
     "decline": "拒絕",
     "sending": "正在傳送…",
-    "rsvpNote": "您的回覆將以郵件傳送給 {organizer}。接受後也會加入上方的行事曆。"
+    "rsvpNote": "您的回覆將以郵件傳送給 {organizer}。接受後也會加入上方的行事曆。",
+    "status.ACCEPTED": "已接受",
+    "status.TENTATIVE": "暫定",
+    "status.DECLINED": "已拒絕",
+    "status.NEEDS-ACTION": "尚未回覆",
+    "status.DELEGATED": "已委派",
+    "yourResponse": "你的回覆：{status}",
+    "cancelledNote": "召集人已取消此會議。",
+    "notInCalendar": "召集人已取消此會議。此會議不在行事曆中。",
+    "removeFromCalendar": "從行事曆中移除",
+    "replySent.accepted": "已接受。回覆已傳送給 {organizer}。",
+    "replySent.tentative": "已暫定接受。回覆已傳送給 {organizer}。",
+    "replySent.declined": "已拒絕。回覆已傳送給 {organizer}。"
+  },
+  "icsImport": {
+    "heading": "匯入事件：已選取 {selected} 個，共 {total} 個",
+    "selectAll": "全選",
+    "selectNone": "全不選",
+    "import": "匯入",
+    "unreadable": "無法讀取開始時間",
+    "invitationFrom": "來自 {name} 的邀請。不會傳送回覆。",
+    "changedOccurrences": "對單次重複的變更不會匯入。",
+    "exists": "已在此行事曆中，將會更新",
+    "refused": "未匯入任何內容。以下事件無法讀取：{titles}",
+    "done": "已將 {count} 個事件匯入 {calendar}",
+    "fileType": "iCalendar 檔案",
+    "error.too-large": "檔案大於 5 MB，超過行事曆檔案所需。未匯入任何內容。",
+    "error.unreadable": "無法開啟檔案。未匯入任何內容。",
+    "error.no-events": "檔案中沒有可讀取的行事曆事件。未匯入任何內容。",
+    "error.answer": "此檔案是對邀請的回覆或取消，沒有可匯入的內容。"
   }
 }

@@ -499,6 +499,11 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     // Add meeting_url column to calendar_events (idempotent)
     conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN meeting_url TEXT").ok();
 
+    // Meeting invitations: who organised the event, and each attendee's answer (idempotent)
+    conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN organizer_name TEXT").ok();
+    conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN organizer_email TEXT").ok();
+    conn.execute_batch("ALTER TABLE event_attendees ADD COLUMN partstat TEXT").ok();
+
     // Add auth_results column to emails (idempotent)
     conn.execute_batch("ALTER TABLE emails ADD COLUMN auth_results TEXT NOT NULL DEFAULT ''").ok();
 

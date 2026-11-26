@@ -205,6 +205,9 @@ pub struct EventAttendee {
     pub initials: String,
     pub color: String,
     pub role: String, // "required" or "optional"
+    /// The attendee's answer as an iCalendar PARTSTAT ("ACCEPTED", "NEEDS-ACTION", …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -215,6 +218,9 @@ pub struct AttendeeParam {
     pub initials: String,
     pub color: String,
     pub role: String,
+    /// PARTSTAT; absent means NEEDS-ACTION.
+    #[serde(default)]
+    pub status: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -253,6 +259,12 @@ pub struct CalendarEvent {
     pub meeting_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alert_minutes: Option<i32>,
+    /// Who organised the event, when it came with an ORGANIZER.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organizer: Option<EventAttendee>,
+    /// The iCalendar UID, when it differs from `id` or is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -3289,6 +3301,10 @@ pub struct CalendarInvite {
     pub source_tzid: Option<String>,
     /// Attachment filename, so the preview can offer "Save As…" under it.
     pub filename: String,
+    /// Why this event cannot be imported (no readable start), or None.
+    pub problem: Option<String>,
+    /// The file also changes single occurrences of this series; those changes are not imported.
+    pub has_changed_occurrences: bool,
 }
 
 /// Read the iTIP `METHOD` property from raw iCalendar text.
@@ -3313,13 +3329,14 @@ fn ical_sequence(ical: &str) -> u32 {
     0
 }
 
-fn invite_attendee(name: &str, email: &str, role: &str) -> EventAttendee {
+fn invite_attendee(name: &str, email: &str, role: &str, status: Option<&str>) -> EventAttendee {
     EventAttendee {
         name: if name.is_empty() { email.to_string() } else { name.to_string() },
         email: email.to_string(),
         initials: make_initials(name, email),
         color: make_avatar_color(email),
         role: role.to_string(),
+        status: status.map(|s| caldav_client::ical_partstat(s).to_string()),
     }
 }
 
@@ -3327,29 +3344,108 @@ fn invite_attendee(name: &str, email: &str, role: &str) -> EventAttendee {
 fn build_calendar_invite(ical: &str, filename: String) -> Result<CalendarInvite, String> {
     let event = caldav_client::parse_ical_event_public(ical, "", "")
         .ok_or("This attachment has no readable calendar event in it.")?;
+    Ok(invite_from_event(event, ical_method(ical), filename))
+}
+
+/// Largest iCalendar file read for import: 5 MB.
+const MAX_CALENDAR_FILE_BYTES: usize = 5 * 1024 * 1024;
+
+/// Every event in an iCalendar file, for the import list; errors are the codes
+/// "too-large", "unreadable" and "no-events", which the frontend words. Changes to single
+/// occurrences (RECURRENCE-ID) of a series in the same file are folded into
+/// that series and flagged; a lone one is listed as its own event.
+fn build_calendar_invites(ical: &str, filename: &str) -> Result<Vec<CalendarInvite>, String> {
+    let method = ical_method(ical);
+    let events = caldav_client::parse_ical_events(ical, "", "");
+    if events.is_empty() {
+        return Err("no-events".into());
+    }
+    let masters: std::collections::HashSet<String> = events.iter()
+        .filter(|e| e.recurrence_id.is_none()).map(|e| e.uid.clone()).collect();
+    let changed: std::collections::HashSet<String> = events.iter()
+        .filter(|e| e.recurrence_id.is_some() && masters.contains(&e.uid)).map(|e| e.uid.clone()).collect();
+    Ok(events.into_iter()
+        .filter(|e| e.recurrence_id.is_none() || !masters.contains(&e.uid))
+        .map(|e| {
+            let has_changes = changed.contains(&e.uid);
+            let mut invite = invite_from_event(e, method.clone(), filename.to_string());
+            invite.has_changed_occurrences = has_changes;
+            invite
+        })
+        .collect())
+}
+
+fn invite_from_event(event: caldav_client::ParsedEvent, method: String, filename: String) -> CalendarInvite {
+    let start_ok = chrono::NaiveDateTime::parse_from_str(event.dtstart.trim_end_matches('Z'), "%Y-%m-%dT%H:%M:%S").is_ok();
+    let problem = if !start_ok { Some("No readable start time".to_string()) } else { None };
 
     let mut recurrence = event.rrule.as_deref().and_then(parse_rrule_to_recurrence);
     if let (Some(rec), Some(exdates)) = (recurrence.as_mut(), event.exdates.clone()) {
         if !exdates.is_empty() { rec.exdates = Some(exdates); }
     }
 
-    Ok(CalendarInvite {
+    CalendarInvite {
         uid: event.uid,
-        method: ical_method(ical),
+        method,
         title: event.summary,
         start: event.dtstart,
         end: event.dtend,
         is_all_day: event.is_all_day,
         location: event.location,
         description: event.description,
-        organizer: event.organizer.as_ref().map(|(name, email)| invite_attendee(name, email, "required")),
+        organizer: event.organizer.as_ref().map(|(name, email)| invite_attendee(name, email, "required", None)),
         attendees: event.attendees.iter()
-            .map(|(name, email, role)| invite_attendee(name, email, role))
+            .map(|(name, email, role, partstat)| invite_attendee(name, email, role, Some(partstat)))
             .collect(),
         recurrence,
         alert_minutes: event.alert_minutes,
         source_tzid: event.source_tzid,
         filename,
+        problem,
+        has_changed_occurrences: false,
+    }
+}
+
+/// Read an iCalendar file chosen by the user (file picker, drag and drop or
+/// the file association) for the import list. Read as text only; nothing is
+/// written and nothing is fetched.
+#[tauri::command]
+async fn read_calendar_file(path: String) -> Result<Vec<CalendarInvite>, String> {
+    let meta = std::fs::metadata(&path).map_err(|_| "unreadable".to_string())?;
+    if meta.len() as usize > MAX_CALENDAR_FILE_BYTES {
+        return Err("too-large".into());
+    }
+    let bytes = std::fs::read(&path).map_err(|_| "unreadable".to_string())?;
+    let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    build_calendar_invites(&String::from_utf8_lossy(&bytes), &name)
+}
+
+/// Every event in an `.ics` attachment, for the import list.
+#[tauri::command]
+async fn read_calendar_attachment(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    email_id: String,
+    attachment_index: usize,
+) -> Result<Vec<CalendarInvite>, String> {
+    let (filename, bytes) = load_attachment_bytes(&state, &account_id, &email_id, attachment_index).await?;
+    if bytes.len() > MAX_CALENDAR_FILE_BYTES {
+        return Err("too-large".into());
+    }
+    build_calendar_invites(&String::from_utf8_lossy(&bytes), &filename)
+}
+
+/// The iCalendar file named on the command line when the app was started by
+/// opening one (the .ics file association), if any.
+#[tauri::command]
+fn launch_calendar_file() -> Option<String> {
+    calendar_file_arg(std::env::args().skip(1))
+}
+
+/// The first argument that names an existing .ics file.
+fn calendar_file_arg(args: impl Iterator<Item = String>) -> Option<String> {
+    args.into_iter().find(|a| {
+        a.to_lowercase().ends_with(".ics") && std::path::Path::new(a).is_file()
     })
 }
 
@@ -3383,18 +3479,79 @@ async fn respond_to_calendar_invite(
     attachment_index: usize,
     response: String,
 ) -> Result<String, String> {
-    let (partstat, verb) = match response.to_lowercase().as_str() {
-        "accepted" => ("ACCEPTED", "Accepted"),
-        "declined" => ("DECLINED", "Declined"),
-        "tentative" => ("TENTATIVE", "Tentatively accepted"),
-        other => return Err(format!("Unknown response \"{}\"", other)),
-    };
+    let (partstat, verb) = rsvp_words(&response)?;
 
     let (_filename, bytes) = load_attachment_bytes(&state, &account_id, &email_id, attachment_index).await?;
     let ical = String::from_utf8_lossy(&bytes).to_string();
 
     let event = caldav_client::parse_ical_event_public(&ical, "", "")
         .ok_or("This attachment has no readable calendar event in it.")?;
+    send_rsvp(&state, &account_id, &event, ical_sequence(&ical), partstat, verb).await
+}
+
+/// Change the user's answer to a meeting already in the calendar: mail the
+/// organiser an iTIP reply. The caller saves the new answer on the event.
+/// Sends only when called — the confirmation is the user pressing the button.
+#[tauri::command]
+async fn respond_to_calendar_event(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    event_id: String,
+    response: String,
+) -> Result<String, String> {
+    let (partstat, verb) = rsvp_words(&response)?;
+    let event = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let view = login::view_of(&conn, &account_id).map_err(|e| e.to_string())?;
+        query_events(&conn, &view).into_iter().find(|e| e.id == event_id)
+            .ok_or("The event is no longer in the calendar.")?
+    };
+    let organizer = event.organizer.as_ref().ok_or("This event names no organiser to reply to.")?;
+    let parsed = caldav_client::ParsedEvent {
+        uid: event.uid.clone().unwrap_or_else(|| event.id.clone()),
+        summary: event.title.clone(),
+        dtstart: event.start.clone(),
+        dtend: event.end.clone(),
+        location: None,
+        description: None,
+        is_all_day: event.is_all_day,
+        organizer: Some((organizer.name.clone(), organizer.email.clone())),
+        attendees: event.attendees.clone().unwrap_or_default().iter()
+            .map(|a| (a.name.clone(), a.email.clone(), a.role.clone(), a.status.clone().unwrap_or_default()))
+            .collect(),
+        rrule: None,
+        exdates: None,
+        alert_minutes: None,
+        source_tzid: None,
+        recurrence_id: None,
+        resource_url: String::new(),
+        etag: String::new(),
+    };
+    // The sequence of the invitation is not stored; 0 is what an answer to an
+    // unchanged meeting carries.
+    send_rsvp(&state, &account_id, &parsed, 0, partstat, verb).await
+}
+
+fn rsvp_words(response: &str) -> Result<(&'static str, &'static str), String> {
+    match response.to_lowercase().as_str() {
+        "accepted" => Ok(("ACCEPTED", "Accepted")),
+        "declined" => Ok(("DECLINED", "Declined")),
+        "tentative" => Ok(("TENTATIVE", "Tentatively accepted")),
+        other => Err(format!("Unknown response \"{}\"", other)),
+    }
+}
+
+/// Mail `event`'s organiser an iTIP REPLY with `partstat` from the account's
+/// address. Returns the organiser's address.
+async fn send_rsvp(
+    state: &tauri::State<'_, AppState>,
+    account_id: &str,
+    event: &caldav_client::ParsedEvent,
+    sequence: u32,
+    partstat: &str,
+    verb: &str,
+) -> Result<String, String> {
+    let email_id = &event.uid;
     let (_organizer_name, organizer_email) = event.organizer.clone()
         .ok_or("This invitation names no organiser to reply to.")?;
 
@@ -3417,7 +3574,7 @@ async fn respond_to_calendar_invite(
     // Prefer the ATTENDEE entry the organiser addressed to us: replying under
     // the exact address and CN they invited is what lets their calendar match
     // the answer to the right row.
-    let mine = event.attendees.iter().find(|(_, email, _)| {
+    let mine = event.attendees.iter().find(|(_, email, _, _)| {
         email.eq_ignore_ascii_case(&my_email) || (!my_alias.is_empty() && email.eq_ignore_ascii_case(&my_alias))
     });
     if mine.is_none() {
@@ -3427,17 +3584,17 @@ async fn respond_to_calendar_invite(
         );
     }
     let (reply_name, reply_email) = match mine {
-        Some((name, email, _)) => (name.clone(), email.clone()),
+        Some((name, email, _, _)) => (name.clone(), email.clone()),
         None => (my_name.clone(), my_email.clone()),
     };
 
     let reply_ics = caldav_client::build_imip_reply(
-        &event, ical_sequence(&ical), &reply_name, &reply_email, partstat,
+        event, sequence, &reply_name, &reply_email, partstat,
     );
     let subject = format!("{}: {}", verb, event.summary);
     let html_body = format!(
         "<p>{} <strong>{}</strong>.</p>",
-        verb.to_lowercase(), event.summary
+        verb, event.summary.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
     );
 
     smtp_client::send_invitation_reply(
@@ -3837,6 +3994,7 @@ async fn sync_calendars(
                     exdates: None,
                     alert_minutes: None,
                     source_tzid: None,
+                    recurrence_id: None,
                     resource_url: String::new(), // new resource
                     etag: String::new(),
                 };
@@ -3979,14 +4137,15 @@ async fn sync_calendars(
             for evt in &new_events {
                 let event_id = uuid::Uuid::new_v4().to_string();
                 let exdates_csv = evt.exdates.as_ref().map(|v| v.join(","));
+                let (org_name, org_email) = evt.organizer.clone().unzip();
                 conn.execute(
                     "INSERT OR IGNORE INTO calendar_events
-                     (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, rrule, exdates, alert_minutes)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12,?13)",
+                     (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, rrule, exdates, alert_minutes, organizer_name, organizer_email)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12,?13,?14,?15)",
                     rusqlite::params![
                         event_id, account_id, evt.summary, evt.dtstart, evt.dtend,
                         cal.color, evt.location, evt.description, evt.is_all_day as i32, cal.url, evt.rrule,
-                        exdates_csv, evt.alert_minutes,
+                        exdates_csv, evt.alert_minutes, org_name, org_email,
                     ],
                 ).ok();
 
@@ -3998,14 +4157,7 @@ async fn sync_calendars(
                 ).ok();
 
                 // Store attendees
-                for (name, email, role) in &evt.attendees {
-                    let initials = make_initials(name, email);
-                    let color = make_avatar_color(email);
-                    conn.execute(
-                        "INSERT INTO event_attendees (event_id, name, email, initials, color, role) VALUES (?1,?2,?3,?4,?5,?6)",
-                        rusqlite::params![event_id, name, email, initials, color, role],
-                    ).ok();
-                }
+                insert_attendees(&conn, &event_id, &evt.attendees);
                 total_new += 1;
             }
 
@@ -4019,9 +4171,10 @@ async fn sync_calendars(
 
                 if let Some(event_id) = event_id {
                     let exdates_csv = evt.exdates.as_ref().map(|v| v.join(","));
+                    let (org_name, org_email) = evt.organizer.clone().unzip();
                     conn.execute(
-                        "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, rrule=?8, exdates=?9, alert_minutes=?10 WHERE id=?1",
-                        rusqlite::params![event_id, evt.summary, evt.dtstart, evt.dtend, evt.location, evt.description, evt.is_all_day as i32, evt.rrule, exdates_csv, evt.alert_minutes],
+                        "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, rrule=?8, exdates=?9, alert_minutes=?10, organizer_name=?11, organizer_email=?12 WHERE id=?1",
+                        rusqlite::params![event_id, evt.summary, evt.dtstart, evt.dtend, evt.location, evt.description, evt.is_all_day as i32, evt.rrule, exdates_csv, evt.alert_minutes, org_name, org_email],
                     ).ok();
 
                     conn.execute(
@@ -4031,14 +4184,7 @@ async fn sync_calendars(
 
                     // Refresh attendees
                     conn.execute("DELETE FROM event_attendees WHERE event_id = ?1", rusqlite::params![event_id]).ok();
-                    for (name, email, role) in &evt.attendees {
-                        let initials = make_initials(name, email);
-                        let color = make_avatar_color(email);
-                        conn.execute(
-                            "INSERT INTO event_attendees (event_id, name, email, initials, color, role) VALUES (?1,?2,?3,?4,?5,?6)",
-                            rusqlite::params![event_id, name, email, initials, color, role],
-                        ).ok();
-                    }
+                    insert_attendees(&conn, &event_id, &evt.attendees);
                     total_updated += 1;
                 }
             }
@@ -4592,6 +4738,11 @@ async fn save_calendar_event(
     is_online_meeting: bool,
     meeting_url: Option<String>,
     alert_minutes: Option<i32>,
+    // Someone else's meeting: written with them as ORGANIZER and never mailed
+    // to the attendees. Absent means the user organises it.
+    organizer: Option<AttendeeParam>,
+    // UID to give a new event, so an invitation or imported event keeps its own.
+    uid: Option<String>,
 ) -> Result<String, String> {
     let seq = state.next_seq();
     let event_requested_id = event_id.clone();
@@ -4626,9 +4777,10 @@ async fn save_calendar_event(
     let is_new = existing.is_none();
     // For updates, use the original CalDAV UID stored at sync time (may differ from our local event_id).
     // For new events, generate a fresh UUID that becomes both the local id and the CalDAV UID.
+    let given_uid = uid.filter(|u| !u.trim().is_empty());
     let uid = match &existing {
         Some((_, _, stored_uid)) if !stored_uid.is_empty() => stored_uid.clone(),
-        _ => if is_new { uuid::Uuid::new_v4().to_string() } else { event_id.clone() },
+        _ => if is_new { given_uid.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()) } else { event_id.clone() },
     };
 
     // If CalDAV is configured AND the calendar is a real server collection, push to the server.
@@ -4639,12 +4791,33 @@ async fn save_calendar_event(
         .map(|v| v.join(","));
     let exdates_vec: Option<Vec<String>> = recurrence.as_ref()
         .and_then(|r| r.exdates.clone());
-    let parsed_attendees: Vec<(String, String, String)> = attendees.iter()
-        .map(|a| (a.name.clone(), a.email.clone(), a.role.clone()))
+    let parsed_attendees: Vec<(String, String, String, String)> = attendees.iter()
+        .map(|a| (a.name.clone(), a.email.clone(), a.role.clone(), a.status.clone().unwrap_or_default()))
         .collect();
 
+    // An update to someone else's meeting keeps its organiser even when the caller passes none.
+    let stored_foreign_organizer: Option<(String, String)> = if organizer.is_none() && !is_new {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT e.organizer_name, e.organizer_email, a.email, COALESCE(a.alias, '') FROM calendar_events e, accounts a
+             WHERE e.id = ?1 AND a.id = ?2",
+            rusqlite::params![event_id, account_id],
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?)),
+        ).ok().and_then(|(name, email, mine, alias)| {
+            let email = email.filter(|e| !e.is_empty())?;
+            let own = email.eq_ignore_ascii_case(&mine) || (!alias.is_empty() && email.eq_ignore_ascii_case(&alias));
+            if own { None } else { Some((name.unwrap_or_default(), email)) }
+        })
+    } else {
+        None
+    };
+    let is_invitation = organizer.is_some() || stored_foreign_organizer.is_some();
     // Look up account name/email for ORGANIZER property (needed when attendees exist)
-    let organizer_info: Option<(String, String)> = if !attendees.is_empty() {
+    let organizer_info: Option<(String, String)> = if let Some(o) = &organizer {
+        Some((o.name.clone(), o.email.clone()))
+    } else if stored_foreign_organizer.is_some() {
+        stored_foreign_organizer.clone()
+    } else if !attendees.is_empty() {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         let info: Option<(String, String)> = conn.query_row(
             "SELECT name, email FROM accounts WHERE id = ?1",
@@ -4674,6 +4847,7 @@ async fn save_calendar_event(
                 exdates: exdates_vec.clone(),
                 alert_minutes,
                 source_tzid: None,
+                recurrence_id: None,
                 resource_url,
                 etag,
             };
@@ -4703,21 +4877,14 @@ async fn save_calendar_event(
                 |row| row.get(0),
             ).unwrap_or_else(|_| "#0078d4".to_string());
 
+            let (org_name, org_email) = organizer_info.clone().unzip();
             conn.execute(
-                "INSERT INTO calendar_events (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, meeting_url, rrule, exdates, alert_minutes)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-                rusqlite::params![local_id, login_id, title, start, end, color, location, description, is_all_day as i32, calendar_id, is_online_meeting as i32, meeting_url, rrule_str, exdates_str, alert_minutes],
+                "INSERT INTO calendar_events (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, meeting_url, rrule, exdates, alert_minutes, organizer_name, organizer_email)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                rusqlite::params![local_id, login_id, title, start, end, color, location, description, is_all_day as i32, calendar_id, is_online_meeting as i32, meeting_url, rrule_str, exdates_str, alert_minutes, org_name, org_email],
             ).map_err(|e| e.to_string())?;
 
-            // Insert attendees
-            for att in &attendees {
-                let initials = make_initials(&att.name, &att.email);
-                let att_color = make_avatar_color(&att.email);
-                conn.execute(
-                    "INSERT INTO event_attendees (event_id, name, email, initials, color, role) VALUES (?1,?2,?3,?4,?5,?6)",
-                    rusqlite::params![local_id, att.name, att.email, initials, att_color, att.role],
-                ).ok();
-            }
+            insert_attendees(&conn, &local_id, &parsed_attendees);
 
             // Always track in caldav_resource_state — local events use a local:// URL with empty etag
             // so they can be identified and pushed when CalDAV is later configured
@@ -4734,21 +4901,15 @@ async fn save_calendar_event(
 
             local_id
         } else {
+            let (org_name, org_email) = organizer_info.clone().unzip();
             conn.execute(
-                "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, calendar_id=?8, is_online_meeting=?9, meeting_url=?10, rrule=?11, exdates=?12, alert_minutes=?13 WHERE id=?1",
-                rusqlite::params![event_id, title, start, end, location, description, is_all_day as i32, calendar_id, is_online_meeting as i32, meeting_url, rrule_str, exdates_str, alert_minutes],
+                "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, calendar_id=?8, is_online_meeting=?9, meeting_url=?10, rrule=?11, exdates=?12, alert_minutes=?13, organizer_name=?14, organizer_email=?15 WHERE id=?1",
+                rusqlite::params![event_id, title, start, end, location, description, is_all_day as i32, calendar_id, is_online_meeting as i32, meeting_url, rrule_str, exdates_str, alert_minutes, org_name, org_email],
             ).map_err(|e| e.to_string())?;
 
             // Refresh attendees
             conn.execute("DELETE FROM event_attendees WHERE event_id = ?1", rusqlite::params![event_id]).ok();
-            for att in &attendees {
-                let initials = make_initials(&att.name, &att.email);
-                let att_color = make_avatar_color(&att.email);
-                conn.execute(
-                    "INSERT INTO event_attendees (event_id, name, email, initials, color, role) VALUES (?1,?2,?3,?4,?5,?6)",
-                    rusqlite::params![event_id, att.name, att.email, initials, att_color, att.role],
-                ).ok();
-            }
+            insert_attendees(&conn, &event_id, &parsed_attendees);
 
             if let Some(etag) = caldav_etag {
                 conn.execute(
@@ -4760,8 +4921,9 @@ async fn save_calendar_event(
         }
     };
 
-    // Send calendar invitations via SMTP if there are attendees
-    if !attendees.is_empty() {
+    // Send calendar invitations via SMTP if there are attendees — only for a
+    // meeting the user organises, never for someone else's invitation.
+    if !attendees.is_empty() && !is_invitation {
         let smtp_info = {
             let conn = state.db.lock().map_err(|e| e.to_string())?;
             let settings = sync_state::load_mail_settings(&conn, &login::resolve(&conn, &account_id).map_err(|e| e.to_string())?).ok().flatten();
@@ -4793,6 +4955,7 @@ async fn save_calendar_event(
                 exdates: exdates_vec.clone(),
                 alert_minutes,
                 source_tzid: None,
+                recurrence_id: None,
                 resource_url: String::new(),
                 etag: String::new(),
             };
@@ -6303,7 +6466,9 @@ pub fn query_events(conn: &Connection, view: &login::View) -> Vec<CalendarEvent>
                 e.location, e.description,
                 e.is_all_day, e.calendar_id, e.is_online_meeting,
                 COALESCE(cs.display_name, e.calendar_id) AS calendar_name,
-                e.rrule, e.exdates, e.alert_minutes, e.meeting_url
+                e.rrule, e.exdates, e.alert_minutes, e.meeting_url,
+                e.organizer_name, e.organizer_email,
+                (SELECT rs.uid FROM caldav_resource_state rs WHERE rs.account_id = e.account_id AND rs.event_id = e.id LIMIT 1) AS uid
          FROM calendar_events e
          LEFT JOIN caldav_collection_state cs
            ON cs.account_id = e.account_id AND cs.collection_url = e.calendar_id
@@ -6316,12 +6481,13 @@ pub fn query_events(conn: &Connection, view: &login::View) -> Vec<CalendarEvent>
         Ok((event_id, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?,
             row.get(5)?, row.get(6)?, row.get::<_, i32>(7)?, row.get(8)?,
             row.get::<_, i32>(9)?, row.get::<_, String>(10)?, row.get::<_, Option<String>>(11)?,
-            row.get::<_, Option<String>>(12)?, row.get::<_, Option<i32>>(13)?, row.get::<_, Option<String>>(14)?))
+            row.get::<_, Option<String>>(12)?, row.get::<_, Option<i32>>(13)?, row.get::<_, Option<String>>(14)?,
+            (row.get::<_, Option<String>>(15)?, row.get::<_, Option<String>>(16)?, row.get::<_, Option<String>>(17)?)))
     })
     .unwrap()
     .filter_map(|r| r.ok())
-    .map(|(id, title, start, end, color, location, description, all_day, cal_id, online, cal_name, rrule, exdates_raw, alert_mins, meeting_url):
-         (String, String, String, String, String, Option<String>, Option<String>, i32, String, i32, String, Option<String>, Option<String>, Option<i32>, Option<String>)| {
+    .map(|(id, title, start, end, color, location, description, all_day, cal_id, online, cal_name, rrule, exdates_raw, alert_mins, meeting_url, (org_name, org_email, uid)):
+         (String, String, String, String, String, Option<String>, Option<String>, i32, String, i32, String, Option<String>, Option<String>, Option<i32>, Option<String>, (Option<String>, Option<String>, Option<String>))| {
         let attendees_list = query_event_attendees(conn, &id);
         let attendees = if attendees_list.is_empty() { None } else { Some(attendees_list) };
         let is_online = if online != 0 { Some(true) } else { None };
@@ -6348,14 +6514,27 @@ pub fn query_events(conn: &Connection, view: &login::View) -> Vec<CalendarEvent>
             is_online_meeting: is_online,
             meeting_url,
             alert_minutes: alert_mins,
+            organizer: org_email.filter(|e| !e.is_empty())
+                .map(|email| invite_attendee(org_name.as_deref().unwrap_or(""), &email, "required", None)),
+            uid: uid.filter(|u| !u.is_empty()),
         }
     })
     .collect()
 }
 
+/// Write `attendees` (name, email, role, PARTSTAT) for `event_id`.
+fn insert_attendees(conn: &Connection, event_id: &str, attendees: &[(String, String, String, String)]) {
+    for (name, email, role, partstat) in attendees {
+        conn.execute(
+            "INSERT INTO event_attendees (event_id, name, email, initials, color, role, partstat) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            rusqlite::params![event_id, name, email, make_initials(name, email), make_avatar_color(email), role, caldav_client::ical_partstat(partstat)],
+        ).ok();
+    }
+}
+
 fn query_event_attendees(conn: &Connection, event_id: &str) -> Vec<EventAttendee> {
     let mut stmt = conn
-        .prepare("SELECT name, email, initials, color, role FROM event_attendees WHERE event_id = ?1")
+        .prepare("SELECT name, email, initials, color, role, partstat FROM event_attendees WHERE event_id = ?1")
         .unwrap();
     stmt.query_map(rusqlite::params![event_id], |row| {
         Ok(EventAttendee {
@@ -6364,6 +6543,7 @@ fn query_event_attendees(conn: &Connection, event_id: &str) -> Vec<EventAttendee
             initials: row.get(2)?,
             color: row.get(3)?,
             role: row.get::<_, String>(4).unwrap_or_else(|_| "required".to_string()),
+            status: row.get::<_, Option<String>>(5).unwrap_or(None),
         })
     })
     .unwrap()
@@ -6709,10 +6889,14 @@ fn list_dav_users(state: tauri::State<'_, AppState>) -> Result<Vec<(String, Stri
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // Focus the existing window when a second instance is launched
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_focus();
+            }
+            // A second launch by opening an .ics file hands the file to this one.
+            if let Some(path) = calendar_file_arg(args.into_iter()) {
+                let _ = tauri::Emitter::emit(app, "calendar:open-file", path);
             }
         }))
         .plugin(tauri_plugin_log::Builder::new().level(LevelFilter::Info).build())
@@ -6807,6 +6991,10 @@ pub fn run() {
             save_attachment,
             preview_calendar_attachment,
             respond_to_calendar_invite,
+            respond_to_calendar_event,
+            read_calendar_file,
+            read_calendar_attachment,
+            launch_calendar_file,
             send_email,
             flush_outbox,
             discover_mail_settings,
@@ -7129,6 +7317,50 @@ SUMMARY:Planning Review\r\n",
     #[test]
     fn non_calendar_attachment_is_rejected() {
         assert!(build_calendar_invite("just some text", "notes.txt".into()).is_err());
+    }
+
+    /// A Teams cancellation and a request carry METHOD in any case and each
+    /// attendee's answer; the card shows both, so a slip shows a person the
+    /// wrong answer or offers to accept a cancelled meeting.
+    #[test]
+    fn an_invitation_carries_its_method_and_each_attendees_answer() {
+        let ical = OUTLOOK_INVITE
+            .replace("METHOD:REQUEST", "METHOD:cancel")
+            .replace("ATTENDEE;ROLE=REQ-PARTICIPANT;CN=Shaw Tan", "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=accepted;CN=Shaw Tan")
+            .replace("ATTENDEE;ROLE=OPT-PARTICIPANT;CN=Sam Patel", "ATTENDEE;PARTSTAT=DECLINED;ROLE=OPT-PARTICIPANT;CN=Sam Patel")
+            .replace("DESCRIPTION:", "ATTENDEE;CN=Kim:mailto:kim@partner.example\r\nDESCRIPTION:");
+        let invite = build_calendar_invite(&ical, "invite.ics".into()).unwrap();
+
+        assert_eq!(invite.method, "CANCEL");
+        let status: Vec<_> = invite.attendees.iter().map(|a| a.status.as_deref().unwrap_or("")).collect();
+        assert_eq!(status, ["ACCEPTED", "DECLINED", "NEEDS-ACTION"]);
+    }
+
+    /// A file of several events lists each one; a change to one occurrence
+    /// folds into its series, and an event with no readable start is marked
+    /// so the import refuses the whole selection rather than half of it.
+    #[test]
+    fn a_calendar_file_lists_every_event_and_marks_the_unreadable_one() {
+        let ev = |uid: &str, extra: &str| format!(
+            "BEGIN:VEVENT\r\nUID:{uid}\r\nSUMMARY:{uid}\r\nDTSTART:20261201T090000Z\r\nDTEND:20261201T100000Z\r\n{extra}END:VEVENT\r\n");
+        let ical = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{}{}{}{}{}{}END:VCALENDAR\r\n",
+            ev("one", ""),
+            ev("series", "RRULE:FREQ=WEEKLY\r\nX-UNKNOWN-PROP:ignored\r\n"),
+            ev("series", "RECURRENCE-ID:20261208T090000Z\r\n"),
+            ev("three", "ATTACH:https://example.invalid/never-fetched\r\n"),
+            ev("four", ""),
+            "BEGIN:VEVENT\r\nUID:broken\r\nSUMMARY:broken\r\nDTSTART:not-a-date\r\nEND:VEVENT\r\n",
+        );
+        let invites = build_calendar_invites(&ical, "five.ics").unwrap();
+
+        let uids: Vec<_> = invites.iter().map(|i| i.uid.as_str()).collect();
+        assert_eq!(uids, ["one", "series", "three", "four", "broken"]);
+        assert!(invites[1].has_changed_occurrences);
+        assert!(invites[1].recurrence.is_some());
+        let refused: Vec<_> = invites.iter().filter(|i| i.problem.is_some()).map(|i| i.uid.as_str()).collect();
+        assert_eq!(refused, ["broken"]);
+        assert!(build_calendar_invites("not a calendar", "x.ics").is_err());
     }
 
     #[test]

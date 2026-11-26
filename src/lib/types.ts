@@ -115,6 +115,8 @@ export interface EventAttendee {
   initials: string;
   color: string;
   role: 'required' | 'optional';
+  /** The attendee's answer as an iCalendar PARTSTAT: 'ACCEPTED', 'TENTATIVE', 'DECLINED', 'NEEDS-ACTION' or 'DELEGATED'. */
+  status?: string;
 }
 
 export interface EventRecurrence {
@@ -141,6 +143,10 @@ export interface CalendarEvent {
   isOnlineMeeting?: boolean;
   meetingUrl?: string;
   alertMinutes?: number;     // minutes before event to alert; 0 = at time; undefined = no alert
+  /** Who organised the meeting, when it came with one. */
+  organizer?: EventAttendee;
+  /** iCalendar UID, when known and different from `id`. */
+  uid?: string;
 }
 
 /**
@@ -168,6 +174,10 @@ export interface CalendarInvite {
   sourceTzid?: string;
   /** Attachment filename, so the preview can offer Save As… under it. */
   filename: string;
+  /** Why this event cannot be imported, or null. */
+  problem?: string | null;
+  /** The file also changes single occurrences of this series; those changes are not imported. */
+  hasChangedOccurrences?: boolean;
 }
 
 export interface CalendarCategory {

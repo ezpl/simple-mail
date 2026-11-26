@@ -188,7 +188,9 @@
     "editContact": "Bearbeiten (Shift+E)",
     "readOnly": "Dieser Kontakt ist schreibgeschützt",
     "hideHeaders": "Kopfzeilen ausblenden (Alt+H)",
-    "showHeaders": "Kopfzeilen einblenden (Alt+H)"
+    "showHeaders": "Kopfzeilen einblenden (Alt+H)",
+    "openCalendarFile": "Datei öffnen",
+    "openCalendarFileShortcut": "iCalendar-Datei öffnen (Strg+O)"
   },
   "settings": {
     "general": "Allgemein",
@@ -547,7 +549,9 @@
     "weekNumber": "Woche {number}",
     "timeGrid": "Zeitraster",
     "selectedPeriod": "Ausgewählt: {date}, {start} bis {end}",
-    "focusedSlot": "{date}, {time}"
+    "focusedSlot": "{date}, {time}",
+    "readOnlyInvitation": "Nur der Organisator kann diese Besprechung ändern. Die Antwort kann geändert werden.",
+    "yourAnswer": "Ihre Antwort"
   },
   "datePicker": {
     "selectDate": "Datum auswählen",
@@ -587,7 +591,6 @@
     "allDay": "Ganztägig",
     "addTo": "Zum Kalender hinzufügen",
     "noCalendars": "Kein Kalender verfügbar",
-    "import": "Zum Kalender hinzufügen",
     "close": "Schließen",
     "until": "bis {date}",
     "repeatsEvery": "Wiederholt sich alle {interval} {freq}",
@@ -599,12 +602,40 @@
     "freq.weekly": "Wochen",
     "freq.monthly": "Monate",
     "freq.yearly": "Jahre",
-    "importNote": "Wird als persönlicher Eintrag importiert — es wird keine Antwort an den Organisator gesendet.",
     "zoneNote": "In Ihrer Zeitzone angezeigt · Zeitzone des Organisators: {zone}",
     "accept": "Zusagen",
     "tentative": "Mit Vorbehalt",
     "decline": "Absagen",
     "sending": "Wird gesendet…",
-    "rsvpNote": "Ihre Antwort wird per E-Mail an {organizer} gesendet. Bei einer Zusage wird der Termin zusätzlich im obigen Kalender eingetragen."
+    "rsvpNote": "Ihre Antwort wird per E-Mail an {organizer} gesendet. Bei einer Zusage wird der Termin zusätzlich im obigen Kalender eingetragen.",
+    "status.ACCEPTED": "Zugesagt",
+    "status.TENTATIVE": "Mit Vorbehalt",
+    "status.DECLINED": "Abgesagt",
+    "status.NEEDS-ACTION": "Noch keine Antwort",
+    "status.DELEGATED": "Delegiert",
+    "yourResponse": "Ihre Antwort: {status}",
+    "cancelledNote": "Der Organisator hat diese Besprechung abgesagt.",
+    "notInCalendar": "Der Organisator hat diese Besprechung abgesagt. Sie ist nicht im Kalender.",
+    "removeFromCalendar": "Aus dem Kalender entfernen",
+    "replySent.accepted": "Zugesagt. Die Antwort wurde an {organizer} gesendet.",
+    "replySent.tentative": "Mit Vorbehalt zugesagt. Die Antwort wurde an {organizer} gesendet.",
+    "replySent.declined": "Abgesagt. Die Antwort wurde an {organizer} gesendet."
+  },
+  "icsImport": {
+    "heading": "Termine importieren: {selected} von {total} ausgewählt",
+    "selectAll": "Alle auswählen",
+    "selectNone": "Keine auswählen",
+    "import": "Importieren",
+    "unreadable": "Die Startzeit kann nicht gelesen werden",
+    "invitationFrom": "Einladung von {name}. Es wird keine Antwort gesendet.",
+    "changedOccurrences": "Änderungen an einzelnen Terminen der Serie werden nicht importiert.",
+    "exists": "Bereits in diesem Kalender und wird aktualisiert",
+    "refused": "Es wurde nichts importiert. Diese Termine können nicht gelesen werden: {titles}",
+    "done": "{count} Termine in {calendar} importiert",
+    "fileType": "iCalendar-Datei",
+    "error.too-large": "Die Datei ist größer als 5 MB, mehr als eine Kalenderdatei braucht. Es wurde nichts importiert.",
+    "error.unreadable": "Die Datei konnte nicht geöffnet werden. Es wurde nichts importiert.",
+    "error.no-events": "Die Datei enthält keine lesbaren Kalendertermine. Es wurde nichts importiert.",
+    "error.answer": "Die Datei beantwortet oder storniert eine Einladung und enthält nichts zum Importieren."
   }
 }

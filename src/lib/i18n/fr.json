@@ -188,7 +188,9 @@
     "editContact": "Modifier (Shift+E)",
     "readOnly": "Ce contact est en lecture seule",
     "hideHeaders": "Masquer les en-têtes (Alt+H)",
-    "showHeaders": "Afficher les en-têtes (Alt+H)"
+    "showHeaders": "Afficher les en-têtes (Alt+H)",
+    "openCalendarFile": "Ouvrir un fichier",
+    "openCalendarFileShortcut": "Ouvrir un fichier iCalendar (Ctrl+O)"
   },
   "settings": {
     "general": "Général",
@@ -547,7 +549,9 @@
     "weekNumber": "Semaine {number}",
     "timeGrid": "Grille horaire",
     "selectedPeriod": "Sélection : {date}, de {start} à {end}",
-    "focusedSlot": "{date}, {time}"
+    "focusedSlot": "{date}, {time}",
+    "readOnlyInvitation": "Seul l'organisateur peut modifier cette réunion. La réponse peut être changée.",
+    "yourAnswer": "Votre réponse"
   },
   "datePicker": {
     "selectDate": "Sélectionner une date",
@@ -587,7 +591,6 @@
     "allDay": "Toute la journée",
     "addTo": "Ajouter au calendrier",
     "noCalendars": "Aucun calendrier disponible",
-    "import": "Ajouter au calendrier",
     "close": "Fermer",
     "until": "jusqu'au {date}",
     "repeatsEvery": "Se répète tous les {interval} {freq}",
@@ -599,12 +602,40 @@
     "freq.weekly": "semaines",
     "freq.monthly": "mois",
     "freq.yearly": "ans",
-    "importNote": "Importé comme entrée personnelle — aucune réponse n'est envoyée à l'organisateur.",
     "zoneNote": "Affiché dans votre fuseau horaire · fuseau de l'organisateur : {zone}",
     "accept": "Accepter",
     "tentative": "Provisoire",
     "decline": "Refuser",
     "sending": "Envoi…",
-    "rsvpNote": "Votre réponse est envoyée par e-mail à {organizer}. En acceptant, la réunion est aussi ajoutée au calendrier ci-dessus."
+    "rsvpNote": "Votre réponse est envoyée par e-mail à {organizer}. En acceptant, la réunion est aussi ajoutée au calendrier ci-dessus.",
+    "status.ACCEPTED": "Acceptée",
+    "status.TENTATIVE": "Provisoire",
+    "status.DECLINED": "Refusée",
+    "status.NEEDS-ACTION": "Pas encore de réponse",
+    "status.DELEGATED": "Déléguée",
+    "yourResponse": "Votre réponse : {status}",
+    "cancelledNote": "L'organisateur a annulé cette réunion.",
+    "notInCalendar": "L'organisateur a annulé cette réunion. Elle n'est pas dans le calendrier.",
+    "removeFromCalendar": "Retirer du calendrier",
+    "replySent.accepted": "Acceptée. La réponse a été envoyée à {organizer}.",
+    "replySent.tentative": "Acceptée provisoirement. La réponse a été envoyée à {organizer}.",
+    "replySent.declined": "Refusée. La réponse a été envoyée à {organizer}."
+  },
+  "icsImport": {
+    "heading": "Importer des événements : {selected} sur {total} sélectionnés",
+    "selectAll": "Tout sélectionner",
+    "selectNone": "Ne rien sélectionner",
+    "import": "Importer",
+    "unreadable": "L'heure de début est illisible",
+    "invitationFrom": "Invitation de {name}. Aucune réponse n'est envoyée.",
+    "changedOccurrences": "Les modifications d'occurrences isolées ne sont pas importées.",
+    "exists": "Déjà dans ce calendrier, sera mis à jour",
+    "refused": "Rien n'a été importé. Ces événements sont illisibles : {titles}",
+    "done": "{count} événements importés dans {calendar}",
+    "fileType": "Fichier iCalendar",
+    "error.too-large": "Le fichier dépasse 5 Mo, plus qu'un fichier de calendrier n'en a besoin. Rien n'a été importé.",
+    "error.unreadable": "Le fichier n'a pas pu être ouvert. Rien n'a été importé.",
+    "error.no-events": "Le fichier ne contient aucun événement de calendrier lisible. Rien n'a été importé.",
+    "error.answer": "Le fichier répond à une invitation ou l'annule et ne contient rien à importer."
   }
 }

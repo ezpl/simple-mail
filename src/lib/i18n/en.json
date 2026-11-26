@@ -188,7 +188,9 @@
     "editContact": "Edit (Shift+E)",
     "readOnly": "This contact is read-only",
     "hideHeaders": "Hide headers (Alt+H)",
-    "showHeaders": "Show headers (Alt+H)"
+    "showHeaders": "Show headers (Alt+H)",
+    "openCalendarFile": "Open file",
+    "openCalendarFileShortcut": "Open iCalendar file (Ctrl+O)"
   },
   "settings": {
     "general": "General",
@@ -547,7 +549,9 @@
     "weekNumber": "Week {number}",
     "timeGrid": "Time grid",
     "selectedPeriod": "Selected {date}, {start} to {end}",
-    "focusedSlot": "{date}, {time}"
+    "focusedSlot": "{date}, {time}",
+    "readOnlyInvitation": "Only the organiser can change this meeting. The answer can be changed.",
+    "yourAnswer": "Your answer"
   },
   "datePicker": {
     "selectDate": "Select a date",
@@ -581,13 +585,12 @@
     "untitled": "(no title)",
     "when": "When",
     "where": "Where",
-    "organizer": "Organizer",
+    "organizer": "Organiser",
     "attendees": "Attendees",
     "optional": "(optional)",
     "allDay": "All day",
     "addTo": "Add to calendar",
     "noCalendars": "No calendar available",
-    "import": "Add to Calendar",
     "close": "Close",
     "until": "until {date}",
     "repeatsEvery": "Repeats every {interval} {freq}",
@@ -599,12 +602,40 @@
     "freq.weekly": "weeks",
     "freq.monthly": "months",
     "freq.yearly": "years",
-    "importNote": "Imported as a personal entry — no reply is sent to the organiser.",
     "zoneNote": "Shown in your time zone · organiser's zone: {zone}",
     "accept": "Accept",
     "tentative": "Tentative",
     "decline": "Decline",
     "sending": "Sending…",
-    "rsvpNote": "Your reply is emailed to {organizer}. Accepting also adds the meeting to the calendar above."
+    "rsvpNote": "Your reply is emailed to {organizer}. Accepting also adds the meeting to the calendar above.",
+    "status.ACCEPTED": "Accepted",
+    "status.TENTATIVE": "Tentative",
+    "status.DECLINED": "Declined",
+    "status.NEEDS-ACTION": "No answer yet",
+    "status.DELEGATED": "Delegated",
+    "yourResponse": "Your answer: {status}",
+    "cancelledNote": "The organiser has cancelled this meeting.",
+    "notInCalendar": "The organiser has cancelled this meeting. It is not in the calendar.",
+    "removeFromCalendar": "Remove from calendar",
+    "replySent.accepted": "Accepted. The reply was sent to {organizer}.",
+    "replySent.tentative": "Tentatively accepted. The reply was sent to {organizer}.",
+    "replySent.declined": "Declined. The reply was sent to {organizer}."
+  },
+  "icsImport": {
+    "heading": "Import events: {selected} of {total} selected",
+    "selectAll": "Select all",
+    "selectNone": "Select none",
+    "import": "Import",
+    "unreadable": "The start time cannot be read",
+    "invitationFrom": "Invitation from {name}. No reply is sent.",
+    "changedOccurrences": "Changes to single occurrences are not imported.",
+    "exists": "Already in this calendar and will be updated",
+    "refused": "Nothing was imported. These events cannot be read: {titles}",
+    "done": "{count} events imported into {calendar}",
+    "fileType": "iCalendar file",
+    "error.too-large": "The file is larger than 5 MB, which is more than a calendar file needs. Nothing was imported.",
+    "error.unreadable": "The file could not be opened. Nothing was imported.",
+    "error.no-events": "The file holds no calendar events that can be read. Nothing was imported.",
+    "error.answer": "The file answers or cancels an invitation and holds nothing to import."
   }
 }

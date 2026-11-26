@@ -188,7 +188,9 @@
     "editContact": "編集 (Shift+E)",
     "readOnly": "この連絡先は読み取り専用です",
     "hideHeaders": "ヘッダーを非表示 (Alt+H)",
-    "showHeaders": "ヘッダーを表示 (Alt+H)"
+    "showHeaders": "ヘッダーを表示 (Alt+H)",
+    "openCalendarFile": "ファイルを開く",
+    "openCalendarFileShortcut": "iCalendar ファイルを開く (Ctrl+O)"
   },
   "settings": {
     "general": "一般",
@@ -547,7 +549,9 @@
     "weekNumber": "第 {number} 週",
     "timeGrid": "時間グリッド",
     "selectedPeriod": "選択中: {date} {start}～{end}",
-    "focusedSlot": "{date} {time}"
+    "focusedSlot": "{date} {time}",
+    "readOnlyInvitation": "この会議を変更できるのは主催者だけです。回答は変更できます。",
+    "yourAnswer": "あなたの回答"
   },
   "datePicker": {
     "selectDate": "日付を選択",
@@ -587,7 +591,6 @@
     "allDay": "終日",
     "addTo": "追加先のカレンダー",
     "noCalendars": "利用できるカレンダーがありません",
-    "import": "カレンダーに追加",
     "close": "閉じる",
     "until": "{date} まで",
     "repeatsEvery": "{interval} {freq}ごとに繰り返し",
@@ -599,12 +602,40 @@
     "freq.weekly": "週",
     "freq.monthly": "か月",
     "freq.yearly": "年",
-    "importNote": "個人の予定として取り込みます。主催者には返信を送信しません。",
     "zoneNote": "お使いのタイムゾーンで表示 · 主催者のタイムゾーン: {zone}",
     "accept": "承諾",
     "tentative": "仮承諾",
     "decline": "辞退",
     "sending": "送信中…",
-    "rsvpNote": "返信は {organizer} にメールで送信されます。承諾すると、上のカレンダーにも追加されます。"
+    "rsvpNote": "返信は {organizer} にメールで送信されます。承諾すると、上のカレンダーにも追加されます。",
+    "status.ACCEPTED": "承諾",
+    "status.TENTATIVE": "仮承諾",
+    "status.DECLINED": "辞退",
+    "status.NEEDS-ACTION": "未回答",
+    "status.DELEGATED": "委任",
+    "yourResponse": "あなたの回答: {status}",
+    "cancelledNote": "主催者がこの会議を取り消しました。",
+    "notInCalendar": "主催者がこの会議を取り消しました。カレンダーにはありません。",
+    "removeFromCalendar": "カレンダーから削除",
+    "replySent.accepted": "承諾しました。返信を {organizer} に送信しました。",
+    "replySent.tentative": "仮承諾しました。返信を {organizer} に送信しました。",
+    "replySent.declined": "辞退しました。返信を {organizer} に送信しました。"
+  },
+  "icsImport": {
+    "heading": "予定のインポート: {total} 件中 {selected} 件を選択",
+    "selectAll": "すべて選択",
+    "selectNone": "選択を解除",
+    "import": "インポート",
+    "unreadable": "開始時刻を読み取れません",
+    "invitationFrom": "{name} からの招待です。返信は送信されません。",
+    "changedOccurrences": "繰り返しの個別の変更はインポートされません。",
+    "exists": "このカレンダーに既にあり、更新されます",
+    "refused": "何もインポートされませんでした。次の予定を読み取れません: {titles}",
+    "done": "{count} 件の予定を {calendar} にインポートしました",
+    "fileType": "iCalendar ファイル",
+    "error.too-large": "ファイルが 5 MB を超えています。カレンダー ファイルとしては大きすぎます。何もインポートされませんでした。",
+    "error.unreadable": "ファイルを開けませんでした。何もインポートされませんでした。",
+    "error.no-events": "ファイルに読み取れる予定がありません。何もインポートされませんでした。",
+    "error.answer": "このファイルは招待への返信または取り消しで、インポートするものがありません。"
   }
 }

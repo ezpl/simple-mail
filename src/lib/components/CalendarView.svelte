@@ -39,11 +39,28 @@
     calFocusedPane?: 'none' | 'cal-sidebar' | 'cal-main';
     calInnerPane?: 'none' | 'cal-list-inner' | 'cal-mini-inner' | 'cal-main-inner';
     onFocusPaneRequest?: (pane: 'cal-list-inner'| 'cal-mini-inner' | 'cal-main') => void;
+    /** Change the user's answer to someone else's meeting. */
+    onRespondEvent?: (event: CalendarEvent, response: 'accepted' | 'declined' | 'tentative') => void;
     /** A calendar was shown or hidden. */
     onVisibilityChange?: () => void;
+    /** The account's own addresses, lower case: an organiser not among them makes an event an invitation. */
+    ownAddresses?: string[];
   }
 
-  let { events, categories, viewMode, contacts = [], onSaveEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', onClearSearch, calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest, onVisibilityChange }: Props = $props();
+  let { events, categories, viewMode, contacts = [], onSaveEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', onClearSearch, calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest, onRespondEvent, onVisibilityChange, ownAddresses = [] }: Props = $props();
+
+  /** Someone else organised it: only the user's own answer can change. */
+  function isInvitation(e: CalendarEvent): boolean {
+    return !!e.organizer && !ownAddresses.includes(e.organizer.email.toLowerCase());
+  }
+
+  function ownStatus(e: CalendarEvent): string | undefined {
+    return e.attendees?.find((a) => ownAddresses.includes(a.email.toLowerCase()))?.status;
+  }
+
+  function statusLabel(status?: string): string {
+    return t(`invite.status.${status || 'NEEDS-ACTION'}`);
+  }
 
   const CALENDAR_NAME_KEYS: Record<string, string> = {
     'Calendar': 'calendar.calPersonal',
@@ -86,7 +103,7 @@
   $effect(() => {
     if (selectedEvent) {
       // Focus the Edit button once the card renders
-      setTimeout(() => detailEditBtnEl?.focus(), 0);
+      setTimeout(() => (detailEditBtnEl ?? document.querySelector<HTMLElement>('.event-detail-respond button'))?.focus(), 0);
     }
   });
 
@@ -621,7 +638,7 @@
   });
 
   function startDrag(e: PointerEvent, event: CalendarEvent, kind: DragKind) {
-    if (e.button !== 0 || event.recurrence) return;
+    if (e.button !== 0 || event.recurrence || isInvitation(event)) return;
     drag = { id: event.id, kind, x: e.clientX, y: e.clientY, origStart: event.start, origEnd: event.end, start: event.start, end: event.end, moved: false, cancelled: false };
     window.addEventListener('pointermove', moveDrag);
     window.addEventListener('pointerup', endDrag);
@@ -738,7 +755,7 @@
   let evMeetingUrl = $state('');
 
   // Attendees
-  type AttendeeForm = { name: string; email: string; initials: string; color: string; role: 'required' | 'optional'; photoUrl?: string };
+  type AttendeeForm = { name: string; email: string; initials: string; color: string; role: 'required' | 'optional'; photoUrl?: string; status?: string };
   let evAttendees = $state<AttendeeForm[]>([]);
   let evAttendeeQuery = $state('');
   let evAttendeeDropdownOpen = $state(false);
@@ -943,6 +960,8 @@
   }
 
   function openEditEvent(event: CalendarEvent) {
+    // Someone else's meeting opens read-only, with the answer buttons.
+    if (isInvitation(event)) { selectedEvent = event; return; }
     editingEventId = event.id;
     const s = event.start;
     evDate = `${s.getFullYear()}-${String(s.getMonth() + 1).padStart(2, '0')}-${String(s.getDate()).padStart(2, '0')}`;
@@ -969,6 +988,7 @@
         name: a.name, email: a.email, initials: a.initials, color: a.color,
         role: (a.role === 'optional' ? 'optional' : 'required') as 'required' | 'optional',
         photoUrl: contact?.photoUrl,
+        status: a.status,
       };
     });
     evAttendeeQuery = '';
@@ -1750,6 +1770,12 @@
           {#if selectedEvent.description}
             <div class="event-detail-desc">{selectedEvent.description}</div>
           {/if}
+          {#if selectedEvent.organizer}
+            <div class="event-detail-row">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/></svg>
+              <span>{t('invite.organizer')}: {selectedEvent.organizer.name}{#if selectedEvent.organizer.name !== selectedEvent.organizer.email}{` <${selectedEvent.organizer.email}>`}{/if}</span>
+            </div>
+          {/if}
           {#if selectedEvent.attendees && selectedEvent.attendees.length > 0}
             <div class="event-detail-attendees">
               <h4>{t('calendar.attendees')}</h4>
@@ -1762,17 +1788,30 @@
                     <span class="event-attendee-avatar" style="background: {a.color}">{a.initials}</span>
                   {/if}
                   <span>{a.name}</span>
+                  {#if a.status}<span class="event-attendee-status" data-status={a.status}>{statusLabel(a.status)}</span>{/if}
                 </div>
               {/each}
             </div>
           {/if}
+          {#if isInvitation(selectedEvent)}
+            {@const mine = ownStatus(selectedEvent)}
+            <p class="event-detail-note">{t('calendar.readOnlyInvitation')}</p>
+            <div class="event-detail-respond" role="group" aria-label={t('calendar.yourAnswer')}>
+              <span class="event-detail-respond-label">{t('invite.yourResponse', { status: statusLabel(mine) })}</span>
+              <button class="btn btn-secondary" aria-pressed={mine === 'ACCEPTED'} onclick={() => onRespondEvent?.(selectedEvent!, 'accepted')}>{t('invite.accept')}</button>
+              <button class="btn btn-secondary" aria-pressed={mine === 'TENTATIVE'} onclick={() => onRespondEvent?.(selectedEvent!, 'tentative')}>{t('invite.tentative')}</button>
+              <button class="btn btn-secondary" aria-pressed={mine === 'DECLINED'} onclick={() => onRespondEvent?.(selectedEvent!, 'declined')}>{t('invite.decline')}</button>
+            </div>
+          {/if}
           <div class="event-detail-actions">
+            {#if !isInvitation(selectedEvent)}
             <button bind:this={detailEditBtnEl} class="btn btn-primary" onclick={() => openEditEvent(selectedEvent!)}>
               <svg width="14" height="14" viewBox="0 0 24 24">
                 <path fill="currentColor" d="M13.25 4a.75.75 0 0 1 0 1.5h-7A1.75 1.75 0 0 0 4.5 7.25v10.5c0 .966.784 1.75 1.75 1.75h10.5a1.75 1.75 0 0 0 1.75-1.75v-7a.75.75 0 0 1 1.5 0v7A3.25 3.25 0 0 1 16.75 21H6.25A3.25 3.25 0 0 1 3 17.75V7.25A3.25 3.25 0 0 1 6.25 4zm6.47-.78a.75.75 0 1 1 1.06 1.06L10.59 14.47L9 15l.53-1.59z"/>
               </svg>
               {t('calendar.editBtn')}
             </button>
+            {/if}
             <button bind:this={detailDeleteBtnEl} class="btn btn-danger" onclick={() => confirmDeleteEvent(selectedEvent!)}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 011-1h4a1 1 0 011 1v2"/>
@@ -2006,6 +2045,15 @@
 {/if}
 
 <style>
+  .event-attendee-status { margin-left: auto; font-size: 12px; color: var(--text-secondary); }
+  .event-attendee-status[data-status='ACCEPTED'] { color: var(--success, #107c10); }
+  .event-attendee-status[data-status='DECLINED'] { color: var(--danger); }
+  .event-detail-note { margin: 8px 0 4px; font-size: 12px; color: var(--text-secondary); }
+  .event-detail-respond { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 8px; }
+  .event-detail-respond-label { flex-basis: 100%; font-size: 12px; font-weight: 600; }
+  .event-detail-respond button[aria-pressed='true'] { box-shadow: inset 0 0 0 2px var(--accent); }
+  .event-detail-card button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
   .calendar-view {
     display: flex;
     flex: 1;

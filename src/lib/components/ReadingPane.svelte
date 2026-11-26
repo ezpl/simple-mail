@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import type { Email } from '$lib/types';
   import { formatFullDate, formatRegional, formatTime } from '$lib/utils';
   import { isCalendarAttachment, shouldForceSaveAs } from '$lib/utils/attachments';
@@ -32,9 +33,16 @@
     /** Fired when a label chip is clicked. Parent uses this to route to a
      *  label:<name> search query. */
     onLabelClick?: (label: string) => void;
+    /** A meeting invitation in this message, shown in place of its .ics attachments. */
+    invitationCard?: Snippet;
   }
 
-  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick }: Props = $props();
+  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard }: Props = $props();
+
+  // While the invitation card is shown, the raw .ics parts are not listed as attachments.
+  let listedAttachments = $derived(
+    (email?.attachments ?? []).filter((a) => !invitationCard || !isCalendarAttachment(a.filename, a.mimeType)),
+  );
 
   // ── Attachment context menu ──
   let attachMenu: { x: number; y: number; index: number; filename: string; unsafe: boolean; calendar: boolean } | null = $state(null);
@@ -562,9 +570,9 @@
           {/if}
         {/if}
 
-        {#if email.attachments && email.attachments.length > 0}
+        {#if listedAttachments.length > 0}
           <div class="attachments">
-            {#each email.attachments as attachment (attachment.index)}
+            {#each listedAttachments as attachment (attachment.index)}
               <button
                 class="attachment-chip"
                 onclick={() => activateAttachment(attachment.index, attachment.filename, attachment.mimeType)}
@@ -613,6 +621,8 @@
             {/each}
           </div>
         {/if}
+
+        {#if invitationCard}{@render invitationCard()}{/if}
 
         {#if attachMenu}
           <div class="attach-context-menu" style="left: {attachMenu.x}px; top: {attachMenu.y}px;">
