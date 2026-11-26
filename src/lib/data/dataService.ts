@@ -97,7 +97,7 @@ export async function loadAccounts(): Promise<Account[]> {
   if (!inv) return mockAccounts.map(hydrateAccountDates);
 
   const raw = (await inv('get_all_accounts')) as Account[];
-  const hydrated = raw.map(hydrateAccountDates);
+  const hydrated = await applyHiddenCalendars(raw.map(hydrateAccountDates));
   return Promise.all(hydrated.map(hydratePersistedAccountSettings));
 }
 
@@ -679,6 +679,29 @@ export async function respondToCalendarInvite(
   const inv = await getInvoke();
   if (!inv) return null;
   return (await inv('respond_to_calendar_invite', { accountId, emailId, attachmentIndex, response })) as string;
+}
+
+// Hidden calendar ids per account: a calendar not listed is visible, so new ones show.
+
+const HIDDEN_CALENDARS_KEY = 'calendar.hiddenCalendars';
+let hiddenCalendars: Record<string, string[]> = {};
+
+async function applyHiddenCalendars(accounts: Account[]): Promise<Account[]> {
+  try {
+    hiddenCalendars = JSON.parse((await loadSetting(HIDDEN_CALENDARS_KEY)) || '{}');
+  } catch {
+    hiddenCalendars = {};
+  }
+  return accounts.map((a) => {
+    const hidden = new Set(hiddenCalendars[a.id] ?? []);
+    return { ...a, calendarCategories: a.calendarCategories.map((c) => ({ ...c, visible: !hidden.has(c.id) })) };
+  });
+}
+
+/** Store which of an account's calendars are hidden. */
+export async function saveHiddenCalendars(accountId: string, categories: { id: string; visible: boolean }[]): Promise<void> {
+  hiddenCalendars = { ...hiddenCalendars, [accountId]: categories.filter((c) => !c.visible).map((c) => c.id) };
+  await saveSetting(HIDDEN_CALENDARS_KEY, JSON.stringify(hiddenCalendars));
 }
 
 // ── Connection tests ────────────────────────────────────

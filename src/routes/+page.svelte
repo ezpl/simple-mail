@@ -29,6 +29,7 @@
     saveAttachment,
     previewCalendarAttachment,
     respondToCalendarInvite,
+    saveHiddenCalendars,
     getOfflineDownloadStatus,
     addIgnoredAddress,
     removeIgnoredAddress,
@@ -3480,6 +3481,7 @@
             contacts={activeAccount.contacts}
             onSaveEvent={handleSaveEvent}
             onDeleteEvent={handleDeleteEvent}
+            onVisibilityChange={() => saveHiddenCalendars(activeAccountId, calendarCategories)}
             requestNewEvent={newEventTrigger}
             onResetNewEvent={() => (newEventTrigger = 0)}
             {prefillMeeting}

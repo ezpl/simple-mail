@@ -39,9 +39,11 @@
     calFocusedPane?: 'none' | 'cal-sidebar' | 'cal-main';
     calInnerPane?: 'none' | 'cal-list-inner' | 'cal-mini-inner' | 'cal-main-inner';
     onFocusPaneRequest?: (pane: 'cal-list-inner'| 'cal-mini-inner' | 'cal-main') => void;
+    /** A calendar was shown or hidden. */
+    onVisibilityChange?: () => void;
   }
 
-  let { events, categories, viewMode, contacts = [], onSaveEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', onClearSearch, calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest }: Props = $props();
+  let { events, categories, viewMode, contacts = [], onSaveEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', onClearSearch, calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest, onVisibilityChange }: Props = $props();
 
   const CALENDAR_NAME_KEYS: Record<string, string> = {
     'Calendar': 'calendar.calPersonal',
@@ -1091,6 +1093,7 @@
   export function toggleFocusedCalListItem(): boolean {
     if (calListFocusedIndex < 0 || calListFocusedIndex >= categories.length) return false;
     categories[calListFocusedIndex].visible = !categories[calListFocusedIndex].visible;
+    onVisibilityChange?.();
     return true;
   }
 
@@ -1282,7 +1285,7 @@
               class="toggle-switch"
               class:on={cat.visible}
               style="--toggle-color: {cat.color}"
-              onclick={() => (cat.visible = !cat.visible)}
+              onclick={() => { cat.visible = !cat.visible; onVisibilityChange?.(); }}
               aria-label={t('calendar.toggle', { name: calendarDisplayName(cat) })}
             ><span class="toggle-knob"></span></button>
             <span class="calendar-item-name">{calendarDisplayName(cat)}</span>
@@ -1301,7 +1304,7 @@
               class="toggle-switch"
               class:on={cat.visible}
               style="--toggle-color: {cat.color}"
-              onclick={() => (cat.visible = !cat.visible)}
+              onclick={() => { cat.visible = !cat.visible; onVisibilityChange?.(); }}
               aria-label={t('calendar.toggle', { name: calendarDisplayName(cat) })}
             ><span class="toggle-knob"></span></button>
             <span class="calendar-item-name">{calendarDisplayName(cat)}</span>
