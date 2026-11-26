@@ -7,6 +7,7 @@
   import ReadingPane from '$lib/components/ReadingPane.svelte';
   import ComposePane from '$lib/components/ComposePane.svelte';
   import CalendarView from '$lib/components/CalendarView.svelte';
+  import InvitationNotice from '$lib/components/InvitationNotice.svelte';
   import ContactsView from '$lib/components/ContactsView.svelte';
   import SettingsView from '$lib/components/SettingsView.svelte';
   import FolderModal from '$lib/components/FolderModal.svelte';
@@ -83,6 +84,8 @@
     fireSaveCalendarEvent,
     fireDeleteCalendarEvent,
     subscribeEventUpserted,
+    subscribeInvitationResult,
+    type CalendarInvitationResultEvent,
     subscribeEventRemoved,
     type CalendarEventUpsertedEvent,
     type CalendarEventRemovedEvent,
@@ -328,6 +331,8 @@
   let undoCalendar = $state<UndoEntry | null>(null);
   let undoContacts = $state<UndoEntry | null>(null);
   let toastMessage = $state<string | null>(null);
+  /** What the last save, delete or retry sent to attendees, or could not send. */
+  let invitationNotice = $state<{ text: string; failed: boolean } | null>(null);
   let toastTimerId: ReturnType<typeof setTimeout> | null = null;
 
   // ── Activity toast ──────────────────────────────────────
@@ -541,7 +546,7 @@
         break;
       }
       case 'createEvent':
-        fireDeleteCalendarEvent(activeAccountId, entry.eventId);
+        fireDeleteCalendarEvent(activeAccountId, entry.eventId, accounts.find((a) => a.id === activeAccountId)?.calendarEvents.find((e) => e.id === entry.eventId));
         break;
       // ── Contacts ──
       case 'editContact': {
@@ -1057,6 +1062,7 @@
         // Phase 2: calendar event echoes.
         subscribeEventUpserted(applyEventUpsertedEcho).then((unlisten) => { unlistenEventUpserted = unlisten; });
         subscribeEventRemoved(applyEventRemovedEcho).then((unlisten) => { unlistenEventRemoved = unlisten; });
+        subscribeInvitationResult(applyInvitationResult);
         // Phase 3: contact + list echoes.
         subscribeContactUpserted(applyContactUpsertedEcho).then((unlisten) => { unlistenContactUpserted = unlisten; });
         subscribeContactRemoved(applyContactRemovedEcho).then((unlisten) => { unlistenContactRemoved = unlisten; });
@@ -3239,6 +3245,24 @@
   // don't optimistically mutate state. The backend's calendar:event-upserted
   // echo (handled in applyEventUpsertedEcho) inserts/updates the event with
   // the canonical id; applyEventRemovedEcho strips deletes.
+  function invitationSentText(ev: CalendarInvitationResultEvent): string {
+    const part = (names: string[], kind: string) =>
+      names.length === 0 ? null : t(`invitation.sent.${kind}.${names.length === 1 ? 'one' : 'many'}`, { count: names.length });
+    return [part(ev.invited, 'invitation'), part(ev.updated, 'update'), part(ev.cancelled, 'cancellation')].filter(Boolean).join(' · ');
+  }
+
+  function applyInvitationResult(ev: CalendarInvitationResultEvent) {
+    const sent = invitationSentText(ev);
+    if (ev.error) {
+      const [code, detail] = ev.error;
+      const cause = t(`invitation.cause.${code}`, { detail, address: detail });
+      const failedText = ev.failed.length > 0 ? t('invitation.notSent', { names: ev.failed.join(', '), cause }) : cause;
+      invitationNotice = { text: [`${ev.title}: ${failedText}`, sent].filter(Boolean).join(' · '), failed: true };
+    } else if (sent) {
+      invitationNotice = { text: sent, failed: false };
+    }
+  }
+
   function handleSaveEvent(event: CalendarEvent) {
     const acct = accounts.find((a) => a.id === activeAccountId);
     if (!acct) return;
@@ -3308,7 +3332,7 @@
 
     // Mode "all" or non-recurring: delete entire event.
     pushUndo({ view: 'calendar', action: 'deleteEvent', prevEvent: { ...event } }, 'Event deleted — Ctrl+Z to undo');
-    fireDeleteCalendarEvent(acct.id, eventId);
+    fireDeleteCalendarEvent(acct.id, eventId, event);
   }
 
   // Contact handlers — network-bearing (CardDAV), no optimistic update.
@@ -3791,6 +3815,16 @@
       {#each activityToastLines as line (line)}<div>{line}</div>{/each}
     </div>
   </div>
+{/if}
+{#if invitationNotice}
+  {#key invitationNotice}
+  <InvitationNotice
+    text={invitationNotice.text}
+    failed={invitationNotice.failed}
+    stacked={toastMessage !== null}
+    onDismiss={() => (invitationNotice = null)}
+  />
+  {/key}
 {/if}
 {#if toastMessage}
   <div class="undo-toast" role="status">

@@ -637,5 +637,28 @@
     "error.unreadable": "ファイルを開けませんでした。何もインポートされませんでした。",
     "error.no-events": "ファイルに読み取れる予定がありません。何もインポートされませんでした。",
     "error.answer": "このファイルは招待への返信または取り消しで、インポートするものがありません。"
+  },
+  "invitation": {
+    "subjectNew": "招待: {title}",
+    "subjectUpdate": "招待の更新: {title}",
+    "subjectCancel": "キャンセル: {title}",
+    "headingNew": "{organizer} さんがこの会議に招待しています。",
+    "headingUpdate": "{organizer} さんがこの会議を変更しました。",
+    "headingCancel": "{organizer} さんがこの会議をキャンセルしました。",
+    "inZone": "{when}（{zone}）",
+    "sent.invitation.one": "1 人に招待を送信しました",
+    "sent.invitation.many": "{count} 人に招待を送信しました",
+    "sent.update.one": "1 人に更新を送信しました",
+    "sent.update.many": "{count} 人に更新を送信しました",
+    "sent.cancellation.one": "1 人にキャンセルを送信しました",
+    "sent.cancellation.many": "{count} 人にキャンセルを送信しました",
+    "notSent": "{names} に送信できませんでした: {cause}",
+    "cause.invalidAddress": "{address} は有効なメールアドレスではありません。何も送信されていません。アドレスを修正してもう一度保存してください。",
+    "cause.lineBreak": "名前、アドレス、またはタイトルに改行が含まれています。何も送信されていません。",
+    "cause.notConfigured": "このアカウントには送信メールサーバーが設定されていません。",
+    "cause.unreachable": "メールサーバーに接続できませんでした。",
+    "cause.rejected": "メールサーバーがメッセージを拒否しました（{detail}）。",
+    "cause.failed": "メッセージを送信できませんでした（{detail}）。",
+    "dismiss": "閉じる"
   }
 }

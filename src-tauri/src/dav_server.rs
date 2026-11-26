@@ -1165,6 +1165,7 @@ fn load_events_as_ical(
             alert_minutes: e.alert_minutes,
             source_tzid: None,
             recurrence_id: None,
+            sequence: 0,
             resource_url: String::new(),
             etag: String::new(),
         };

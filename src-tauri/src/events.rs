@@ -28,6 +28,7 @@ pub const MAIL_DRAFT_GENERATED: &str = "mail:draft-generated";
 pub const CALENDAR_EVENT_UPSERTED: &str = "calendar:event-upserted";
 pub const CALENDAR_EVENT_REMOVED: &str = "calendar:event-removed";
 pub const CALENDAR_SYNC_COMPLETED: &str = "calendar:sync-completed";
+pub const CALENDAR_INVITATION_RESULT: &str = "calendar:invitation-result";
 
 pub const CONTACTS_CONTACT_UPSERTED: &str = "contacts:contact-upserted";
 pub const CONTACTS_CONTACT_REMOVED: &str = "contacts:contact-removed";
@@ -303,6 +304,23 @@ pub fn emit_calendar_event_removed(app: &AppHandle, account_id: &str, event_id: 
     };
     if let Err(e) = app.emit(CALENDAR_EVENT_REMOVED, payload) {
         log::error!("Failed to emit {}: {}", CALENDAR_EVENT_REMOVED, e);
+    }
+}
+
+/// What a save, delete or retry sent to a meeting's attendees, and what it could not send.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarInvitationResultEvent {
+    pub account_id: String,
+    pub event_id: String,
+    pub title: String,
+    #[serde(flatten)]
+    pub report: crate::invitations::Report,
+}
+
+pub fn emit_calendar_invitation_result(app: &AppHandle, payload: CalendarInvitationResultEvent) {
+    if let Err(e) = app.emit(CALENDAR_INVITATION_RESULT, payload) {
+        log::error!("Failed to emit {}: {}", CALENDAR_INVITATION_RESULT, e);
     }
 }
 

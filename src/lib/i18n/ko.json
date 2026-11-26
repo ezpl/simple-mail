@@ -637,5 +637,28 @@
     "error.unreadable": "파일을 열 수 없습니다. 아무것도 가져오지 않았습니다.",
     "error.no-events": "파일에 읽을 수 있는 일정이 없습니다. 아무것도 가져오지 않았습니다.",
     "error.answer": "이 파일은 초대에 대한 응답 또는 취소이며 가져올 내용이 없습니다."
+  },
+  "invitation": {
+    "subjectNew": "초대: {title}",
+    "subjectUpdate": "변경된 초대: {title}",
+    "subjectCancel": "취소됨: {title}",
+    "headingNew": "{organizer} 님이 이 회의에 초대합니다.",
+    "headingUpdate": "{organizer} 님이 이 회의를 변경했습니다.",
+    "headingCancel": "{organizer} 님이 이 회의를 취소했습니다.",
+    "inZone": "{when} ({zone})",
+    "sent.invitation.one": "1명에게 초대를 보냈습니다",
+    "sent.invitation.many": "{count}명에게 초대를 보냈습니다",
+    "sent.update.one": "1명에게 변경 사항을 보냈습니다",
+    "sent.update.many": "{count}명에게 변경 사항을 보냈습니다",
+    "sent.cancellation.one": "1명에게 취소를 보냈습니다",
+    "sent.cancellation.many": "{count}명에게 취소를 보냈습니다",
+    "notSent": "{names}에게 보내지 못했습니다: {cause}",
+    "cause.invalidAddress": "{address}은(는) 올바른 이메일 주소가 아닙니다. 아무것도 보내지 않았습니다. 주소를 고친 다음 다시 저장하세요.",
+    "cause.lineBreak": "이름, 주소 또는 제목에 줄 바꿈이 있습니다. 아무것도 보내지 않았습니다.",
+    "cause.notConfigured": "이 계정에는 보내는 메일 서버가 설정되어 있지 않습니다.",
+    "cause.unreachable": "메일 서버에 연결할 수 없습니다.",
+    "cause.rejected": "메일 서버가 메시지를 거부했습니다({detail}).",
+    "cause.failed": "메시지를 보내지 못했습니다({detail}).",
+    "dismiss": "닫기"
   }
 }

@@ -637,5 +637,28 @@
     "error.unreadable": "無法開啟檔案。未匯入任何內容。",
     "error.no-events": "檔案中沒有可讀取的行事曆事件。未匯入任何內容。",
     "error.answer": "此檔案是對邀請的回覆或取消，沒有可匯入的內容。"
+  },
+  "invitation": {
+    "subjectNew": "邀請：{title}",
+    "subjectUpdate": "已更新的邀請：{title}",
+    "subjectCancel": "已取消：{title}",
+    "headingNew": "{organizer} 邀請您參加此會議。",
+    "headingUpdate": "{organizer} 已變更此會議。",
+    "headingCancel": "{organizer} 已取消此會議。",
+    "inZone": "{when}（{zone}）",
+    "sent.invitation.one": "已向 1 人傳送邀請",
+    "sent.invitation.many": "已向 {count} 人傳送邀請",
+    "sent.update.one": "已向 1 人傳送更新",
+    "sent.update.many": "已向 {count} 人傳送更新",
+    "sent.cancellation.one": "已向 1 人傳送取消通知",
+    "sent.cancellation.many": "已向 {count} 人傳送取消通知",
+    "notSent": "未能傳送給 {names}：{cause}",
+    "cause.invalidAddress": "{address} 不是有效的電子郵件地址。未傳送任何內容。請更正地址後重新儲存。",
+    "cause.lineBreak": "姓名、地址或標題中含有換行。未傳送任何內容。",
+    "cause.notConfigured": "此帳戶未設定外寄郵件伺服器。",
+    "cause.unreachable": "無法連線到郵件伺服器。",
+    "cause.rejected": "郵件伺服器拒絕了此郵件（{detail}）。",
+    "cause.failed": "無法傳送此郵件（{detail}）。",
+    "dismiss": "關閉"
   }
 }

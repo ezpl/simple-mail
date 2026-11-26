@@ -504,6 +504,9 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN organizer_email TEXT").ok();
     conn.execute_batch("ALTER TABLE event_attendees ADD COLUMN partstat TEXT").ok();
 
+    // The SEQUENCE of a meeting the user organises, raised on each change attendees must hear about (idempotent)
+    conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN sequence INTEGER NOT NULL DEFAULT 0").ok();
+
     // Add auth_results column to emails (idempotent)
     conn.execute_batch("ALTER TABLE emails ADD COLUMN auth_results TEXT NOT NULL DEFAULT ''").ok();
 

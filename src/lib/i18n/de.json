@@ -637,5 +637,28 @@
     "error.unreadable": "Die Datei konnte nicht geöffnet werden. Es wurde nichts importiert.",
     "error.no-events": "Die Datei enthält keine lesbaren Kalendertermine. Es wurde nichts importiert.",
     "error.answer": "Die Datei beantwortet oder storniert eine Einladung und enthält nichts zum Importieren."
+  },
+  "invitation": {
+    "subjectNew": "Einladung: {title}",
+    "subjectUpdate": "Geänderte Einladung: {title}",
+    "subjectCancel": "Abgesagt: {title}",
+    "headingNew": "{organizer} lädt Sie zu dieser Besprechung ein.",
+    "headingUpdate": "{organizer} hat diese Besprechung geändert.",
+    "headingCancel": "{organizer} hat diese Besprechung abgesagt.",
+    "inZone": "{when} ({zone})",
+    "sent.invitation.one": "Einladung an 1 Person gesendet",
+    "sent.invitation.many": "Einladung an {count} Personen gesendet",
+    "sent.update.one": "Änderung an 1 Person gesendet",
+    "sent.update.many": "Änderung an {count} Personen gesendet",
+    "sent.cancellation.one": "Absage an 1 Person gesendet",
+    "sent.cancellation.many": "Absage an {count} Personen gesendet",
+    "notSent": "Nicht an {names} gesendet: {cause}",
+    "cause.invalidAddress": "{address} ist keine gültige E-Mail-Adresse. Es wurde nichts gesendet. Korrigieren Sie die Adresse und speichern Sie erneut.",
+    "cause.lineBreak": "Ein Name, eine Adresse oder der Titel enthält einen Zeilenumbruch. Es wurde nichts gesendet.",
+    "cause.notConfigured": "Für dieses Konto ist kein Postausgangsserver eingerichtet.",
+    "cause.unreachable": "Der Mailserver war nicht erreichbar.",
+    "cause.rejected": "Der Mailserver hat die Nachricht abgelehnt ({detail}).",
+    "cause.failed": "Die Nachricht konnte nicht gesendet werden ({detail}).",
+    "dismiss": "Schließen"
   }
 }

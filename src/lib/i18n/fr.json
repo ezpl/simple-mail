@@ -637,5 +637,28 @@
     "error.unreadable": "Le fichier n'a pas pu être ouvert. Rien n'a été importé.",
     "error.no-events": "Le fichier ne contient aucun événement de calendrier lisible. Rien n'a été importé.",
     "error.answer": "Le fichier répond à une invitation ou l'annule et ne contient rien à importer."
+  },
+  "invitation": {
+    "subjectNew": "Invitation : {title}",
+    "subjectUpdate": "Invitation modifiée : {title}",
+    "subjectCancel": "Annulée : {title}",
+    "headingNew": "{organizer} vous invite à cette réunion.",
+    "headingUpdate": "{organizer} a modifié cette réunion.",
+    "headingCancel": "{organizer} a annulé cette réunion.",
+    "inZone": "{when} ({zone})",
+    "sent.invitation.one": "Invitation envoyée à 1 personne",
+    "sent.invitation.many": "Invitation envoyée à {count} personnes",
+    "sent.update.one": "Modification envoyée à 1 personne",
+    "sent.update.many": "Modification envoyée à {count} personnes",
+    "sent.cancellation.one": "Annulation envoyée à 1 personne",
+    "sent.cancellation.many": "Annulation envoyée à {count} personnes",
+    "notSent": "Non envoyé à {names} : {cause}",
+    "cause.invalidAddress": "{address} n’est pas une adresse e-mail valide. Rien n’a été envoyé. Corrigez l’adresse et enregistrez à nouveau.",
+    "cause.lineBreak": "un nom, une adresse ou le titre contient un saut de ligne. Rien n’a été envoyé.",
+    "cause.notConfigured": "aucun serveur d’envoi n’est configuré pour ce compte.",
+    "cause.unreachable": "le serveur de messagerie est injoignable.",
+    "cause.rejected": "le serveur de messagerie a refusé le message ({detail}).",
+    "cause.failed": "le message n’a pas pu être envoyé ({detail}).",
+    "dismiss": "Fermer"
   }
 }

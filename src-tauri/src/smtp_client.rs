@@ -206,17 +206,18 @@ pub async fn send_email(
     Ok(raw)
 }
 
-/// Send a calendar invitation email with the ICS embedded as a text/calendar part.
-pub async fn send_invitation(
-    settings: &MailServerSettings,
-    from_email: &str,
-    from_name: &str,
-    to_addresses: &[String],
-    subject: &str,
-    html_body: &str,
-    ics_data: &str,
-) -> Result<()> {
-    send_calendar_message(settings, from_email, from_name, to_addresses, subject, html_body, ics_data, "REQUEST").await
+/// Send an already formatted message, so a retry and the Sent copy are the same bytes.
+pub async fn send_raw(settings: &MailServerSettings, from_email: &str, to: &[String], raw: &[u8]) -> Result<()> {
+    let from: lettre::Address = from_email.parse().context("Invalid from email address")?;
+    let to = to.iter().map(|a| a.parse::<lettre::Address>().with_context(|| format!("Invalid To address: {}", a)))
+        .collect::<Result<Vec<_>>>()?;
+    let envelope = lettre::address::Envelope::new(Some(from), to).context("Invalid envelope")?;
+    let transport = build_transport(settings).await?;
+    tokio::time::timeout(std::time::Duration::from_secs(60), transport.send_raw(&envelope, raw))
+        .await
+        .map_err(|_| anyhow::anyhow!("SMTP timed out after 60s (server or connection-limit stall)"))?
+        .context("SMTP send failed")?;
+    Ok(())
 }
 
 /// Send an iTIP reply (an RSVP) to a meeting organiser.

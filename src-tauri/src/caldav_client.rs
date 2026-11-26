@@ -47,6 +47,8 @@ pub struct ParsedEvent {
     pub source_tzid: Option<String>,
     /// RECURRENCE-ID: set on a VEVENT that changes one occurrence of a series.
     pub recurrence_id: Option<String>,
+    /// SEQUENCE: the version of the meeting, raised by the organiser on each significant change.
+    pub sequence: u32,
     pub resource_url: String,
     pub etag: String,
 }
@@ -635,6 +637,7 @@ pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec
             let mut alert_minutes: Option<i32> = None;
             let mut source_tzid: Option<String> = None;
             let mut recurrence_id: Option<String> = None;
+            let mut sequence: u32 = 0;
 
             // Parse VALARM from alarms sub-components
             for alarm in &event.alarms {
@@ -651,6 +654,7 @@ pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec
             for prop in &event.properties {
                 match prop.name.as_str() {
                     "UID" => uid = prop.value.clone().unwrap_or_default(),
+                    "SEQUENCE" => sequence = prop.value.as_deref().and_then(|v| v.trim().parse().ok()).unwrap_or(0),
                     "SUMMARY" => summary = ical_unescape(&prop.value.clone().unwrap_or_default()),
                     "DTSTART" => {
                         let val = prop.value.clone().unwrap_or_default();
@@ -741,6 +745,7 @@ pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec
                     alert_minutes,
                     source_tzid,
                     recurrence_id,
+                    sequence,
                     resource_url: resource_url.to_string(),
                     etag: etag.to_string(),
                 });
@@ -1251,24 +1256,90 @@ pub fn ical_partstat(s: &str) -> &'static str {
     }
 }
 
-/// Build an iCalendar VCALENDAR/VEVENT string from our event model.
+/// Build an iCalendar VCALENDAR/VEVENT string from our event model, as stored on CalDAV.
 fn build_ical_event(event: &ParsedEvent) -> String {
-    let mut ical = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Mail//CalDAV//EN\r\nBEGIN:VEVENT\r\n");
+    build_ical(event, None, true)
+}
+
+/// Local wall-clock reading of an ISO value: in `tz` when known, else in the computer's zone.
+fn local_reading(iso: &str, tz: Option<chrono_tz::Tz>) -> Option<chrono::NaiveDateTime> {
+    match tz {
+        Some(tz) => crate::ical_zone::local_time(iso, tz),
+        None => match chrono::DateTime::parse_from_rfc3339(iso.trim()) {
+            Ok(dt) => Some(dt.with_timezone(&chrono::Local).naive_local()),
+            Err(_) => crate::ical_zone::local_time(iso, chrono_tz::UTC),
+        },
+    }
+}
+
+/// An all-day event's first day and its exclusive end day. The form sends local midnight as
+/// UTC and the last day's 23:59, a synced event floating midnights; both read as local dates.
+fn all_day_dates(event: &ParsedEvent, tz: Option<chrono_tz::Tz>) -> Option<(chrono::NaiveDate, chrono::NaiveDate)> {
+    use chrono::Timelike;
+    let start = local_reading(&event.dtstart, tz)?.date();
+    let end = local_reading(&event.dtend, tz).map(|e| {
+        if e.hour() == 0 && e.minute() == 0 { e.date() } else { e.date() + chrono::Duration::days(1) }
+    });
+    let end = end.filter(|e| *e > start).unwrap_or(start + chrono::Duration::days(1));
+    Some((start, end))
+}
+
+/// Last year a recurrence rule reaches, for the VTIMEZONE range: its UNTIL, else a year on.
+fn rrule_last_year(rule: &str, start_year: i32) -> i32 {
+    rule.split(';')
+        .find_map(|p| p.strip_prefix("UNTIL="))
+        .and_then(|u| u.get(..4)?.parse().ok())
+        .unwrap_or(start_year + 1)
+        .max(start_year)
+}
+
+/// The iCalendar data for an event. `method` (REQUEST or CANCEL) makes it an iTIP message for
+/// attendees, which never carries the organiser's own reminder; `with_alarm` keeps it otherwise.
+pub fn build_ical(event: &ParsedEvent, method: Option<&str>, with_alarm: bool) -> String {
+    let zone_name = event.source_tzid.clone()
+        .filter(|z| crate::ical_zone::resolve(z).is_some())
+        .or_else(crate::ical_zone::system_zone);
+    let tz = zone_name.as_deref().and_then(crate::ical_zone::resolve);
+    let rule = event.rrule.clone().filter(|r| !r.is_empty());
+    // A recurring timed event keeps its wall-clock time across daylight-saving changes only when
+    // written in its zone; a one-off event is written in UTC, which every client reads alike.
+    let local_zone = if !event.is_all_day && rule.is_some() { zone_name.as_deref().zip(tz) } else { None };
+    let start_local = local_zone.and_then(|(_, tz)| crate::ical_zone::local_time(&event.dtstart, tz));
+    let end_local = local_zone.and_then(|(_, tz)| crate::ical_zone::local_time(&event.dtend, tz));
+
+    let mut ical = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Mail//CalDAV//EN\r\n");
+    if let Some(m) = method {
+        ical.push_str(&format!("METHOD:{}\r\n", m));
+    }
+    if let (Some((name, _)), Some(start)) = (local_zone, start_local) {
+        use chrono::Datelike;
+        let last = rrule_last_year(rule.as_deref().unwrap_or(""), start.year());
+        if let Some(v) = crate::ical_zone::vtimezone(name, start.year(), last) {
+            ical.push_str(&v);
+        }
+    }
+    ical.push_str("BEGIN:VEVENT\r\n");
     ical.push_str(&format!("UID:{}\r\n", event.uid));
+    ical.push_str(&format!("SEQUENCE:{}\r\n", event.sequence));
     ical.push_str(&format!("SUMMARY:{}\r\n", ical_text(&event.summary)));
 
+    let mut start_time_of_day: Option<String> = None;
     if event.is_all_day {
-        let ds = event.dtstart.replace("-", "").replace("T00:00:00", "");
-        let de = event.dtend.replace("-", "").replace("T00:00:00", "").replace("T23:59:59", "");
-        ical.push_str(&format!("DTSTART;VALUE=DATE:{}\r\n", &ds[..8.min(ds.len())]));
-        if !de.is_empty() {
-            ical.push_str(&format!("DTEND;VALUE=DATE:{}\r\n", &de[..8.min(de.len())]));
+        if let Some((s, e)) = all_day_dates(event, tz) {
+            ical.push_str(&format!("DTSTART;VALUE=DATE:{}\r\n", s.format("%Y%m%d")));
+            ical.push_str(&format!("DTEND;VALUE=DATE:{}\r\n", e.format("%Y%m%d")));
         }
+    } else if let (Some((name, _)), Some(s)) = (local_zone, start_local) {
+        ical.push_str(&format!("DTSTART;TZID={}:{}\r\n", name, s.format("%Y%m%dT%H%M%S")));
+        if let Some(e) = end_local {
+            ical.push_str(&format!("DTEND;TZID={}:{}\r\n", name, e.format("%Y%m%dT%H%M%S")));
+        }
+        start_time_of_day = Some(s.format("T%H%M%S").to_string());
     } else {
         let ds = compact_ical_datetime(&event.dtstart);
-        let de = compact_ical_datetime(&event.dtend);
         ical.push_str(&format!("DTSTART:{}\r\n", ds));
-        ical.push_str(&format!("DTEND:{}\r\n", de));
+        ical.push_str(&format!("DTEND:{}\r\n", compact_ical_datetime(&event.dtend)));
+        start_time_of_day = ds.find('T').map(|i| ds[i..].to_string());
     }
 
     if let Some(ref loc) = event.location {
@@ -1286,22 +1357,26 @@ fn build_ical_event(event: &ParsedEvent) -> String {
         let rsvp = if partstat == "NEEDS-ACTION" { ";RSVP=TRUE" } else { "" };
         ical.push_str(&format!("ATTENDEE;ROLE={};PARTSTAT={}{};CN={}:mailto:{}\r\n", role_param, partstat, rsvp, ical_param(name), ical_addr(email)));
     }
-    if let Some(ref rule) = event.rrule {
-        if !rule.is_empty() {
-            ical.push_str(&format!("RRULE:{}\r\n", rule));
-        }
+    if let Some(ref rule) = rule {
+        ical.push_str(&format!("RRULE:{}\r\n", rule));
     }
+    // An excluded date matches an occurrence only when it carries that occurrence's own start.
     if let Some(ref exdates) = event.exdates {
         for exd in exdates {
-            let compact = exd.replace('-', "");
+            let compact = exd.get(..10).unwrap_or(exd).replace('-', "");
             if event.is_all_day {
                 ical.push_str(&format!("EXDATE;VALUE=DATE:{}\r\n", compact));
+            } else if let Some((name, _)) = local_zone {
+                ical.push_str(&format!("EXDATE;TZID={}:{}{}\r\n", name, compact, start_time_of_day.as_deref().unwrap_or("T000000")));
             } else {
-                ical.push_str(&format!("EXDATE:{}T000000Z\r\n", compact));
+                ical.push_str(&format!("EXDATE:{}{}\r\n", compact, start_time_of_day.as_deref().unwrap_or("T000000Z")));
             }
         }
     }
-    if let Some(mins) = event.alert_minutes {
+    if method == Some("CANCEL") {
+        ical.push_str("STATUS:CANCELLED\r\n");
+    }
+    if let (true, Some(mins)) = (with_alarm && method.is_none(), event.alert_minutes) {
         ical.push_str("BEGIN:VALARM\r\n");
         if mins == 0 {
             ical.push_str("TRIGGER:PT0S\r\n");
@@ -1487,12 +1562,29 @@ pub fn build_imip_reply(
     ical
 }
 
-/// Build an iMIP invitation ICS with METHOD:REQUEST for sending via email.
-pub fn build_imip_invitation(event: &ParsedEvent) -> String {
-    let base = build_ical_event(event);
-    // Insert METHOD:REQUEST after PRODID line
-    base.replace(
-        "BEGIN:VEVENT\r\n",
-        "METHOD:REQUEST\r\nBEGIN:VEVENT\r\n",
-    )
+/// Build an iMIP message (METHOD:REQUEST or CANCEL) for attendees, without the organiser's reminder.
+pub fn build_imip(event: &ParsedEvent, method: &str) -> String {
+    build_ical(event, Some(method), false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An all-day meeting keeps its local date; a removed occurrence carries the series' local start.
+    #[test]
+    fn all_day_date_and_exdate_basis() {
+        let mut e = ParsedEvent {
+            uid: "u".into(), summary: "s".into(), location: None, description: None, organizer: None,
+            dtstart: "2026-12-03T23:00:00.000Z".into(), dtend: "2026-12-04T22:59:00.000Z".into(), is_all_day: true,
+            attendees: vec![], rrule: None, exdates: None, alert_minutes: None, source_tzid: Some("Europe/Oslo".into()),
+            recurrence_id: None, sequence: 0, resource_url: String::new(), etag: String::new(),
+        };
+        assert!(build_imip(&e, "REQUEST").contains("DTSTART;VALUE=DATE:20261204\r\nDTEND;VALUE=DATE:20261205\r\n"));
+        e.is_all_day = false;
+        e.dtstart = "2026-12-03T09:00:00.000Z".into();
+        e.rrule = Some("FREQ=WEEKLY".into());
+        e.exdates = Some(vec!["2026-12-10".into()]);
+        assert!(build_imip(&e, "REQUEST").contains("EXDATE;TZID=Europe/Oslo:20261210T100000\r\n"));
+    }
 }

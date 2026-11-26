@@ -637,5 +637,28 @@
     "error.unreadable": "No se pudo abrir el archivo. No se importó nada.",
     "error.no-events": "El archivo no contiene eventos de calendario legibles. No se importó nada.",
     "error.answer": "El archivo responde a una invitación o la cancela y no contiene nada que importar."
+  },
+  "invitation": {
+    "subjectNew": "Invitación: {title}",
+    "subjectUpdate": "Invitación actualizada: {title}",
+    "subjectCancel": "Cancelada: {title}",
+    "headingNew": "{organizer} le invita a esta reunión.",
+    "headingUpdate": "{organizer} ha cambiado esta reunión.",
+    "headingCancel": "{organizer} ha cancelado esta reunión.",
+    "inZone": "{when} ({zone})",
+    "sent.invitation.one": "Invitación enviada a 1 persona",
+    "sent.invitation.many": "Invitación enviada a {count} personas",
+    "sent.update.one": "Actualización enviada a 1 persona",
+    "sent.update.many": "Actualización enviada a {count} personas",
+    "sent.cancellation.one": "Cancelación enviada a 1 persona",
+    "sent.cancellation.many": "Cancelación enviada a {count} personas",
+    "notSent": "No enviado a {names}: {cause}",
+    "cause.invalidAddress": "{address} no es una dirección de correo válida. No se ha enviado nada. Corrija la dirección y vuelva a guardar.",
+    "cause.lineBreak": "un nombre, una dirección o el título contiene un salto de línea. No se ha enviado nada.",
+    "cause.notConfigured": "esta cuenta no tiene configurado un servidor de correo saliente.",
+    "cause.unreachable": "no se pudo contactar con el servidor de correo.",
+    "cause.rejected": "el servidor de correo rechazó el mensaje ({detail}).",
+    "cause.failed": "no se pudo enviar el mensaje ({detail}).",
+    "dismiss": "Cerrar"
   }
 }

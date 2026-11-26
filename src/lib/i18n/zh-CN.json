@@ -637,5 +637,28 @@
     "error.unreadable": "无法打开文件。未导入任何内容。",
     "error.no-events": "文件中没有可读取的日历事件。未导入任何内容。",
     "error.answer": "此文件是对邀请的答复或取消，没有可导入的内容。"
+  },
+  "invitation": {
+    "subjectNew": "邀请：{title}",
+    "subjectUpdate": "已更新的邀请：{title}",
+    "subjectCancel": "已取消：{title}",
+    "headingNew": "{organizer} 邀请您参加此会议。",
+    "headingUpdate": "{organizer} 已更改此会议。",
+    "headingCancel": "{organizer} 已取消此会议。",
+    "inZone": "{when}（{zone}）",
+    "sent.invitation.one": "已向 1 人发送邀请",
+    "sent.invitation.many": "已向 {count} 人发送邀请",
+    "sent.update.one": "已向 1 人发送更新",
+    "sent.update.many": "已向 {count} 人发送更新",
+    "sent.cancellation.one": "已向 1 人发送取消通知",
+    "sent.cancellation.many": "已向 {count} 人发送取消通知",
+    "notSent": "未能发送给 {names}：{cause}",
+    "cause.invalidAddress": "{address} 不是有效的电子邮件地址。未发送任何内容。请更正地址后重新保存。",
+    "cause.lineBreak": "姓名、地址或标题中包含换行符。未发送任何内容。",
+    "cause.notConfigured": "此帐户未设置发送邮件服务器。",
+    "cause.unreachable": "无法连接到邮件服务器。",
+    "cause.rejected": "邮件服务器拒绝了此邮件（{detail}）。",
+    "cause.failed": "无法发送此邮件（{detail}）。",
+    "dismiss": "关闭"
   }
 }

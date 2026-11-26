@@ -637,5 +637,28 @@
     "error.unreadable": "The file could not be opened. Nothing was imported.",
     "error.no-events": "The file holds no calendar events that can be read. Nothing was imported.",
     "error.answer": "The file answers or cancels an invitation and holds nothing to import."
+  },
+  "invitation": {
+    "subjectNew": "Invitation: {title}",
+    "subjectUpdate": "Updated invitation: {title}",
+    "subjectCancel": "Cancelled: {title}",
+    "headingNew": "{organizer} invites you to this meeting.",
+    "headingUpdate": "{organizer} has changed this meeting.",
+    "headingCancel": "{organizer} has cancelled this meeting.",
+    "inZone": "{when} ({zone})",
+    "sent.invitation.one": "Invitation sent to 1 person",
+    "sent.invitation.many": "Invitation sent to {count} people",
+    "sent.update.one": "Update sent to 1 person",
+    "sent.update.many": "Update sent to {count} people",
+    "sent.cancellation.one": "Cancellation sent to 1 person",
+    "sent.cancellation.many": "Cancellation sent to {count} people",
+    "notSent": "Not sent to {names}: {cause}",
+    "cause.invalidAddress": "{address} is not a valid email address. Nothing was sent. Correct the address and save again.",
+    "cause.lineBreak": "a name, an address or the title contains a line break. Nothing was sent.",
+    "cause.notConfigured": "no outgoing mail server is set up for this account.",
+    "cause.unreachable": "the mail server could not be reached.",
+    "cause.rejected": "the mail server refused the message ({detail}).",
+    "cause.failed": "the message could not be sent ({detail}).",
+    "dismiss": "Dismiss"
   }
 }

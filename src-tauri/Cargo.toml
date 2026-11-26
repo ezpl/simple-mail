@@ -1,6 +1,6 @@
 [package]
 name = "simple-mail"
-version = "0.13.0"
+version = "0.14.0"
 description = "A privacy-focused desktop mail, calendar, and contacts client"
 authors = ["Cortexist, LLC"]
 edition = "2021"
@@ -67,6 +67,9 @@ mimalloc = "0.1"
 # Utilities
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
+# IANA zone rules for the VTIMEZONE written into recurring invitations, and the computer's own zone name.
+chrono-tz = "0.10"
+iana-time-zone = "0.1"
 base64 = "0.22"
 log = "0.4"
 anyhow = "1"

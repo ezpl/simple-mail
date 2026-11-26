@@ -637,5 +637,28 @@
     "error.unreadable": "Impossibile aprire il file. Non è stato importato nulla.",
     "error.no-events": "Il file non contiene eventi di calendario leggibili. Non è stato importato nulla.",
     "error.answer": "Il file risponde a un invito o lo annulla e non contiene nulla da importare."
+  },
+  "invitation": {
+    "subjectNew": "Invito: {title}",
+    "subjectUpdate": "Invito aggiornato: {title}",
+    "subjectCancel": "Annullato: {title}",
+    "headingNew": "{organizer} ti invita a questa riunione.",
+    "headingUpdate": "{organizer} ha modificato questa riunione.",
+    "headingCancel": "{organizer} ha annullato questa riunione.",
+    "inZone": "{when} ({zone})",
+    "sent.invitation.one": "Invito inviato a 1 persona",
+    "sent.invitation.many": "Invito inviato a {count} persone",
+    "sent.update.one": "Aggiornamento inviato a 1 persona",
+    "sent.update.many": "Aggiornamento inviato a {count} persone",
+    "sent.cancellation.one": "Annullamento inviato a 1 persona",
+    "sent.cancellation.many": "Annullamento inviato a {count} persone",
+    "notSent": "Non inviato a {names}: {cause}",
+    "cause.invalidAddress": "{address} non è un indirizzo email valido. Non è stato inviato nulla. Correggi l’indirizzo e salva di nuovo.",
+    "cause.lineBreak": "un nome, un indirizzo o il titolo contiene un a capo. Non è stato inviato nulla.",
+    "cause.notConfigured": "per questo account non è configurato un server di posta in uscita.",
+    "cause.unreachable": "il server di posta non è raggiungibile.",
+    "cause.rejected": "il server di posta ha rifiutato il messaggio ({detail}).",
+    "cause.failed": "non è stato possibile inviare il messaggio ({detail}).",
+    "dismiss": "Chiudi"
   }
 }
