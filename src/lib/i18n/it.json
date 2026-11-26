@@ -82,6 +82,8 @@
     "messageId": "ID Messaggio",
     "auth": "Autenticazione",
     "authWarning": "Avviso di autenticazione: {results}",
+    "winmailWarning": "Il server di posta del mittente racchiude gli allegati in winmail.dat, un formato che solo i programmi Microsoft leggono. I file sono mostrati estratti qui sotto, ma il mittente dovrebbe disattivare questa impostazione.",
+    "winmailHelp": "Come disattivarla",
     "loadingMessage": "Caricamento messaggio…",
     "bodyUnavailable": "Impossibile caricare questo messaggio. Selezionalo di nuovo per riprovare.",
     "remoteBlocked": "Le immagini remote di questo messaggio sono bloccate.",

@@ -82,6 +82,8 @@
     "messageId": "ID du message",
     "auth": "Auth",
     "authWarning": "Avertissement d'authentification : {results}",
+    "winmailWarning": "Le serveur de messagerie de l'expéditeur emballe les pièces jointes dans winmail.dat, un format que seuls les programmes Microsoft lisent. Les fichiers sont affichés décompressés ci-dessous, mais l'expéditeur devrait désactiver ce paramètre.",
+    "winmailHelp": "Comment le désactiver",
     "loadingMessage": "Chargement du message…",
     "bodyUnavailable": "Impossible de charger ce message. Sélectionnez-le à nouveau pour réessayer.",
     "remoteBlocked": "Les images distantes de ce message sont bloquées.",

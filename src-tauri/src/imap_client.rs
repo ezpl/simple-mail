@@ -1398,58 +1398,61 @@ fn detect_has_attachment(raw: &str) -> bool {
     false
 }
 
-/// Extract metadata (filename, MIME type, size) for every attachment in the message.
-pub fn extract_attachment_meta(raw: &str) -> Vec<AttachmentMeta> {
+/// Every attachment as `(filename, MIME type, bytes)`. A winmail.dat part is
+/// replaced by the files inside it, each typed `application/ms-tnef` so the
+/// reading pane can say the sender's server wrapped them.
+fn attachment_parts(raw: &str) -> Vec<(String, String, Option<Vec<u8>>)> {
     use mail_parser::MimeHeaders;
     use mail_parser::PartType;
 
     let mut result = Vec::new();
-    if let Some(msg) = mail_parser::MessageParser::default().parse(raw.as_bytes()) {
-        let mut idx = 0;
-        while let Some(part) = msg.attachment(idx) {
-            let filename = part.attachment_name()
-                .filter(|n| !n.trim().is_empty())
-                .unwrap_or("attachment")
-                .to_string();
-            let mime_type = part.content_type().map(|ct| {
-                let sub = ct.c_subtype.as_deref().unwrap_or("octet-stream");
-                format!("{}/{}", ct.c_type.as_ref(), sub)
-            }).unwrap_or_else(|| "application/octet-stream".to_string());
-            let size = match &part.body {
-                PartType::Binary(data) | PartType::InlineBinary(data) => data.len(),
-                PartType::Text(text) => text.len(),
-                PartType::Html(html) => html.len(),
-                _ => 0,
-            };
-            result.push(AttachmentMeta { filename, mime_type, size });
-            idx += 1;
+    let Some(msg) = mail_parser::MessageParser::default().parse(raw.as_bytes()) else { return result };
+    let mut idx = 0;
+    while let Some(part) = msg.attachment(idx) {
+        idx += 1;
+        let filename = part.attachment_name()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or("attachment")
+            .to_string();
+        let mime_type = part.content_type().map(|ct| {
+            let sub = ct.c_subtype.as_deref().unwrap_or("octet-stream");
+            format!("{}/{}", ct.c_type.as_ref(), sub)
+        }).unwrap_or_else(|| "application/octet-stream".to_string());
+        let bytes: Option<Vec<u8>> = match &part.body {
+            PartType::Binary(data) | PartType::InlineBinary(data) => Some(data.to_vec()),
+            PartType::Text(text) => Some(text.as_bytes().to_vec()),
+            PartType::Html(html) => Some(html.as_bytes().to_vec()),
+            _ => None,
+        };
+        let is_tnef = mime_type.eq_ignore_ascii_case(crate::tnef::MIME_TYPE)
+            || filename.eq_ignore_ascii_case("winmail.dat");
+        if let (true, Some(data)) = (is_tnef, &bytes) {
+            // An undecodable winmail.dat stays listed as itself.
+            if let Ok(files) = crate::tnef::decode(data) {
+                for f in files {
+                    result.push((f.filename, crate::tnef::MIME_TYPE.to_string(), Some(f.data)));
+                }
+                continue;
+            }
         }
+        result.push((filename, mime_type, bytes));
     }
     result
+}
+
+/// Extract metadata (filename, MIME type, size) for every attachment in the message.
+pub fn extract_attachment_meta(raw: &str) -> Vec<AttachmentMeta> {
+    attachment_parts(raw)
+        .into_iter()
+        .map(|(filename, mime_type, bytes)| AttachmentMeta { filename, mime_type, size: bytes.map_or(0, |b| b.len()) })
+        .collect()
 }
 
 /// Extract the raw bytes for attachment at `idx` from a raw RFC 822 message.
 /// Returns `(filename, bytes)` or `None` if the index is out of range.
 pub fn extract_attachment_bytes(raw: &str, idx: usize) -> Option<(String, Vec<u8>)> {
-    use mail_parser::MimeHeaders;
-    use mail_parser::PartType;
-
-    let msg = mail_parser::MessageParser::default().parse(raw.as_bytes())?;
-    let part = msg.attachment(idx)?;
-
-    let filename = part.attachment_name()
-        .filter(|n| !n.trim().is_empty())
-        .unwrap_or("attachment")
-        .to_string();
-
-    let bytes: Vec<u8> = match &part.body {
-        PartType::Binary(data) | PartType::InlineBinary(data) => data.to_vec(),
-        PartType::Text(text) => text.as_bytes().to_vec(),
-        PartType::Html(html) => html.as_bytes().to_vec(),
-        _ => return None,
-    };
-
-    Some((filename, bytes))
+    let (filename, _, bytes) = attachment_parts(raw).into_iter().nth(idx)?;
+    Some((filename, bytes?))
 }
 
 /// Detect if text content looks like CSS rather than readable email body.

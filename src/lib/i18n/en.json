@@ -82,6 +82,8 @@
     "messageId": "Message-ID",
     "auth": "Auth",
     "authWarning": "Authentication warning: {results}",
+    "winmailWarning": "The sender's mail server wraps attachments in winmail.dat, a format only Microsoft programs read. The files are shown unpacked below, but the sender should turn this setting off.",
+    "winmailHelp": "How to turn it off",
     "loadingMessage": "Loading message…",
     "bodyUnavailable": "Couldn't load this message. Select it again to retry.",
     "remoteBlocked": "Remote images in this message are blocked.",

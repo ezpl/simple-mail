@@ -82,6 +82,8 @@
     "messageId": "邮件 ID",
     "auth": "验证",
     "authWarning": "身份验证警告：{results}",
+    "winmailWarning": "发件人的邮件服务器将附件封装在 winmail.dat 中，这是一种只有 Microsoft 程序才能读取的格式。文件已在下方解包显示，但发件人应关闭此设置。",
+    "winmailHelp": "如何关闭此设置",
     "loadingMessage": "正在加载邮件…",
     "bodyUnavailable": "无法加载此邮件。请重新选择以重试。",
     "remoteBlocked": "此邮件中的远程图片已被阻止。",

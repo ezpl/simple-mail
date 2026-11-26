@@ -24,6 +24,7 @@ mod bench;
 mod regional;
 mod ical_zone;
 pub mod invitations;
+mod tnef;
 
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -2772,7 +2773,11 @@ async fn fetch_email_body(
                 // If has_attachment is set but email_attachments was never populated
                 // (email synced before attachment extraction was added), fall through
                 // to the IMAP fetch path so metadata gets extracted and stored.
-                if has_attach && attachments.is_empty() {
+                // A cached winmail.dat row predates TNEF decoding; refetch to list its files.
+                let undecoded_tnef = attachments.iter().any(|a| {
+                    a["filename"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("winmail.dat"))
+                });
+                if (has_attach && attachments.is_empty()) || undecoded_tnef {
                     // fall through
                 } else {
                     return Ok(serde_json::json!({
