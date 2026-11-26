@@ -186,6 +186,9 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 Var ReinstallPageCheck
 Page custom PageReinstall PageLeaveReinstall
 Function PageReinstall
+  ; simple-mail: skip the page, so an installed version is never asked about or uninstalled.
+  Abort
+
   ; Uninstall previous WiX installation if exists.
   ;
   ; A WiX installer stores the installation info in registry
@@ -517,18 +520,6 @@ Function .onInit
     Call RestorePreviousInstallLocation
   ${EndIf}
 
-  ; simple-mail: an older installed version is upgraded in place, as the Tauri updater does:
-  ; no page asking anything, no uninstall, the install folder and shortcuts kept as they are,
-  ; and the progress page closes by itself.
-  ReadRegStr $R0 SHCTX "${UNINSTKEY}" "DisplayVersion"
-  ${If} $R0 != ""
-    nsis_tauri_utils::SemverCompare "${VERSION}" $R0
-    Pop $R0
-    ${If} $R0 = 1
-      StrCpy $PassiveMode 1
-      StrCpy $UpdateMode 1
-    ${EndIf}
-  ${EndIf}
 
   !if "${INSTALLMODE}" == "both"
     !insertmacro MULTIUSER_INIT
@@ -653,19 +644,6 @@ Section Install
   !ifmacrodef NSIS_HOOK_PREINSTALL
     !insertmacro NSIS_HOOK_PREINSTALL
   !endif
-
-  ; simple-mail: a running copy is asked to close, as if its window were closed, and given ten
-  ; seconds to exit before the check below ends whatever is still running.
-  nsExec::Exec 'taskkill /IM "${MAINBINARYNAME}.exe"'
-  Pop $R0
-  StrCpy $R9 0
-  ${Do}
-    nsis_tauri_utils::FindProcessCurrentUser "${MAINBINARYNAME}.exe"
-    Pop $R0
-    ${IfThen} $R0 <> 0 ${|} ${Break} ${|}
-    Sleep 500
-    IntOp $R9 $R9 + 1
-  ${LoopUntil} $R9 >= 20
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 

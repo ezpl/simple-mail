@@ -45,11 +45,7 @@
     ],
     "windows": {
       "nsis": {
-        "template": "windows/installer.nsi",
-        "customLanguageFiles": { "English": "windows/English.nsh" }
-      },
-      "wix": {
-        "upgradeCode": "073166AB-AC34-51DF-99A8-1B93FECB113C"
+        "template": "windows/installer.nsi"
       }
     },
     "linux": {
