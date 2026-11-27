@@ -662,6 +662,9 @@
       // Buttons and fields of the invitation card take Enter, Space and Tab themselves.
       if (target instanceof Element && target.closest('.invite-card') && !mod) return;
 
+      // ── Ctrl+, (Cmd+, on macOS): open Settings from anywhere, compose included ──
+      if (mod && e.key === ',') { e.preventDefault(); showSettings = true; return; }
+
       // ── Compose-pane shortcuts (when composing) ──
       // Ctrl+S, Ctrl+Shift+S, Escape are handled by ComposePane's own keydown handler
       if (composeMode && activeDraftId) {

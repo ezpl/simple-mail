@@ -20,7 +20,7 @@
     "searchPlaceholder": "Find (Ctrl+F)",
     "clearFind": "Clear find",
     "settings": "Settings",
-    "settingsShortcut": "Settings (Alt+S)",
+    "settingsShortcut": "Settings (Ctrl+, / Alt+S)",
     "minimize": "Minimize",
     "maximize": "Maximize",
     "restore": "Restore",

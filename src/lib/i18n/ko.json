@@ -20,7 +20,7 @@
     "searchPlaceholder": "찾기 (Ctrl+F)",
     "clearFind": "찾기 지우기",
     "settings": "설정",
-    "settingsShortcut": "설정 (Alt+S)",
+    "settingsShortcut": "설정 (Ctrl+, / Alt+S)",
     "minimize": "최소화",
     "maximize": "최대화",
     "restore": "복원",

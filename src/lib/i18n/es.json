@@ -20,7 +20,7 @@
     "searchPlaceholder": "Buscar (Ctrl+F)",
     "clearFind": "Borrar búsqueda",
     "settings": "Configuración",
-    "settingsShortcut": "Configuración (Alt+S)",
+    "settingsShortcut": "Configuración (Ctrl+, / Alt+S)",
     "minimize": "Minimizar",
     "maximize": "Maximizar",
     "restore": "Restaurar",

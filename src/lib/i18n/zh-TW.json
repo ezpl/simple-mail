@@ -20,7 +20,7 @@
     "searchPlaceholder": "尋找 (Ctrl+F)",
     "clearFind": "清除尋找",
     "settings": "設定",
-    "settingsShortcut": "設定 (Alt+S)",
+    "settingsShortcut": "設定 (Ctrl+, / Alt+S)",
     "minimize": "最小化",
     "maximize": "最大化",
     "restore": "還原",
