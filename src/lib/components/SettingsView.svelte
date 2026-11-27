@@ -823,7 +823,13 @@
       }
 
       try {
-        const cfg = await discoverMailSettings(email);
+        const cfg = await discoverMailSettings(email).catch((err) => {
+          // A custom domain hosted elsewhere publishes no settings itself; the
+          // provider named by the typed server may (mail.runbox.com for a domain at Runbox).
+          const hostDomain = normalizeDomainFromServer(accountForm.incomingServer);
+          if (!hostDomain || email.toLowerCase().endsWith(`@${hostDomain}`)) throw err;
+          return discoverMailSettings(`${email.split('@')[0]}@${hostDomain}`);
+        });
         if (nonce !== autodiscoverNonce) return;
         if (cfg) {
           maybeApplyDiscoveredConfig(cfg, email);
