@@ -527,6 +527,18 @@ Function .onInit
     Call RestorePreviousInstallLocation
   ${EndIf}
 
+  ; simple-mail: an existing installation of this or an older version is upgraded in place, as
+  ; the Tauri updater does: no folder or shortcut pages, the folder and shortcut choices kept,
+  ; and the progress page closes by itself. A first install keeps its pages.
+  ReadRegStr $R0 SHCTX "${UNINSTKEY}" "DisplayVersion"
+  ${If} $R0 != ""
+    nsis_tauri_utils::SemverCompare "${VERSION}" $R0
+    Pop $R0
+    ${If} $R0 >= 0
+      StrCpy $PassiveMode 1
+      StrCpy $UpdateMode 1
+    ${EndIf}
+  ${EndIf}
 
   !if "${INSTALLMODE}" == "both"
     !insertmacro MULTIUSER_INIT
