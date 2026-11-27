@@ -111,6 +111,10 @@ export interface Folder {
   icon: string;
   isFavorite: boolean;
   isSystem?: boolean;
+  /** Parent folder id for a server subfolder. */
+  parentId?: string;
+  /** False for a tree node that holds no mail (IMAP \Noselect). */
+  selectable?: boolean;
 }
 
 export interface EventAttendee {

@@ -48,7 +48,9 @@
     "emptyFolder": "フォルダーを空にする",
     "pin": "ピン留め",
     "unpin": "ピン留めを外す",
-    "pinned": "ピン留め済み"
+    "pinned": "ピン留め済み",
+    "moveTo": "移動先",
+    "recentFolders": "最近使用したフォルダー"
   },
   "messageList": {
     "priority": "優先",

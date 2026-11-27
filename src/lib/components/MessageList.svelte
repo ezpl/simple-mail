@@ -17,6 +17,8 @@
     onToggleFocused?: (email: Email) => void;
     onDeleteEmail?: (email: Email) => void;
     onClearSelection?: () => void;
+    /** Right-click on a row. */
+    onContextMenu?: (email: Email, ev: MouseEvent) => void;
     /** Fired when a row with an empty preview scrolls into the viewport.
      *  Parent uses this to fetch previews for the anchor plus nearby rows. */
     onPreviewMissing?: (email: Email) => void;
@@ -34,7 +36,7 @@
     threadRowIds?: Set<string>;
   }
 
-  let { emails, selectedEmail, currentFolder, folderName, onSelectEmail, onOpenDraft, onToggleStar, onTogglePin, onToggleFocused, onDeleteEmail, onClearSelection, onPreviewMissing, visibleList = $bindable([]), active = false, checkedIds = $bindable(new Set<string>()), threaded = false, conversationOf = (e: Email) => [e], ownAddresses = [], folderLabel = (id: string) => id, threadRowIds = $bindable(new Set<string>()) }: Props = $props();
+  let { emails, selectedEmail, currentFolder, folderName, onSelectEmail, onOpenDraft, onToggleStar, onTogglePin, onToggleFocused, onDeleteEmail, onClearSelection, onContextMenu, onPreviewMissing, visibleList = $bindable([]), active = false, checkedIds = $bindable(new Set<string>()), threaded = false, conversationOf = (e: Email) => [e], ownAddresses = [], folderLabel = (id: string) => id, threadRowIds = $bindable(new Set<string>()) }: Props = $props();
 
   let activeTab = $state<'focused' | 'other'>('focused');
   let filterSort = $state<'date' | 'starred' | 'unread'>('date');
@@ -345,6 +347,7 @@
         role="button"
         tabindex="0"
         onclick={() => onSelectEmail(email)}
+        oncontextmenu={(e) => onContextMenu?.(email, e)}
         onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectEmail(email); } }}
       >
         <div class="email-content">
@@ -369,6 +372,7 @@
         role="button"
         tabindex="0"
         onclick={() => onSelectEmail(email)}
+        oncontextmenu={(e) => onContextMenu?.(email, e)}
         ondblclick={() => { if (email.folder === 'drafts') onOpenDraft?.(email); }}
         onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectEmail(email); } }}
       >

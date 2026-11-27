@@ -48,7 +48,9 @@
     "emptyFolder": "Vider le dossier",
     "pin": "Épingler",
     "unpin": "Désépingler",
-    "pinned": "Épinglé"
+    "pinned": "Épinglé",
+    "moveTo": "Déplacer vers",
+    "recentFolders": "Dossiers récents"
   },
   "messageList": {
     "priority": "Priorité",

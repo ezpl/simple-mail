@@ -250,10 +250,11 @@ pub fn move_email(
             )
             .map_err(|_| "Email not found".to_string())?;
 
+        // A message can sit in several folders (Gmail labels); move the copy in this one.
         let uid: Option<u32> = conn
             .query_row(
-                "SELECT uid FROM imap_uid_map WHERE email_id = ?1",
-                rusqlite::params![email_id],
+                "SELECT uid FROM imap_uid_map WHERE email_id = ?1 AND folder = ?2",
+                rusqlite::params![email_id, current_folder],
                 |row| row.get(0),
             )
             .ok();
@@ -277,7 +278,7 @@ pub fn move_email(
         // Drop the stale source-folder UID mapping now; the IMAP task will
         // re-insert the destination mapping if the move succeeds. If IMAP
         // fails we leave the row mapping-less and the next sync rebuilds it.
-        conn.execute("DELETE FROM imap_uid_map WHERE email_id = ?1", rusqlite::params![email_id]).ok();
+        conn.execute("DELETE FROM imap_uid_map WHERE email_id = ?1 AND folder = ?2", rusqlite::params![email_id, current_folder]).ok();
     }
 
     let db_arc = db.clone();

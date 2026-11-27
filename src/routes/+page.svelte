@@ -12,12 +12,15 @@
   import SettingsView from '$lib/components/SettingsView.svelte';
   import FolderModal from '$lib/components/FolderModal.svelte';
   import InvitePreview from '$lib/components/InvitePreview.svelte';
+  import MoveMenu from '$lib/components/MoveMenu.svelte';
+  import { rememberFolder, parseRecentFolders } from '$lib/recentFolders';
   import { clockToday } from '$lib/clock.svelte';
   import IcsImportDialog from '$lib/components/IcsImportDialog.svelte';
   import { isCalendarAttachment } from '$lib/utils/attachments';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
   import {
     loadAccounts,
+    loadSetting,
     loadTheme,
     loadAccentColor,
     loadLocale,
@@ -2405,8 +2408,32 @@
     fireDeleteEmail(activeAccountId, email.id);
   }
 
+  // Per login, since logins sharing credentials share one folder tree.
+  let recentMoveFolders = $state<string[]>([]);
+  let recentFoldersKey = $derived(`recentMoveFolders:${activeAccount?.loginId || activeAccountId}`);
+  $effect(() => {
+    const key = recentFoldersKey;
+    loadSetting(key).then((v) => { if (key === recentFoldersKey) recentMoveFolders = parseRecentFolders(v); }).catch(() => {});
+  });
+
+  let rowMenu = $state<{ x: number; y: number; open: boolean } | null>(null);
+  function handleRowContextMenu(email: Email, ev: MouseEvent) {
+    ev.preventDefault();
+    if (!checkedEmailIds.has(email.id)) handleSelectEmail(email);
+    rowMenu = { x: Math.min(ev.clientX, window.innerWidth - 200), y: Math.min(ev.clientY, window.innerHeight - 40), open: false };
+  }
+  $effect(() => {
+    if (!rowMenu) return;
+    const onEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') rowMenu = null; };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  });
+
   function handleMoveEmail(targetFolder: string) {
+    rowMenu = null;
     if (!activeAccountId) return;
+    recentMoveFolders = rememberFolder(recentMoveFolders, targetFolder);
+    fireSetSetting(recentFoldersKey, JSON.stringify(recentMoveFolders));
     const targets = getActionTargets().filter((e) => e.folder !== targetFolder);
     if (targets.length === 0) return;
     const entries: MailSingleUndo[] = targets.map((e) => ({
@@ -3626,11 +3653,29 @@
         contactReadOnly={activeNav === 'contacts' && selectedContactReadOnly}
         contactListMode={activeNav === 'contacts' && contactsInListMode}
         bind:showMoveMenu
+        recentFolders={recentMoveFolders}
         {multiSelectCount}
         {multiSelectHasUnread}
       />
 
       <div class="network-indicator" class:active={networkActivity.count > 0} aria-hidden="true"></div>
+
+      {#if rowMenu}
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div class="row-menu-backdrop" onclick={() => (rowMenu = null)} oncontextmenu={(e) => { e.preventDefault(); rowMenu = null; }}></div>
+        <div class="row-menu" role="menu" tabindex="-1" style="left: {rowMenu.x}px; top: {rowMenu.y}px;">
+          <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = true)} onclick={() => rowMenu && (rowMenu.open = true)}>
+            <span>{t('folders.moveTo')}</span><span aria-hidden="true">›</span>
+          </button>
+          {#if rowMenu.open}
+            {@const top = Math.max(8, Math.min(rowMenu.y, window.innerHeight - 420))}
+            <div class="row-submenu" style="top: {top}px; max-height: calc(100vh - {top + 8}px); {rowMenu.x + 400 > window.innerWidth ? `right: ${window.innerWidth - rowMenu.x}px` : `left: ${rowMenu.x + 196}px`};">
+              <MoveMenu folders={activeAccount?.folders ?? []} currentFolder={activeFolder} recent={recentMoveFolders} onMove={handleMoveEmail} />
+            </div>
+          {/if}
+        </div>
+      {/if}
 
       {#if syncErrors.length > 0}
         <div class="sync-error-banner">
@@ -3689,6 +3734,7 @@
                 folderLabel={(id) => activeAccount?.folders.find((f) => f.id === id)?.name ?? id}
                 bind:threadRowIds
                 onClearSelection={() => (selectedEmailId = '')}
+                onContextMenu={handleRowContextMenu}
                 onPreviewMissing={handlePreviewMissing}
                 bind:visibleList={messageVisibleList}
                 active={focusedPane === 'messages'}
@@ -3999,6 +4045,47 @@
   @keyframes network-slide {
     0%   { transform: translateX(-100%); }
     100% { transform: translateX(200%); }
+  }
+
+  .row-menu-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 999;
+  }
+
+  .row-menu,
+  .row-submenu {
+    position: fixed;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-light);
+    border-radius: 6px;
+    box-shadow: var(--shadow-md, 0 8px 32px rgba(0, 0, 0, 0.18));
+    z-index: 1000;
+    padding: 4px;
+  }
+
+  .row-menu {
+    width: 192px;
+  }
+
+  .row-submenu {
+    min-width: 200px;
+    overflow-y: auto;
+  }
+
+  .row-menu-item {
+    display: flex;
+    justify-content: space-between;
+    width: 100%;
+    padding: 7px 10px;
+    font-size: 12.5px;
+    color: var(--text-primary);
+    border-radius: 4px;
+    text-align: left;
+  }
+
+  .row-menu-item:hover {
+    background: var(--bg-hover);
   }
 
   .sync-error-banner {

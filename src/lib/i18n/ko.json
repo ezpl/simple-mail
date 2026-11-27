@@ -48,7 +48,9 @@
     "emptyFolder": "폴더 비우기",
     "pin": "고정",
     "unpin": "고정 해제",
-    "pinned": "고정됨"
+    "pinned": "고정됨",
+    "moveTo": "이동",
+    "recentFolders": "최근 폴더"
   },
   "messageList": {
     "priority": "중요",

@@ -48,7 +48,9 @@
     "emptyFolder": "Vaciar carpeta",
     "pin": "Fijar",
     "unpin": "Desfijar",
-    "pinned": "Fijado"
+    "pinned": "Fijado",
+    "moveTo": "Mover a",
+    "recentFolders": "Carpetas recientes"
   },
   "messageList": {
     "priority": "Prioridad",

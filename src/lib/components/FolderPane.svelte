@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { Folder } from '$lib/types';
   import { t } from '$lib/i18n/index.svelte';
+  import { flattenFolders } from '$lib/folderTree';
+  import { folderDisplayName } from '$lib/folderName';
 
   interface Props {
     folders: Folder[];
@@ -30,10 +32,7 @@
     active = false,
   }: Props = $props();
 
-  let sortedFolders = $derived([
-    ...folders.filter(f => f.isFavorite),
-    ...folders.filter(f => !f.isFavorite),
-  ]);
+  let sortedFolders = $derived(flattenFolders(folders, folderDisplayName));
 
   type MenuState =
     | { kind: 'root-folders'; x: number; y: number }
@@ -83,20 +82,6 @@
   function doToggleFavorite(folderId: string) {
     onToggleFolderFavorite?.(folderId);
     closeMenu();
-  }
-
-  const SYSTEM_FOLDER_KEYS: Record<string, string> = {
-    inbox: 'folders.inbox',
-    sent: 'folders.sent',
-    drafts: 'folders.drafts',
-    deleted: 'folders.deleted',
-    junk: 'folders.junk',
-    archive: 'folders.archive',
-  };
-
-  function folderDisplayName(folder: Folder): string {
-    const key = SYSTEM_FOLDER_KEYS[folder.id];
-    return key ? t(key) : folder.name;
   }
 
   $effect(() => {
@@ -149,11 +134,13 @@
   {/if}
 {/snippet}
 
-{#snippet folderRow(folder: Folder)}
+{#snippet folderRow(folder: Folder, depth: number)}
   <button
     class="folder-item"
     class:selected={selectedFolder === folder.id}
-    onclick={() => onSelectFolder(folder.id)}
+    class:folder-node={folder.selectable === false}
+    style:padding-left="{16 + depth * 14}px"
+    onclick={() => { if (folder.selectable !== false) onSelectFolder(folder.id); }}
   >
     <span class="folder-icon">
       {@render folderIcon(folder.icon)}
@@ -209,8 +196,8 @@
         </svg>
       </button>
     </div>
-    {#each sortedFolders as folder}
-      {@render folderRow(folder)}
+    {#each sortedFolders as row (row.folder.id)}
+      {@render folderRow(row.folder, row.depth)}
     {/each}
   </div>
 
@@ -302,6 +289,11 @@
   .folder-item.selected {
     background: var(--bg-selected);
     font-weight: 600;
+  }
+
+  .folder-node {
+    color: var(--text-secondary);
+    cursor: default;
   }
 
   .folder-item.selected:hover {

@@ -204,7 +204,13 @@ pub struct Folder {
     pub name: String,
     pub icon: String,
     pub is_favorite: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parent_id: String,
+    #[serde(default = "default_true")]
+    pub selectable: bool,
 }
+
+fn default_true() -> bool { true }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -2056,12 +2062,26 @@ async fn sync_mail(
         })?;
 
     // List remote folders to map names
-    let remote_folders = imap_client::list_folders(&mut session)
+    let mailboxes = imap_client::list_mailboxes(&mut session)
         .await
         .map_err(|e| {
             log::error!("Failed to list IMAP folders for account {}: {:#}", account_id, e);
             format!("Failed to list IMAP folders: {:#}", e)
         })?;
+    let (remote_folders, own_folders) = imap_client::folder_tree(&mailboxes);
+    let folders_to_sync = {
+        let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+        store_own_folders(&mut conn, &account_id, &own_folders).map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT id, name FROM folders WHERE account_id = ?1 AND selectable = 1 ORDER BY rowid")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(rusqlite::params![account_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| r.ok())
+            .collect::<Vec<_>>();
+        rows
+    };
 
     log::info!("sync_mail [{}]: {} remote IMAP folders found", account_id, remote_folders.len());
     for (rname, mapped) in &remote_folders {
@@ -2180,9 +2200,19 @@ async fn sync_mail(
                 };
 
                 if let Some(existing_id) = existing_id {
+                    // A copy in a user folder (a Gmail label) leaves the row where it still lives.
+                    let still_home: bool = local_id.starts_with(imap_client::OWN_FOLDER_PREFIX) && tx
+                        .query_row(
+                            "SELECT EXISTS (SELECT 1 FROM imap_uid_map m JOIN emails e ON e.id = m.email_id
+                             WHERE m.email_id = ?1 AND m.folder = e.folder)",
+                            rusqlite::params![existing_id],
+                            |row| row.get(0),
+                        )
+                        .unwrap_or(false);
+                    let folder = if still_home { None } else { Some(local_id.as_str()) };
                     tx.execute(
-                        "UPDATE emails SET folder = ?1, is_read = ?2, is_starred = ?3 WHERE id = ?4",
-                        rusqlite::params![local_id, env.is_read as i32, env.is_starred as i32, existing_id],
+                        "UPDATE emails SET folder = COALESCE(?1, folder), is_read = ?2, is_starred = ?3 WHERE id = ?4",
+                        rusqlite::params![folder, env.is_read as i32, env.is_starred as i32, existing_id],
                     ).ok();
                     store_thread_headers(&tx, &existing_id, env);
                     apply_email_labels(&tx, &account_id, &existing_id, &env.labels);
@@ -2302,6 +2332,11 @@ async fn sync_mail(
                         if still_referenced == 0 {
                             tx.execute("DELETE FROM emails WHERE id = ?1", rusqlite::params![email_id]).ok();
                         } else {
+                            tx.execute(
+                                "UPDATE emails SET folder = (SELECT folder FROM imap_uid_map WHERE email_id = ?1 LIMIT 1)
+                                 WHERE id = ?1 AND folder = ?2",
+                                rusqlite::params![email_id, local_id],
+                            ).ok();
                             log::info!(
                                 "sync_mail [{}]: folder '{}' dropped UID {} for email {}; row retained ({} other folder(s) still reference it)",
                                 account_id, local_id, uid, email_id, still_referenced
@@ -6088,7 +6123,7 @@ fn make_avatar_color(email: &str) -> String {
 /// filtered `emails` array, not from here.
 fn query_folders(conn: &Connection, login: &login::LoginId) -> Vec<Folder> {
     let mut stmt = conn
-        .prepare("SELECT id, name, icon, is_favorite FROM folders WHERE account_id = ?1 ORDER BY rowid")
+        .prepare("SELECT id, name, icon, is_favorite, parent, selectable FROM folders WHERE account_id = ?1 ORDER BY rowid")
         .unwrap();
     stmt.query_map(rusqlite::params![login.as_str()], |row| {
         Ok(Folder {
@@ -6096,11 +6131,43 @@ fn query_folders(conn: &Connection, login: &login::LoginId) -> Vec<Folder> {
             name: row.get(1)?,
             icon: row.get(2)?,
             is_favorite: row.get::<_, i32>(3)? != 0,
+            parent_id: row.get(4)?,
+            selectable: row.get::<_, i32>(5)? != 0,
         })
     })
     .unwrap()
     .filter_map(|r| r.ok())
     .collect()
+}
+
+/// Write the server's user folders; a folder gone from the server takes its mail with it.
+fn store_own_folders(conn: &mut Connection, login: &str, nodes: &[imap_client::FolderNode]) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    for n in nodes {
+        tx.execute(
+            "INSERT INTO folders (id, account_id, name, icon, is_favorite, parent, selectable) VALUES (?1, ?2, ?3, 'folder', 0, ?4, ?5)
+             ON CONFLICT(id, account_id) DO UPDATE SET name = ?3, parent = ?4, selectable = ?5",
+            rusqlite::params![n.id, login, n.name, n.parent, n.selectable as i32],
+        )?;
+    }
+    let keep: std::collections::HashSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
+    let stored: Vec<String> = tx
+        .prepare("SELECT id FROM folders WHERE account_id = ?1 AND id LIKE 'imap:%'")?
+        .query_map(rusqlite::params![login], |r| r.get(0))?
+        .filter_map(|r| r.ok())
+        .collect();
+    for id in stored.iter().filter(|id| !keep.contains(id.as_str())) {
+        let p = rusqlite::params![login, id];
+        tx.execute("DELETE FROM imap_uid_map WHERE account_id = ?1 AND folder = ?2", p)?;
+        tx.execute(
+            "UPDATE emails SET folder = (SELECT m.folder FROM imap_uid_map m WHERE m.email_id = emails.id LIMIT 1)
+             WHERE account_id = ?1 AND folder = ?2 AND EXISTS (SELECT 1 FROM imap_uid_map m WHERE m.email_id = emails.id)", p)?;
+        tx.execute("DELETE FROM email_recipients WHERE email_id IN (SELECT id FROM emails WHERE account_id = ?1 AND folder = ?2)", p)?;
+        tx.execute("DELETE FROM emails WHERE account_id = ?1 AND folder = ?2", p)?;
+        tx.execute("DELETE FROM imap_folder_state WHERE account_id = ?1 AND folder = ?2", p)?;
+        tx.execute("DELETE FROM folders WHERE account_id = ?1 AND id = ?2", p)?;
+    }
+    tx.commit()
 }
 
 /// Mail visible to one account.

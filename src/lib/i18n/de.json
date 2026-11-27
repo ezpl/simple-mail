@@ -48,7 +48,9 @@
     "emptyFolder": "Ordner leeren",
     "pin": "Anheften",
     "unpin": "Lösen",
-    "pinned": "Angeheftet"
+    "pinned": "Angeheftet",
+    "moveTo": "Verschieben nach",
+    "recentFolders": "Zuletzt verwendete Ordner"
   },
   "messageList": {
     "priority": "Priorität",

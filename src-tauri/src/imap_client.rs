@@ -813,14 +813,44 @@ pub async fn idle_wait(
 /// Uses RFC 6154 special-use attributes (`\Sent`, `\Trash`, …) when the server
 /// provides them, which works regardless of the folder's display language.
 /// Falls back to English name matching via `map_folder_name` for servers
-/// that don't advertise attributes.
+/// that don't advertise attributes. User folders map to `imap:<name>`.
 pub async fn list_folders(session: &mut ImapSession) -> Result<Vec<(String, String)>> {
+    Ok(folder_tree(&list_mailboxes(session).await?).0)
+}
+
+/// One LIST entry, reduced to what folder mapping needs.
+pub struct Mailbox {
+    pub name: String,
+    pub delimiter: Option<String>,
+    pub noselect: bool,
+    /// Standard role from attributes or name; `Some("")` means never sync.
+    pub role: Option<&'static str>,
+}
+
+/// A user folder or tree node as stored in the `folders` table.
+#[derive(Debug, PartialEq)]
+pub struct FolderNode {
+    pub id: String,
+    pub name: String,
+    /// Local id of the parent folder; "" at the top level.
+    pub parent: String,
+    pub selectable: bool,
+}
+
+pub const OWN_FOLDER_PREFIX: &str = "imap:";
+
+pub async fn list_mailboxes(session: &mut ImapSession) -> Result<Vec<Mailbox>> {
     use async_imap::types::NameAttribute;
 
     let list: Vec<_> = session.list(None, Some("*")).await?.try_collect().await?;
-    let mut folders = Vec::new();
+    let mut boxes = Vec::new();
     for mailbox in &list {
         let name = mailbox.name().to_string();
+        let noselect = mailbox.attributes().iter().any(|a| match a {
+            NameAttribute::NoSelect => true,
+            NameAttribute::Extension(s) => s.eq_ignore_ascii_case("\\NonExistent"),
+            _ => false,
+        });
 
         // Try RFC 6154 special-use attributes first (language-independent)
         let from_attr = mailbox.attributes().iter().find_map(|attr| match attr {
@@ -835,22 +865,113 @@ pub async fn list_folders(session: &mut ImapSession) -> Result<Vec<(String, Stri
             // their Inbox/Sent/Trash folders; archived-only mail remains
             // reachable via Gmail web. Matches Thunderbird's default.
             NameAttribute::All => Some(""),
+            // Virtual views over mail already in other folders.
+            NameAttribute::Flagged => Some(""),
+            NameAttribute::Extension(s) if s.eq_ignore_ascii_case("\\Important") => Some(""),
             _ => None,
         });
 
         // INBOX is always "INBOX" per RFC 3501, but handle case-insensitive
-        let local = if name.eq_ignore_ascii_case("INBOX") {
-            "inbox".to_string()
-        } else if let Some(mapped) = from_attr {
-            mapped.to_string()
+        let role = if name.eq_ignore_ascii_case("INBOX") {
+            Some("inbox")
         } else {
             // Fallback: English name matching for servers without attributes
-            map_folder_name(&name).unwrap_or("").to_string()
+            from_attr.or_else(|| map_folder_name(&name))
         };
 
-        folders.push((name, local));
+        boxes.push(Mailbox { name, delimiter: mailbox.delimiter().map(str::to_string), noselect, role });
     }
-    Ok(folders)
+    Ok(boxes)
+}
+
+/// Map mailboxes to local ids and build the user-folder tree. A second mailbox
+/// with a taken role becomes a user folder rather than vanishing.
+pub fn folder_tree(boxes: &[Mailbox]) -> (Vec<(String, String)>, Vec<FolderNode>) {
+    let mut taken = std::collections::HashSet::new();
+    let mut mapping = Vec::new();
+    for b in boxes {
+        let local = match b.role {
+            Some("") => String::new(),
+            Some(role) if !b.noselect && taken.insert(role) => role.to_string(),
+            _ if b.noselect => String::new(),
+            _ => format!("{OWN_FOLDER_PREFIX}{}", b.name),
+        };
+        mapping.push((b.name.clone(), local));
+    }
+
+    let role_of = |name: &str| -> Option<String> {
+        mapping.iter()
+            .find(|(n, l)| n == name && !l.is_empty() && !l.starts_with(OWN_FOLDER_PREFIX))
+            .map(|(_, l)| l.clone())
+    };
+    let mut nodes: Vec<FolderNode> = Vec::new();
+    for (b, (_, local)) in boxes.iter().zip(&mapping) {
+        let own = local.starts_with(OWN_FOLDER_PREFIX) || (local.is_empty() && b.noselect);
+        if !own { continue; }
+        let segments: Vec<&str> = match b.delimiter.as_deref().filter(|d| !d.is_empty()) {
+            Some(d) => b.name.split(d).collect(),
+            None => vec![b.name.as_str()],
+        };
+        let delim = b.delimiter.as_deref().unwrap_or("");
+        let mut parent = String::new();
+        for depth in 0..segments.len() {
+            let path = segments[..=depth].join(delim);
+            let is_leaf = depth + 1 == segments.len();
+            if let Some(role) = role_of(&path) {
+                parent = role;
+                continue;
+            }
+            let id = format!("{OWN_FOLDER_PREFIX}{path}");
+            match nodes.iter_mut().find(|n| n.id == id) {
+                Some(existing) => {
+                    if is_leaf { existing.selectable = !b.noselect; }
+                }
+                None => nodes.push(FolderNode {
+                    id: id.clone(),
+                    name: decode_mailbox_name(segments[depth]),
+                    parent: parent.clone(),
+                    selectable: is_leaf && !b.noselect,
+                }),
+            }
+            parent = id;
+        }
+    }
+    // A node that holds no mail and no folders is noise.
+    while let Some(i) = nodes.iter().position(|n| !n.selectable && !nodes.iter().any(|c| c.parent == n.id)) {
+        nodes.remove(i);
+    }
+    (mapping, nodes)
+}
+
+/// Decode an RFC 3501 modified UTF-7 mailbox name for display.
+pub fn decode_mailbox_name(raw: &str) -> String {
+    use base64::Engine;
+    let mut out = String::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('-') else { out.push_str(&rest[start..]); return out; };
+        let chunk = &after[..end];
+        if chunk.is_empty() {
+            out.push('&');
+        } else {
+            let b64 = chunk.replace(',', "/");
+            let decoded = base64::engine::general_purpose::STANDARD_NO_PAD.decode(b64.as_bytes())
+                .ok()
+                .and_then(|bytes| {
+                    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+                    String::from_utf16(&units).ok()
+                });
+            match decoded {
+                Some(s) => out.push_str(&s),
+                None => { out.push('&'); out.push_str(chunk); out.push('-'); }
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 // ── Flag mutations (multi-device safe) ──────────────────
@@ -1024,7 +1145,42 @@ fn pick_delivered_to(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_auth_rejection, is_transient_transport, pick_delivered_to};
+    use super::{folder_tree, is_auth_rejection, is_transient_transport, pick_delivered_to, FolderNode, Mailbox};
+
+    fn mb(name: &str, delim: Option<&str>, noselect: bool, role: Option<&'static str>) -> Mailbox {
+        Mailbox { name: name.into(), delimiter: delim.map(Into::into), noselect, role }
+    }
+    fn node(id: &str, name: &str, parent: &str, selectable: bool) -> FolderNode {
+        FolderNode { id: id.into(), name: name.into(), parent: parent.into(), selectable }
+    }
+
+    #[test]
+    fn builds_the_user_folder_tree() {
+        let (mapping, nodes) = folder_tree(&[
+            mb("INBOX", Some("."), false, Some("inbox")),
+            mb("INBOX.Kunder", Some("."), false, None),
+            mb("Prosjekter", Some("/"), true, None),
+            mb("Prosjekter/Hytta/T&APg-mmer", Some("/"), false, None),
+            mb("Archive", Some("/"), false, Some("archive")),
+            mb("Archives", Some("/"), false, Some("archive")),
+            mb("[Gmail]", Some("/"), true, None),
+            mb("[Gmail]/All Mail", Some("/"), false, Some("")),
+            mb("Flat", None, false, None),
+        ]);
+        assert_eq!(nodes, vec![
+            node("imap:INBOX.Kunder", "Kunder", "inbox", true),
+            node("imap:Prosjekter", "Prosjekter", "", false),
+            node("imap:Prosjekter/Hytta", "Hytta", "imap:Prosjekter", false),
+            node("imap:Prosjekter/Hytta/T&APg-mmer", "Tømmer", "imap:Prosjekter/Hytta", true),
+            node("imap:Archives", "Archives", "", true),
+            node("imap:Flat", "Flat", "", true),
+        ]);
+        let local = |n: &str| mapping.iter().find(|(m, _)| m == n).unwrap().1.clone();
+        assert_eq!(local("Archive"), "archive");
+        assert_eq!(local("Prosjekter"), "");
+        assert_eq!(local("[Gmail]/All Mail"), "");
+        assert_eq!(local("Prosjekter/Hytta/T&APg-mmer"), "imap:Prosjekter/Hytta/T&APg-mmer");
+    }
 
     /// Verbatim from a live `imap.mail.com:993` LOGIN — the failure that got
     /// reported as a broken SSL/TLS connection, because the cause was buried

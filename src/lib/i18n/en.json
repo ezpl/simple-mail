@@ -48,7 +48,9 @@
     "emptyFolder": "Empty folder",
     "pin": "Pin",
     "unpin": "Unpin",
-    "pinned": "Pinned"
+    "pinned": "Pinned",
+    "moveTo": "Move to",
+    "recentFolders": "Recent folders"
   },
   "messageList": {
     "priority": "Priority",

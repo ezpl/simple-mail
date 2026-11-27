@@ -230,6 +230,9 @@ pub fn init_db(conn: &Connection) -> Result<()> {
     // Composer state (ComposeDraft JSON) for locally saved drafts, so a draft
     // reopens with Bcc/attachments intact after a restart. NULL for synced mail.
     conn.execute("ALTER TABLE emails ADD COLUMN draft_data TEXT", []).ok();
+    // User IMAP folders: parent folder's local id, and whether the folder holds mail.
+    conn.execute("ALTER TABLE folders ADD COLUMN parent TEXT NOT NULL DEFAULT ''", []).ok();
+    conn.execute("ALTER TABLE folders ADD COLUMN selectable INTEGER NOT NULL DEFAULT 1", []).ok();
 
     // Multi-value contact child tables (vCard 3.0 / CardDAV-aligned)
     conn.execute_batch("

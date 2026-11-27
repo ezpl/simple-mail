@@ -48,7 +48,9 @@
     "emptyFolder": "清空文件夹",
     "pin": "置顶",
     "unpin": "取消置顶",
-    "pinned": "已置顶"
+    "pinned": "已置顶",
+    "moveTo": "移动到",
+    "recentFolders": "最近使用的文件夹"
   },
   "messageList": {
     "priority": "优先",

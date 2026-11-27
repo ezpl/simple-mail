@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import type { Email, Folder, NavItem, CalendarViewMode, ComposeMode } from '$lib/types';
   import { t } from '$lib/i18n/index.svelte';
+  import MoveMenu from './MoveMenu.svelte';
 
   interface Props {
     activeView: NavItem;
@@ -35,6 +36,7 @@
     showMoveMenu?: boolean;
     multiSelectCount?: number;
     multiSelectHasUnread?: boolean;
+    recentFolders?: string[];
   }
 
   let {
@@ -69,9 +71,9 @@
     showMoveMenu = $bindable(false),
     multiSelectCount = 0,
     multiSelectHasUnread = false,
+    recentFolders = [],
   }: Props = $props();
 
-  let moveTargetFolders = $derived(folders.filter((f) => f.id !== currentFolder));
   let isInJunk = $derived(currentFolder === 'junk');
 
   type CmdBtn = {
@@ -321,12 +323,9 @@
                   {@render icon(c.iconKey)}
                   <span>{t('commandBar.move')}</span>
                 </div>
-                {#each moveTargetFolders as folder (folder.id)}
-                  <button class="more-item more-subitem" tabindex="-1" onclick={() => { onMove?.(folder.id); showMoreMenu = false; }}>{folder.name}</button>
-                {/each}
-                {#if moveTargetFolders.length === 0}
-                  <div class="more-item" style="color: var(--text-tertiary); cursor: default;">{t('commandBar.noFolders')}</div>
-                {/if}
+                <div class="more-subitem">
+                  <MoveMenu {folders} {currentFolder} recent={recentFolders} onMove={(id) => { onMove?.(id); showMoreMenu = false; }} />
+                </div>
               {:else}
                 <button
                   class="more-item"
@@ -365,12 +364,7 @@
         </button>
         {#if showMoveMenu}
           <div class="move-menu" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
-            {#each moveTargetFolders as folder (folder.id)}
-              <button class="move-option" tabindex="-1" onclick={() => { onMove?.(folder.id); showMoveMenu = false; }}>{folder.name}</button>
-            {/each}
-            {#if moveTargetFolders.length === 0}
-              <div class="move-option" style="color: var(--text-tertiary); cursor: default;">{t('commandBar.noFolders')}</div>
-            {/if}
+            <MoveMenu {folders} {currentFolder} recent={recentFolders} onMove={(id) => { onMove?.(id); showMoveMenu = false; }} />
           </div>
         {/if}
       </div>
@@ -538,25 +532,10 @@
     border-radius: 6px;
     box-shadow: var(--shadow-md, 0 8px 32px rgba(0, 0, 0, 0.18));
     z-index: 100;
-    min-width: 160px;
-    max-height: 300px;
+    min-width: 180px;
+    max-height: 420px;
     overflow-y: auto;
-  }
-
-  .move-option {
-    display: flex;
-    align-items: center;
-    width: 100%;
-    padding: 7px 10px;
-    font-size: 12.5px;
-    color: var(--text-primary);
-    border-radius: 4px;
-    text-align: left;
-    transition: background 0.1s;
-  }
-
-  .move-option:hover {
-    background: var(--bg-hover);
+    padding: 4px;
   }
 
   /* ── More dropdown ── */
@@ -614,7 +593,7 @@
   }
 
   .more-subitem {
-    padding-left: 32px;
+    padding-left: 22px;
   }
 
   .more-section {

@@ -48,7 +48,9 @@
     "emptyFolder": "Svuota cartella",
     "pin": "Fissa",
     "unpin": "Rimuovi fissaggio",
-    "pinned": "Fissati"
+    "pinned": "Fissati",
+    "moveTo": "Sposta in",
+    "recentFolders": "Cartelle recenti"
   },
   "messageList": {
     "priority": "Priorità",
