@@ -142,3 +142,6 @@ dist
 vite.config.js.timestamp-*
 src-tauri/mail.db
 .claude/settings.local.json
+.vs/
+.mcp.json
+.claude/vs-*.ps1
