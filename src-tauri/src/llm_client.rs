@@ -98,6 +98,16 @@ impl LlmClient for HttpLlmClient {
     }
 }
 
+/// The body of a failed reply, or only the status reason when the body is
+/// an HTML page (a proxy's block page says nothing readable in a note).
+pub(crate) fn error_detail(status: reqwest::StatusCode, body: &str) -> String {
+    if body.trim_start().starts_with('<') {
+        status.canonical_reason().unwrap_or("HTML error page").to_string()
+    } else {
+        body.to_string()
+    }
+}
+
 /// OpenAI-compatible HTTP client.
 pub struct HttpLlmClient {
     http: reqwest::Client,
@@ -109,6 +119,8 @@ impl HttpLlmClient {
     pub fn new(base_url: &str, api_key: &str) -> Result<Self, String> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(120))
+            // Cloudflare-fronted providers answer 403 to requests without one.
+            .user_agent(crate::identity::http_user_agent())
             .build()
             .map_err(|e| format!("failed to build HTTP client: {e}"))?;
         Ok(HttpLlmClient {
@@ -143,7 +155,7 @@ impl HttpLlmClient {
         let status = resp.status();
         let text = resp.text().await.map_err(|e| format!("failed to read response: {e}"))?;
         if !status.is_success() {
-            return Err(format!("LLM API error {}: {}", status.as_u16(), text));
+            return Err(format!("LLM API error {}: {}", status.as_u16(), error_detail(status, &text)));
         }
         let parsed: ChatResponse = serde_json::from_str(&text)
             .map_err(|e| format!("failed to parse LLM response: {e} — body: {text}"))?;
