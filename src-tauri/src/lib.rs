@@ -2096,7 +2096,7 @@ async fn sync_mail(
     let mut total_new = 0usize;
     let mut total_deleted = 0usize;
     let mut total_flags = 0usize;
-    let errors = Vec::new();
+    let mut errors = Vec::new();
 
     let report = |folders_done: usize, fetched: usize, to_fetch: usize| {
         events::emit_mail_sync_progress(&app, events::MailSyncProgressEvent {
@@ -2142,21 +2142,29 @@ async fn sync_mail(
 
         log::info!("sync_mail [{}]: syncing local '{}' ↔ remote '{}'", account_id, local_id, imap_name);
 
-        let sync_result = imap_client::sync_folder(
+        let sync_result = match imap_client::sync_folder(
             &mut session, prev_state, local_uids, &account_id, &imap_name, local_id, is_gmail,
             &|fetched, to_fetch| report(done, fetched, to_fetch),
         )
         .await
-        .map_err(|e| {
-            log::error!(
-                "IMAP sync failed for account {} folder {} (remote {}): {:#}",
-                account_id,
-                local_id,
-                imap_name,
-                e
-            );
-            format!("Sync {} failed: {:#}", local_id, e)
-        })?;
+        {
+            Ok(r) => r,
+            Err(e) => {
+                log::error!(
+                    "IMAP sync failed for account {} folder {} (remote {}): {:#}",
+                    account_id,
+                    local_id,
+                    imap_name,
+                    e
+                );
+                // A user folder the server will not open (read right withheld) costs only that folder.
+                if local_id.starts_with(imap_client::OWN_FOLDER_PREFIX) {
+                    errors.push(format!("Sync {} failed: {:#}", local_id, e));
+                    continue;
+                }
+                return Err(format!("Sync {} failed: {:#}", local_id, e));
+            }
+        };
 
         log::info!(
             "sync_mail [{}]: folder '{}' result: {} new, {} deleted, {} flag changes, full_resync={}",
@@ -2899,10 +2907,12 @@ async fn fetch_email_body(
 
         // Find the UID for this email. `imap_uid_map.account_id` holds a
         // login id, not an account id — see the `db` module header.
+        // UID and folder from one row, home folder first: label folders give a message several UIDs.
         let row: Option<(u32, String)> = conn
             .query_row(
-                "SELECT m.uid, e.folder FROM imap_uid_map m JOIN emails e ON e.id = m.email_id
-                 WHERE m.email_id = ?1 AND m.account_id = ?2",
+                "SELECT m.uid, m.folder FROM imap_uid_map m JOIN emails e ON e.id = m.email_id
+                 WHERE m.email_id = ?1 AND m.account_id = ?2
+                 ORDER BY m.folder = e.folder DESC LIMIT 1",
                 rusqlite::params![email_id, login.as_str()],
                 |row| Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?)),
             )
@@ -3266,10 +3276,12 @@ async fn load_attachment_bytes(
         let settings = sync_state::load_mail_settings(&conn, &login)
             .map_err(|e| e.to_string())?
             .ok_or("No mail settings")?;
+        // UID and folder from one row: a UID means nothing in another folder.
         let row: Option<(u32, String)> = conn
             .query_row(
-                "SELECT m.uid, e.folder FROM imap_uid_map m JOIN emails e ON e.id = m.email_id
-                 WHERE m.email_id = ?1 AND m.account_id = ?2",
+                "SELECT m.uid, m.folder FROM imap_uid_map m JOIN emails e ON e.id = m.email_id
+                 WHERE m.email_id = ?1 AND m.account_id = ?2
+                 ORDER BY m.folder = e.folder DESC LIMIT 1",
                 rusqlite::params![email_id, login.as_str()],
                 |row| Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?)),
             )
@@ -3954,9 +3966,10 @@ fn set_caldav_calendar_choice(
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     let lg = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
     for c in &calendars {
+        // The 'refetch' ctag, not '': sync_calendars deletes empty-ctag rows without events as phantoms.
         conn.execute(
             "INSERT INTO caldav_collection_state (account_id, collection_url, ctag, display_name, color, visible, calendar_group)
-             VALUES (?1, ?2, '', ?3, ?4, ?5, 'my')
+             VALUES (?1, ?2, 'refetch', ?3, ?4, ?5, 'my')
              ON CONFLICT(account_id, collection_url) DO UPDATE SET visible = excluded.visible",
             rusqlite::params![lg.as_str(), c.url, c.display_name, c.color, c.visible as i32],
         )
@@ -4210,14 +4223,15 @@ async fn sync_calendars(
                 let exdates_csv = evt.exdates.as_ref().map(|v| v.join(","));
                 let (org_name, org_email) = evt.organizer.clone().unzip();
                 conn.execute(
+                    // No DTSTAMP: a server's copy carries its own revision time, not the organiser's.
                     "INSERT OR IGNORE INTO calendar_events
-                     (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, rrule, exdates, alert_minutes, organizer_name, organizer_email, sequence, source_tzid, dtstamp)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12,?13,?14,?15,?16,?17,?18)",
+                     (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, rrule, exdates, alert_minutes, organizer_name, organizer_email, sequence, source_tzid)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12,?13,?14,?15,?16,?17)",
                     rusqlite::params![
                         event_id, account_id, evt.summary, evt.dtstart, evt.dtend,
                         cal.color, evt.location, evt.description, evt.is_all_day as i32, cal.url, evt.rrule,
                         exdates_csv, evt.alert_minutes, org_name, org_email, evt.sequence,
-                        iana_zone(evt.source_tzid.as_deref()), evt.dtstamp,
+                        iana_zone(evt.source_tzid.as_deref()),
                     ],
                 ).ok();
 
@@ -4245,8 +4259,8 @@ async fn sync_calendars(
                     let exdates_csv = evt.exdates.as_ref().map(|v| v.join(","));
                     let (org_name, org_email) = evt.organizer.clone().unzip();
                     conn.execute(
-                        "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, rrule=?8, exdates=?9, alert_minutes=?10, organizer_name=?11, organizer_email=?12, sequence=MAX(sequence, ?13), source_tzid=?14, dtstamp=?15 WHERE id=?1",
-                        rusqlite::params![event_id, evt.summary, evt.dtstart, evt.dtend, evt.location, evt.description, evt.is_all_day as i32, evt.rrule, exdates_csv, evt.alert_minutes, org_name, org_email, evt.sequence, iana_zone(evt.source_tzid.as_deref()), evt.dtstamp],
+                        "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, rrule=?8, exdates=?9, alert_minutes=?10, organizer_name=?11, organizer_email=?12, sequence=MAX(sequence, ?13), source_tzid=?14 WHERE id=?1",
+                        rusqlite::params![event_id, evt.summary, evt.dtstart, evt.dtend, evt.location, evt.description, evt.is_all_day as i32, evt.rrule, exdates_csv, evt.alert_minutes, org_name, org_email, evt.sequence, iana_zone(evt.source_tzid.as_deref())],
                     ).ok();
 
                     conn.execute(
@@ -4922,12 +4936,12 @@ async fn save_calendar_event(
         (own, settings)
     };
     // The saved version, to compare with, and the meeting's SEQUENCE.
-    let (prev_sequence, prev_sent) = {
+    let (stored_sequence, prev_sent) = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         saved_snapshot(&conn, &event_id)
     };
     // Someone else's meeting keeps the SEQUENCE its invitation carried, which an answer must echo.
-    let prev_sequence = if is_invitation { prev_sequence.max(sequence.unwrap_or(0)) } else { prev_sequence };
+    let prev_sequence = if is_invitation { stored_sequence.max(sequence.unwrap_or(0)) } else { stored_sequence };
     let organizer_info = organizer_info.or_else(|| {
         if !attendees.is_empty() || prev_sent.is_some() { own_identity.clone() } else { None }
     });
@@ -4939,7 +4953,7 @@ async fn save_calendar_event(
     };
     // A copy of someone else's invitation older than the stored version is never applied.
     if let (true, false, Some(given)) = (is_invitation, is_new, sequence) {
-        if invitation_is_older(given, dtstamp.as_deref(), prev_sequence, stored_stamp.as_deref()) {
+        if invitation_is_older(given, dtstamp.as_deref(), stored_sequence, stored_stamp.as_deref()) {
             log::info!("save_calendar_event [{}]: older invitation copy ignored", event_id);
             return Ok(event_id.clone());
         }
@@ -5014,28 +5028,31 @@ async fn save_calendar_event(
     let sequence = event_model.sequence;
 
     let is_server_calendar = calendar_id.starts_with("http://") || calendar_id.starts_with("https://");
-    let caldav_etag: Option<String> = if let Some(dav) = dav_settings {
+    // The new ETag, and the server address when the event had none yet (new, or moved from the local calendar).
+    let caldav_put: Option<(String, Option<String>)> = if let Some(dav) = dav_settings {
         if is_server_calendar {
             let (resource_url, etag, _) = existing.clone().unwrap_or_default();
-            let resource_url = if resource_url.is_empty() {
+            let rehome = resource_url.is_empty() || resource_url.starts_with("local://");
+            let resource_url = if rehome {
                 format!("{}/{}.ics", calendar_id.trim_end_matches('/'), new_local_id)
             } else {
                 resource_url
             };
-            let parsed = caldav_client::ParsedEvent { resource_url, etag, ..event_model.clone() };
+            let parsed = caldav_client::ParsedEvent { resource_url: resource_url.clone(), etag, ..event_model.clone() };
             match caldav_client::put_event(&calendar_id, &dav.username, &dav.password, &parsed).await {
-                Ok(etag) => Some(etag),
+                Ok(etag) => Some((etag, rehome.then_some(resource_url))),
                 Err(e) => {
                     log::warn!("CalDAV PUT failed (saving locally only): {}", e);
                     None
                 }
             }
         } else {
-            None // local-only calendar (e.g. "personal")
+            None // the local calendar
         }
     } else {
         None
     };
+    let caldav_etag: Option<String> = caldav_put.as_ref().map(|(etag, _)| etag.clone());
 
     // Persist to local DB
     let local_id = {
@@ -5087,6 +5104,13 @@ async fn save_calendar_event(
                 conn.execute(
                     "UPDATE caldav_resource_state SET etag = ?3 WHERE account_id = ?1 AND event_id = ?2",
                     rusqlite::params![login_id, event_id, etag],
+                ).map_err(|e| e.to_string())?;
+            }
+            // Moved from the local calendar: the server copy is the event's resource from now on.
+            if let Some((_, Some(resource_url))) = &caldav_put {
+                conn.execute(
+                    "UPDATE caldav_resource_state SET collection_url = ?3, resource_url = ?4 WHERE account_id = ?1 AND event_id = ?2",
+                    rusqlite::params![login_id, event_id, calendar_id, resource_url],
                 ).map_err(|e| e.to_string())?;
             }
             event_id.clone()

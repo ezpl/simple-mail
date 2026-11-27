@@ -246,7 +246,7 @@ async fn connect_inner(settings: &MailServerSettings) -> Result<ImapSession> {
     log::info!("IMAP connected to {}:{} using '{}', attempting login", host, port, security);
 
     let login = if settings.incoming_password.starts_with(crate::google_oauth::TOKEN_PREFIX) {
-        let token = crate::google_oauth::access_token(&settings.incoming_password).await?;
+        let token = crate::google_oauth::access_token_for(host, &settings.incoming_password).await?;
         let response = crate::google_oauth::xoauth2_response(&settings.incoming_username, &token);
         client.authenticate("XOAUTH2", XOAuth2 { response: Some(response) }).await
     } else {

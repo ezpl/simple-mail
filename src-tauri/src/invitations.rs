@@ -358,8 +358,12 @@ pub struct Delivery {
     pub pending: Vec<(String, String)>,
 }
 
+/// A refusal of the recipient. A 53x reply refuses the sign-in (RFC 4954), so the message stays pending for a retry.
 fn permanent(e: &anyhow::Error) -> bool {
-    e.chain().find_map(|c| c.downcast_ref::<lettre::transport::smtp::Error>()).is_some_and(|s| s.is_permanent())
+    use lettre::transport::smtp::response::Category;
+    e.chain()
+        .find_map(|c| c.downcast_ref::<lettre::transport::smtp::Error>())
+        .is_some_and(|s| s.is_permanent() && !s.status().is_some_and(|code| code.category == Category::Unspecified3))
 }
 
 /// Send each message to each recipient on an envelope of its own, so one refused address keeps

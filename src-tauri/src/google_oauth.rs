@@ -200,7 +200,7 @@ fn cache_access_token(refresh: &str, access: &str, expires_in: u64) {
 }
 
 /// A valid access token for a stored password value that carries [`TOKEN_PREFIX`].
-pub async fn access_token(stored: &str) -> Result<String> {
+async fn access_token(stored: &str) -> Result<String> {
     let refresh = stored.strip_prefix(TOKEN_PREFIX).ok_or_else(|| anyhow!("Not a Google sign-in"))?;
     {
         let guard = ACCESS_TOKENS.lock().unwrap_or_else(|e| e.into_inner());
@@ -222,11 +222,31 @@ pub async fn access_token(stored: &str) -> Result<String> {
     Ok(tokens.access_token)
 }
 
-/// The Authorization header for a CalDAV or CardDAV request: a bearer token
-/// for a Google sign-in, Basic for a password.
-pub async fn dav_authorization(username: &str, password: &str) -> Result<String> {
+/// Google's mail, calendar and contacts hosts: the only ones a Google token goes to.
+pub fn is_google_host(host: &str) -> bool {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    host == "apidata.googleusercontent.com"
+        || ["gmail.com", "googlemail.com", "google.com", "googleapis.com"]
+            .iter()
+            .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
+/// A valid access token for a stored Google sign-in, for a connection to `host`.
+pub async fn access_token_for(host: &str, stored: &str) -> Result<String> {
+    if !is_google_host(host) {
+        bail!("The Google sign-in is sent only to Google's servers, not to {}; enter the password for this server", host.trim());
+    }
+    access_token(stored).await
+}
+
+/// The Authorization header for a DAV request to `url`: a Google bearer token (HTTPS to Google only) or Basic.
+pub async fn dav_authorisation(url: &str, username: &str, password: &str) -> Result<String> {
     if password.starts_with(TOKEN_PREFIX) {
-        return Ok(format!("Bearer {}", access_token(password).await?));
+        let parsed = url::Url::parse(url).with_context(|| format!("Not a valid server address: {}", url))?;
+        if parsed.scheme() != "https" {
+            bail!("The Google sign-in is sent only over HTTPS, not to {}", url);
+        }
+        return Ok(format!("Bearer {}", access_token_for(parsed.host_str().unwrap_or(""), password).await?));
     }
     let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", username, password));
     Ok(format!("Basic {}", encoded))

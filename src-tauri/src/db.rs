@@ -601,8 +601,8 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
         ).ok();
     }
 
-    // Messages whose winmail.dat was listed before the TNEF reader list their attachments again once
-    migrate_tnef_rows(conn);
+    // Attachment rows from an earlier extractor are listed again once (one-time, flagged)
+    migrate_relist_attachments(conn);
 
     // Add message_id column to outbox_queue (idempotent) — used to reconcile
     // "sending"-state rows after a crash by searching the Sent folder.
@@ -1098,12 +1098,13 @@ fn migrate_calendar_refetch(conn: &Connection) {
     ).ok();
 }
 
-/// One-time migration: attachment rows of messages holding a winmail.dat are dropped, so the next
-/// open lists the files inside it (a message with has_attachment and no rows is fetched again).
-fn migrate_tnef_rows(conn: &Connection) {
+/// One-time migration: attachment rows of messages holding a winmail.dat (listed whole, not its
+/// files) or an image (the body may show it, which shifts every later index) are dropped, so the
+/// next open lists them again (a message with has_attachment and no rows is fetched again).
+fn migrate_relist_attachments(conn: &Connection) {
     let done: bool = conn
         .query_row(
-            "SELECT value FROM settings WHERE key = 'tnef_rows_relisted'",
+            "SELECT value FROM settings WHERE key = 'attachment_rows_relisted'",
             [],
             |row| row.get::<_, String>(0),
         )
@@ -1114,11 +1115,12 @@ fn migrate_tnef_rows(conn: &Connection) {
     }
     conn.execute(
         "DELETE FROM email_attachments WHERE email_id IN
-             (SELECT email_id FROM email_attachments WHERE lower(filename) = 'winmail.dat')",
+             (SELECT email_id FROM email_attachments
+              WHERE lower(filename) = 'winmail.dat' OR lower(mime_type) LIKE 'image/%')",
         [],
     ).ok();
     conn.execute(
-        "INSERT OR REPLACE INTO settings (key, value) VALUES ('tnef_rows_relisted', '1')",
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('attachment_rows_relisted', '1')",
         [],
     ).ok();
 }

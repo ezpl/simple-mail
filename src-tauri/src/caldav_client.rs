@@ -163,7 +163,7 @@ pub async fn discover_calendars(
 /// Tries /.well-known/caldav (following redirects) then the base URL itself.
 async fn find_caldav_principal(base_url: &str, username: &str, password: &str) -> Result<String> {
     let client = build_client()?;
-    let auth = crate::google_oauth::dav_authorization(username, password).await?;
+    let auth = crate::google_oauth::dav_authorisation(base_url, username, password).await?;
 
     // HEAD /.well-known/caldav — reqwest follows 301/302 redirects and returns the final URL.
     let well_known = format!("{}/.well-known/caldav", base_url.trim_end_matches('/'));
@@ -209,7 +209,7 @@ async fn find_caldav_principal(base_url: &str, username: &str, password: &str) -
 /// Returns (calendar_home_set_url, Option<default_calendar_url>).
 async fn find_calendar_home_set(principal_url: &str, username: &str, password: &str) -> Result<(String, Option<String>)> {
     let client = build_client()?;
-    let auth = crate::google_oauth::dav_authorization(username, password).await?;
+    let auth = crate::google_oauth::dav_authorisation(principal_url, username, password).await?;
 
     // Fetch both calendar-home-set and schedule-default-calendar-URL in one PROPFIND.
     // schedule-default-calendar-URL (RFC 6638) is the most reliable way to
@@ -254,7 +254,7 @@ async fn find_calendar_home_set(principal_url: &str, username: &str, password: &
 /// List all calendar collections under a home-set URL (Depth:1 PROPFIND).
 pub async fn list_calendar_collections(home_url: &str, username: &str, password: &str) -> Result<Vec<CalendarInfo>> {
     let client = build_client()?;
-    let auth = crate::google_oauth::dav_authorization(username, password).await?;
+    let auth = crate::google_oauth::dav_authorisation(home_url, username, password).await?;
 
     let propfind_body = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:cs="http://calendarserver.org/ns/" xmlns:ic="http://apple.com/ns/ical/">
@@ -421,7 +421,7 @@ pub async fn sync_calendar(
 
     log::info!("CalDAV: syncing calendar {} (ctag {} -> {})", calendar_url, known_ctag, current_ctag);
     let client = build_client()?;
-    let auth = crate::google_oauth::dav_authorization(username, password).await?;
+    let auth = crate::google_oauth::dav_authorisation(calendar_url, username, password).await?;
 
     // Step 1: REPORT to get all etags
     let report_body = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -446,6 +446,10 @@ pub async fn sync_calendar(
         .await
         .context("CalDAV REPORT failed")?;
 
+    // An error reply lists no events; read as the calendar's contents it would delete them all.
+    if !response.status().is_success() {
+        bail!("CalDAV REPORT returned status {}", response.status());
+    }
     let body = response.text().await?;
     let server_etags = parse_etag_report(&body, calendar_url)?;
 
@@ -511,7 +515,7 @@ async fn fetch_events_multiget(
     resource_urls: &[String],
 ) -> Result<Vec<ParsedEvent>> {
     let client = build_client()?;
-    let auth = crate::google_oauth::dav_authorization(username, password).await?;
+    let auth = crate::google_oauth::dav_authorisation(calendar_url, username, password).await?;
 
     // Build href list for multiget
     let hrefs: String = resource_urls
@@ -542,6 +546,9 @@ async fn fetch_events_multiget(
         .await
         .context("CalDAV multiget failed")?;
 
+    if !response.status().is_success() {
+        bail!("CalDAV multiget returned status {}", response.status());
+    }
     let body = response.text().await?;
     parse_multiget_response(&body, calendar_url)
 }
@@ -1119,13 +1126,13 @@ pub async fn put_event(
     event: &ParsedEvent,
 ) -> Result<String> {
     let client = build_client()?;
-    let auth = crate::google_oauth::dav_authorization(username, password).await?;
 
     let resource_url = if event.resource_url.is_empty() {
         format!("{}{}.ics", calendar_url.trim_end_matches('/'), format!("/{}", event.uid))
     } else {
         event.resource_url.clone()
     };
+    let auth = crate::google_oauth::dav_authorisation(&resource_url, username, password).await?;
 
     let ical = build_ical_event(event);
 
@@ -1165,7 +1172,7 @@ pub async fn delete_event(
     _etag: &str,
 ) -> Result<()> {
     let client = build_client()?;
-    let auth = crate::google_oauth::dav_authorization(username, password).await?;
+    let auth = crate::google_oauth::dav_authorisation(resource_url, username, password).await?;
 
     let req = client
         .delete(resource_url)
@@ -1450,7 +1457,7 @@ fn normalize_color(color: &str) -> String {
 /// Test CalDAV connection. Returns Ok(()) if authentication succeeds.
 pub async fn test_connection(url: &str, username: &str, password: &str) -> Result<()> {
     let client = build_client()?;
-    let auth = crate::google_oauth::dav_authorization(username, password).await?;
+    let auth = crate::google_oauth::dav_authorisation(url, username, password).await?;
 
     let response = client
         .request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), url)

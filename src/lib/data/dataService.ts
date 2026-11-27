@@ -811,6 +811,16 @@ export async function listCalDavCalendars(url: string, username: string, passwor
 
 /** Store which server calendars are shown; unpicked ones stay hidden after sync. */
 export async function setCalDavCalendarChoice(accountId: string, calendars: (ServerCalendar & { visible: boolean })[]): Promise<void> {
+  // The calendar view shows what the hidden list leaves out, so the choice is written there.
+  try {
+    hiddenCalendars = JSON.parse((await loadSetting(HIDDEN_CALENDARS_KEY)) || '{}');
+  } catch {
+    /* keep the list loaded with the accounts */
+  }
+  const chosen = new Set(calendars.map((c) => c.url));
+  const kept = (hiddenCalendars[accountId] ?? []).filter((id) => !chosen.has(id));
+  hiddenCalendars = { ...hiddenCalendars, [accountId]: [...kept, ...calendars.filter((c) => !c.visible).map((c) => c.url)] };
+  await saveSetting(HIDDEN_CALENDARS_KEY, JSON.stringify(hiddenCalendars));
   if (!isTauri()) return;
   const inv = await getInvoke();
   if (!inv) return;

@@ -4,7 +4,8 @@
 export interface BodyParts { main: string; signature: string; quoted: string }
 
 const QUOTE_MARKERS: RegExp[] = [
-  /<blockquote\b/i,
+  // A quoting blockquote says so (type="cite" or a quote class); a bare one is an indent the writer typed.
+  /<blockquote\b[^>]*\b(?:type\s*=\s*["']?cite\b|class\s*=\s*["'][^"']*quote)/i,
   /<div\b[^>]*\bclass\s*=\s*["'][^"']*\bgmail_quote\b/i,
   /<(?:hr\b[^>]*>\s*)?<div\b[^>]*\bid\s*=\s*["']?divRplyFwdMsg\b/i,
   /<(?:div|p)\b[^>]*>(?:\s|<[^>]+>)*On\b[^<>]{1,300}?\bwrote:/i,
@@ -30,7 +31,14 @@ function earliest(html: string, patterns: RegExp[]): number {
   return at;
 }
 
-const hasText = (html: string) => /[\p{L}\p{N}]/u.test(html.replace(/<[^>]*>/g, '').replace(/&[a-z#0-9]+;/gi, ''));
+// Head, style and comment text is no writing, or a forward with nothing above its quote would show empty.
+const hasText = (html: string) => /[\p{L}\p{N}]/u.test(
+  html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(head|style|title|script)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&[a-z#0-9]+;/gi, ''),
+);
 
 export function splitBody(html: string): BodyParts {
   let main = html, quoted = '', signature = '';

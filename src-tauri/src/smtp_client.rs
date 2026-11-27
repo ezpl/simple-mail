@@ -68,7 +68,7 @@ pub struct AttachmentInfo {
 async fn build_transport(settings: &MailServerSettings) -> Result<AsyncSmtpTransport<Tokio1Executor>> {
     // A Google sign-in sends an access token over XOAUTH2 instead of a password.
     let (secret, mechanisms) = if settings.smtp_password.starts_with(crate::google_oauth::TOKEN_PREFIX) {
-        (crate::google_oauth::access_token(&settings.smtp_password).await?, vec![Mechanism::Xoauth2])
+        (crate::google_oauth::access_token_for(&settings.smtp_server, &settings.smtp_password).await?, vec![Mechanism::Xoauth2])
     } else {
         (settings.smtp_password.clone(), DEFAULT_MECHANISMS.to_vec())
     };

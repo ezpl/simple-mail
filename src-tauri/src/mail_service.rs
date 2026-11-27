@@ -365,10 +365,11 @@ pub fn delete_email(
             )
             .map_err(|_| "Email not found".to_string())?;
 
+        // The UID of the copy in the folder the delete acts on; a label's UID names another message here.
         let uid: Option<u32> = conn
             .query_row(
-                "SELECT uid FROM imap_uid_map WHERE email_id = ?1",
-                rusqlite::params![email_id],
+                "SELECT uid FROM imap_uid_map WHERE email_id = ?1 AND folder = ?2",
+                rusqlite::params![email_id, folder],
                 |row| row.get(0),
             )
             .ok();

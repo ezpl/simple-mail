@@ -171,7 +171,7 @@ pub async fn create_address_book(
     password: &str,
 ) -> Result<String> {
     let client = build_client()?;
-    let auth = crate::google_oauth::dav_authorization(username, password).await?;
+    let auth = crate::google_oauth::dav_authorisation(home_set_url, username, password).await?;
 
     let slug = slugify(display_name);
     let new_url = format!("{}/{}/", home_set_url.trim_end_matches('/'), slug);
@@ -212,7 +212,7 @@ pub async fn create_address_book(
 
 async fn find_carddav_principal(base_url: &str, username: &str, password: &str) -> Result<String> {
     let client = build_client()?;
-    let auth = crate::google_oauth::dav_authorization(username, password).await?;
+    let auth = crate::google_oauth::dav_authorisation(base_url, username, password).await?;
 
     let well_known = format!("{}/.well-known/carddav", base_url.trim_end_matches('/'));
     let context_url = match client.head(&well_known).header("Authorization", &auth).send().await {
@@ -252,7 +252,7 @@ async fn find_carddav_principal(base_url: &str, username: &str, password: &str) 
 
 async fn find_addressbook_home_set(principal_url: &str, username: &str, password: &str) -> Result<String> {
     let client = build_client()?;
-    let auth = crate::google_oauth::dav_authorization(username, password).await?;
+    let auth = crate::google_oauth::dav_authorisation(principal_url, username, password).await?;
 
     let body = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav">
@@ -280,7 +280,7 @@ async fn find_addressbook_home_set(principal_url: &str, username: &str, password
 
 async fn list_addressbook_collections(home_url: &str, username: &str, password: &str) -> Result<Vec<AddressBookInfo>> {
     let client = build_client()?;
-    let auth = crate::google_oauth::dav_authorization(username, password).await?;
+    let auth = crate::google_oauth::dav_authorisation(home_url, username, password).await?;
 
     let propfind_body = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav" xmlns:cs="http://calendarserver.org/ns/">
@@ -465,7 +465,7 @@ pub async fn sync_address_book(
 
     log::info!("CardDAV: syncing address book {} (ctag {} -> {})", book_url, known_ctag, current_ctag);
     let client = build_client()?;
-    let auth = crate::google_oauth::dav_authorization(username, password).await?;
+    let auth = crate::google_oauth::dav_authorisation(book_url, username, password).await?;
 
     // REPORT to get all etags
     let report_body = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -485,6 +485,10 @@ pub async fn sync_address_book(
         .await
         .context("CardDAV REPORT failed")?;
 
+    // An error reply lists no contacts; read as the address book's contents it would delete them all.
+    if !response.status().is_success() {
+        bail!("CardDAV REPORT returned status {}", response.status());
+    }
     let body = response.text().await?;
     let server_etags = parse_etag_report(&body, book_url)?;
 
@@ -550,7 +554,7 @@ async fn fetch_contacts_multiget(
     resource_urls: &[String],
 ) -> Result<Vec<ParsedContact>> {
     let client = build_client()?;
-    let auth = crate::google_oauth::dav_authorization(username, password).await?;
+    let auth = crate::google_oauth::dav_authorisation(book_url, username, password).await?;
 
     let hrefs: String = resource_urls
         .iter()
@@ -580,6 +584,9 @@ async fn fetch_contacts_multiget(
         .await
         .context("CardDAV multiget failed")?;
 
+    if !response.status().is_success() {
+        bail!("CardDAV multiget returned status {}", response.status());
+    }
     let body = response.text().await?;
     parse_contact_multiget_response(&body, book_url)
 }
@@ -914,13 +921,13 @@ pub async fn put_contact(
     contact: &ParsedContact,
 ) -> Result<String> {
     let client = build_client()?;
-    let auth = crate::google_oauth::dav_authorization(username, password).await?;
 
     let resource_url = if contact.resource_url.is_empty() {
         format!("{}/{}.vcf", book_url.trim_end_matches('/'), contact.uid)
     } else {
         contact.resource_url.clone()
     };
+    let auth = crate::google_oauth::dav_authorisation(&resource_url, username, password).await?;
 
     let vcard = build_vcard(contact);
 
@@ -959,7 +966,7 @@ pub async fn delete_contact(
     etag: &str,
 ) -> Result<()> {
     let client = build_client()?;
-    let auth = crate::google_oauth::dav_authorization(username, password).await?;
+    let auth = crate::google_oauth::dav_authorisation(resource_url, username, password).await?;
 
     let mut req = client
         .delete(resource_url)
@@ -1236,7 +1243,7 @@ fn resolve_url(base_url: &str, href: &str) -> String {
 /// Test CardDAV connection.
 pub async fn test_connection(url: &str, username: &str, password: &str) -> Result<()> {
     let client = build_client()?;
-    let auth = crate::google_oauth::dav_authorization(username, password).await?;
+    let auth = crate::google_oauth::dav_authorisation(url, username, password).await?;
 
     let response = client
         .request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), url)

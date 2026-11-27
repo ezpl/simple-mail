@@ -39,6 +39,16 @@ const forward = '<div class="gmail_quote">---------- Forwarded message ---------
 if (visibleBody(forward, { full: false, signature: false, quoted: false }) !== forward) fail('forward', 'quote-only message emptied');
 else console.log('  ok    forward');
 
+// An indent is the writer's own text; the CSS in a document's head is not writing above a quote.
+const kept = {
+  indent: '<div dir="ltr">NEW text<blockquote style="margin:0 0 0 40px;border:none;padding:0px">NEW indented</blockquote>NEW after</div>',
+  forwardDocument: '<html><head><style>P {margin-top:0;margin-bottom:0;}</style></head><body><hr><div id="divRplyFwdMsg"><b>From:</b> Bob<br><b>Sent:</b> Monday</div><div>OLD text</div></body></html>',
+};
+for (const [name, html] of Object.entries(kept)) {
+  if (visibleBody(html, { full: false, signature: false, quoted: false }) !== html) fail(name, 'text hidden as a quote');
+  else console.log(`  ok    ${name}`);
+}
+
 if (failures > 0) {
   console.error(`\n${failures} check(s) failed`);
   process.exit(1);

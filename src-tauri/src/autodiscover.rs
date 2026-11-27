@@ -129,9 +129,15 @@ fn provider_domains(mx_host: &str, domain: &str) -> Vec<String> {
     let labels: Vec<&str> = host.split('.').collect();
     (1..labels.len().saturating_sub(1))
         .map(|i| labels[i..].join("."))
-        .filter(|d| d != &domain.to_ascii_lowercase())
+        .filter(|d| d != &domain.to_ascii_lowercase() && !is_registry_suffix(d))
         .take(2)
         .collect()
+}
+
+/// A name like co.uk or com.au, under which anyone registers: its autoconfig host belongs to a stranger.
+fn is_registry_suffix(name: &str) -> bool {
+    const SECOND_LEVEL: &[&str] = &["ac", "co", "com", "edu", "gov", "ltd", "me", "mil", "ne", "net", "nom", "or", "org", "plc", "sch"];
+    name.split_once('.').is_some_and(|(sld, tld)| tld.len() == 2 && !tld.contains('.') && SECOND_LEVEL.contains(&sld))
 }
 
 // ── 1. Mozilla ISPDB ────────────────────────────────────
@@ -670,5 +676,7 @@ mod tests {
     #[test]
     fn mx_host_gives_provider_domain() {
         assert_eq!(super::provider_domains("mx.runbox.com.", "laget.no"), vec!["runbox.com"]);
+        // The user's password would be tested against servers a stranger names under autoconfig.co.uk.
+        assert_eq!(super::provider_domains("mx00.provider.co.uk.", "example.org"), vec!["provider.co.uk"]);
     }
 }

@@ -343,7 +343,8 @@
       cc: ccField,
       bcc: bccField,
       subject: subjectField,
-      body: bodyHtml,
+      // The saved draft keeps the images as they will be sent; only the editor shows them inert.
+      body: restoreRemoteImages(bodyHtml),
       showCc,
       showBcc,
       attachments: [...attachments],

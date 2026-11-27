@@ -242,13 +242,16 @@
   let calendarFetchError = $state('');
 
   async function fetchServerCalendars() {
+    const forAccount = selectedAccountId;
     calendarFetch = 'loading';
     calendarFetchError = '';
     try {
       const found = await listCalDavCalendars(accountForm.calDavUrl, accountForm.calDavUsername || accountForm.email, accountForm.calDavPassword);
+      if (selectedAccountId !== forAccount) return;
       serverCalendars = found.map((c) => ({ ...c, visible: true }));
       calendarFetch = 'idle';
     } catch (e) {
+      if (selectedAccountId !== forAccount) return;
       serverCalendars = null;
       calendarFetchError = e instanceof Error ? e.message : String(e);
       calendarFetch = 'error';
@@ -265,6 +268,13 @@
 
   function isGoogleToken(value: string): boolean {
     return value.startsWith(GOOGLE_TOKEN_PREFIX);
+  }
+
+  // The backend sends the token only to Google's servers, so any other server's row must take a password.
+  function hidesToken(password: string, server: string): boolean {
+    let host = server.trim();
+    try { host = new URL(host).hostname; } catch { /* a bare host name */ }
+    return isGoogleToken(password) && /(^|\.)(gmail|googlemail|google|googleapis)\.com$|^apidata\.googleusercontent\.com$/i.test(host);
   }
 
   // Google's CalDAV principal and CardDAV principal, as Google documents them.
@@ -293,20 +303,22 @@
   }
 
   async function signInWithGoogle() {
+    const forAccount = selectedAccountId;
     googleSigningIn = true;
     googleError = '';
     try {
       const token = await googleSignIn(accountForm.email || accountForm.incomingUsername);
+      if (selectedAccountId !== forAccount) return;
       const hadCalendars = googleImportCalendars;
       const hadContacts = googleImportContacts;
       const first = !isGoogleToken(accountForm.incomingPassword);
       accountForm.incomingPassword = token;
       accountForm.smtpPassword = token;
-      // A first sign-in offers both; signing in again keeps the earlier choice.
-      setGoogleImport('calendars', first || hadCalendars);
-      setGoogleImport('contacts', first || hadContacts);
+      // A first sign-in fills an empty calendar or contacts server; Google's own gets the new token; another server stays.
+      if (hadCalendars || (first && !accountForm.calDavUrl.trim())) setGoogleImport('calendars', true);
+      if (hadContacts || (first && !accountForm.cardDavUrl.trim())) setGoogleImport('contacts', true);
     } catch (e) {
-      googleError = e instanceof Error ? e.message : String(e);
+      if (selectedAccountId === forAccount) googleError = e instanceof Error ? e.message : String(e);
     } finally {
       googleSigningIn = false;
     }
@@ -315,8 +327,8 @@
   function useAppPasswordInstead() {
     accountForm.incomingPassword = '';
     accountForm.smtpPassword = '';
-    setGoogleImport('calendars', false);
-    setGoogleImport('contacts', false);
+    if (googleImportCalendars) setGoogleImport('calendars', false);
+    if (googleImportContacts) setGoogleImport('contacts', false);
   }
   let addFormError = $state('');
   let accountFormError = $state('');
@@ -409,6 +421,7 @@
       clearTimeout(autodiscoverTimer);
       autodiscoverTimer = null;
     }
+    autodiscoverNonce++;
     showIncomingPassword = false;
     showSmtpPassword = false;
     showCalDavPassword = false;
@@ -472,7 +485,8 @@
   }
 
   async function saveAccount() {
-    if (!selectedAccount) return;
+    const account = selectedAccount;
+    if (!account) return;
     if (requireAccount && !hasRequiredAccountDetails()) {
       accountFormError = t('settings.completeSettings');
       return;
@@ -504,19 +518,37 @@
       smtpSecurity: accountForm.smtpSecurity,
       syncIntervalMinutes: accountForm.syncIntervalMinutes,
     };
+    // A server switched off is stored empty, so its old settings stop syncing.
+    const cleared = () => ({ url: '', username: '', password: '' });
     const calDavSettings: CalDavSettings | undefined = accountForm.calDavUrl.trim() ? {
       url: accountForm.calDavUrl,
       username: accountForm.calDavUsername || accountForm.email,
       password: accountForm.calDavPassword,
-    } : undefined;
+    } : account.calDavSettings?.url ? cleared() : undefined;
     const cardDavSettings: CardDavSettings | undefined = accountForm.cardDavUrl.trim() ? {
       url: accountForm.cardDavUrl,
       username: accountForm.cardDavUsername || accountForm.email,
       password: accountForm.cardDavPassword,
-    } : undefined;
+    } : account.cardDavSettings?.url ? cleared() : undefined;
+    // Built before the login test: another account may be shown by the time it ends.
+    const update: Account = {
+      ...account,
+      name: buildAccountName(accountForm),
+      alias: accountForm.alias || undefined,
+      email: accountForm.email,
+      initials: accountForm.initials,
+      color: accountForm.color,
+      avatarUrl: accountForm.avatarUrl || undefined,
+      signature: accountForm.signature,
+      serverSettings,
+      calDavSettings,
+      cardDavSettings,
+    };
+    const calendarChoice = serverCalendars;
+    const stillShown = () => selectedAccountId === account.id;
     // Test the login only when the server details changed, so saving a
     // signature does not wait on the network.
-    const saved = selectedAccount.serverSettings;
+    const saved = account.serverSettings;
     const serverChanged = !saved || (Object.keys(serverSettings) as (keyof MailServerSettings)[])
       .some((k) => k !== 'syncIntervalMinutes' && saved[k] !== serverSettings[k]);
     if (serverChanged) {
@@ -525,41 +557,29 @@
         if (serverSettings.protocol === 'imap' && serverSettings.incomingServer.trim()) await testImapConnection(serverSettings);
         if (serverSettings.smtpServer.trim()) await testSmtpConnection(serverSettings);
       } catch (e) {
-        accountFormError = t('settings.saveFailed', { error: e instanceof Error ? e.message : String(e) });
+        if (stillShown()) accountFormError = t('settings.saveFailed', { error: e instanceof Error ? e.message : String(e) });
         return;
       } finally {
         checkingServers = false;
       }
     }
     try {
-      await onUpdateAccount({
-        ...selectedAccount,
-        name: buildAccountName(accountForm),
-        alias: accountForm.alias || undefined,
-        email: accountForm.email,
-        initials: accountForm.initials,
-        color: accountForm.color,
-        avatarUrl: accountForm.avatarUrl || undefined,
-        signature: accountForm.signature,
-        serverSettings,
-        calDavSettings,
-        cardDavSettings,
-      });
+      await onUpdateAccount(update);
     } catch (e) {
       // Storing credentials can be refused outright (no OS secret store to hold
       // the encryption key). Reporting success here would leave the user
       // re-entering a server that never persisted.
-      accountFormError = t('settings.saveFailed', {
+      if (stillShown()) accountFormError = t('settings.saveFailed', {
         error: e instanceof Error ? e.message : String(e),
       });
       return;
     }
-    if (serverCalendars?.length) {
-      await setCalDavCalendarChoice(selectedAccount.id, serverCalendars).catch((e) => console.error('Saving the calendar choice failed:', e));
+    if (calendarChoice?.length) {
+      await setCalDavCalendarChoice(account.id, calendarChoice).catch((e) => console.error('Saving the calendar choice failed:', e));
     }
     if (requireAccount) {
       await onCompleteRequiredSetup?.();
-    } else {
+    } else if (stillShown()) {
       flashSaveSuccess();
     }
   }
@@ -2516,7 +2536,7 @@
                   {autodiscoverMessage}
                 </div>
               {/if}
-              <label class="form-row" style:display={isGoogleToken(accountForm.incomingPassword) ? 'none' : null}>
+              <label class="form-row" style:display={hidesToken(accountForm.incomingPassword, accountForm.incomingServer) ? 'none' : null}>
                 <span class="form-label">{t('settings.password')}</span>
                 <div class="password-wrapper">
                   {#if showIncomingPassword}
@@ -2641,7 +2661,7 @@
                 <span class="form-label">{t('settings.username')}</span>
                 <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.smtpUsername} oninput={() => propagateField(accountForm.smtpUsername, 'smtp', 'calDavUsername', 'cardDavUsername')} />
               </label>
-              <label class="form-row" style:display={isGoogleToken(accountForm.smtpPassword) ? 'none' : null}>
+              <label class="form-row" style:display={hidesToken(accountForm.smtpPassword, accountForm.smtpServer) ? 'none' : null}>
                 <span class="form-label">{t('settings.password')}</span>
                 <div class="password-wrapper">
                   {#if showSmtpPassword}
@@ -2678,7 +2698,7 @@
                 <span class="form-label">{t('settings.username')}</span>
                 <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.calDavUsername} placeholder={accountForm.email || 'username'} oninput={() => propagateField(accountForm.calDavUsername, 'caldav', 'cardDavUsername')} />
               </label>
-              <label class="form-row" style:display={isGoogleToken(accountForm.calDavPassword) ? 'none' : null}>
+              <label class="form-row" style:display={hidesToken(accountForm.calDavPassword, accountForm.calDavUrl) ? 'none' : null}>
                 <span class="form-label">{t('settings.password')}</span>
                 <div class="password-wrapper">
                   {#if showCalDavPassword}
@@ -2771,7 +2791,7 @@
                 <span class="form-label">{t('settings.username')}</span>
                 <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.cardDavUsername} placeholder={accountForm.email || 'username'} />
               </label>
-              <label class="form-row" style:display={isGoogleToken(accountForm.cardDavPassword) ? 'none' : null}>
+              <label class="form-row" style:display={hidesToken(accountForm.cardDavPassword, accountForm.cardDavUrl) ? 'none' : null}>
                 <span class="form-label">{t('settings.password')}</span>
                 <div class="password-wrapper">
                   {#if showCardDavPassword}
