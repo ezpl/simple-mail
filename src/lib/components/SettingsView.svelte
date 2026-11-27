@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { getVersion } from '@tauri-apps/api/app';
   import type { Account, MailServerSettings, CalDavSettings, CardDavSettings, Theme, AiConfigInput, AccountAiFeatures } from '$lib/types';
-  import { discoverMailSettings, testImapConnection, testSmtpConnection, listCalDavCalendars, setCalDavCalendarChoice, type ServerCalendar } from '$lib/data/dataService';
+  import { discoverMailSettings, testImapConnection, testSmtpConnection, listCalDavCalendars, setCalDavCalendarChoice, type ServerCalendar, googleSignInAvailable, googleSignIn, GOOGLE_TOKEN_PREFIX } from '$lib/data/dataService';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { mailView, setThreaded, setConversationOrder, type ConversationOrder } from '$lib/mailView.svelte';
   import type { StorageInfo } from '$lib/data/dataService';
@@ -256,6 +256,35 @@
   }
   // Gmail refuses the account password over IMAP and SMTP; only an app password works with a password login.
   const GMAIL_APP_PASSWORD_HELP = 'https://support.google.com/accounts/answer/185833';
+
+  // ── Sign-in with Google ──
+  let googleAvailable = $state(false);
+  let googleSigningIn = $state(false);
+  let googleError = $state('');
+  googleSignInAvailable().then((v) => { googleAvailable = v; }).catch(() => {});
+
+  function isGoogleToken(value: string): boolean {
+    return value.startsWith(GOOGLE_TOKEN_PREFIX);
+  }
+
+  async function signInWithGoogle() {
+    googleSigningIn = true;
+    googleError = '';
+    try {
+      const token = await googleSignIn(accountForm.email || accountForm.incomingUsername);
+      accountForm.incomingPassword = token;
+      accountForm.smtpPassword = token;
+    } catch (e) {
+      googleError = e instanceof Error ? e.message : String(e);
+    } finally {
+      googleSigningIn = false;
+    }
+  }
+
+  function useAppPasswordInstead() {
+    accountForm.incomingPassword = '';
+    accountForm.smtpPassword = '';
+  }
   let addFormError = $state('');
   let accountFormError = $state('');
   let autodiscoverTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2434,7 +2463,7 @@
                   {autodiscoverMessage}
                 </div>
               {/if}
-              <label class="form-row">
+              <label class="form-row" style:display={isGoogleToken(accountForm.incomingPassword) ? 'none' : null}>
                 <span class="form-label">{t('settings.password')}</span>
                 <div class="password-wrapper">
                   {#if showIncomingPassword}
@@ -2461,10 +2490,27 @@
                 </div>
               </label>
               {#if /(^|\.)gmail\.com$/i.test(accountForm.incomingServer.trim())}
-                <div class="autodiscover-note">
-                  {t('settings.gmailAppPassword')}
-                  <a href={GMAIL_APP_PASSWORD_HELP} onclick={(e) => { e.preventDefault(); shellOpen(GMAIL_APP_PASSWORD_HELP).catch(() => window.open(GMAIL_APP_PASSWORD_HELP, '_blank', 'noopener,noreferrer')); }}>{t('settings.gmailAppPasswordLink')}</a>
-                </div>
+                {#if isGoogleToken(accountForm.incomingPassword)}
+                  <div class="autodiscover-note">{t('settings.googleSignedIn')}</div>
+                  <div>
+                    <button class="btn btn-secondary btn-sm" onclick={useAppPasswordInstead}>{t('settings.googleUseAppPassword')}</button>
+                  </div>
+                {:else}
+                  <div class="autodiscover-note">
+                    {t('settings.gmailAppPassword')}
+                    <a href={GMAIL_APP_PASSWORD_HELP} onclick={(e) => { e.preventDefault(); shellOpen(GMAIL_APP_PASSWORD_HELP).catch(() => window.open(GMAIL_APP_PASSWORD_HELP, '_blank', 'noopener,noreferrer')); }}>{t('settings.gmailAppPasswordLink')}</a>
+                  </div>
+                  {#if googleAvailable}
+                    <div>
+                      <button class="btn btn-secondary btn-sm" onclick={signInWithGoogle} disabled={googleSigningIn}>
+                        {googleSigningIn ? t('settings.googleSigningIn') : t('settings.googleSignIn')}
+                      </button>
+                    </div>
+                  {/if}
+                  {#if googleError}
+                    <div class="autodiscover-note error" role="alert">{googleError}</div>
+                  {/if}
+                {/if}
               {/if}
               <label class="form-row">
                 <span class="form-label">{t('settings.syncInterval')}</span>
@@ -2530,7 +2576,7 @@
                 <span class="form-label">{t('settings.username')}</span>
                 <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.smtpUsername} oninput={() => propagateField(accountForm.smtpUsername, 'smtp', 'calDavUsername', 'cardDavUsername')} />
               </label>
-              <label class="form-row">
+              <label class="form-row" style:display={isGoogleToken(accountForm.smtpPassword) ? 'none' : null}>
                 <span class="form-label">{t('settings.password')}</span>
                 <div class="password-wrapper">
                   {#if showSmtpPassword}

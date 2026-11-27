@@ -9,6 +9,7 @@ mod smtp_client;
 mod caldav_client;
 mod carddav_client;
 mod autodiscover;
+mod google_oauth;
 pub mod dav_server;
 mod offline_download;
 mod events;
@@ -3898,6 +3899,22 @@ async fn test_smtp_connection(settings: sync_state::MailServerSettings) -> Resul
         })
 }
 
+#[tauri::command]
+fn google_sign_in_available() -> bool {
+    google_oauth::is_configured()
+}
+
+/// Sign in to Google in the browser; returns the value for the password fields.
+#[tauri::command]
+async fn google_sign_in(app: tauri::AppHandle, login_hint: String) -> Result<String, String> {
+    use tauri_plugin_opener::OpenerExt;
+    google_oauth::sign_in(&login_hint, |url| {
+        app.opener().open_url(url, None::<&str>).map_err(|e| anyhow::anyhow!("Could not open the browser: {}", e))
+    })
+    .await
+    .map_err(|e| format!("{:#}", e))
+}
+
 /// The calendars on a CalDAV server, found through its calendar-home-set, for
 /// the setup picker. Nothing is stored.
 #[tauri::command]
@@ -7342,6 +7359,8 @@ pub fn run() {
             flush_outbox,
             discover_mail_settings,
             test_imap_connection,
+            google_sign_in_available,
+            google_sign_in,
             test_smtp_connection,
             test_caldav_connection,
             list_caldav_calendars,

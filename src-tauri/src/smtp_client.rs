@@ -7,7 +7,7 @@ use anyhow::{Result, Context};
 use lettre::{
     AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
     message::{header::ContentType, MultiPart, SinglePart, Attachment, Mailbox},
-    transport::smtp::authentication::Credentials,
+    transport::smtp::authentication::{Credentials, Mechanism, DEFAULT_MECHANISMS},
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -66,10 +66,13 @@ pub struct AttachmentInfo {
 
 /// Build the SMTP transport from server settings.
 async fn build_transport(settings: &MailServerSettings) -> Result<AsyncSmtpTransport<Tokio1Executor>> {
-    let creds = Credentials::new(
-        settings.smtp_username.clone(),
-        settings.smtp_password.clone(),
-    );
+    // A Google sign-in sends an access token over XOAUTH2 instead of a password.
+    let (secret, mechanisms) = if settings.smtp_password.starts_with(crate::google_oauth::TOKEN_PREFIX) {
+        (crate::google_oauth::access_token(&settings.smtp_password).await?, vec![Mechanism::Xoauth2])
+    } else {
+        (settings.smtp_password.clone(), DEFAULT_MECHANISMS.to_vec())
+    };
+    let creds = Credentials::new(settings.smtp_username.clone(), secret);
 
     let transport = match settings.smtp_security.as_str() {
         "ssl" => {
@@ -77,6 +80,7 @@ async fn build_transport(settings: &MailServerSettings) -> Result<AsyncSmtpTrans
                 .context("Failed to build SMTP relay")?
                 .port(settings.smtp_port as u16)
                 .credentials(creds)
+                .authentication(mechanisms)
                 .build()
         }
         "tls" => {
@@ -85,6 +89,7 @@ async fn build_transport(settings: &MailServerSettings) -> Result<AsyncSmtpTrans
                 .context("Failed to build SMTP STARTTLS relay")?
                 .port(settings.smtp_port as u16)
                 .credentials(creds)
+                .authentication(mechanisms)
                 .build()
         }
         "none" => {
@@ -92,6 +97,7 @@ async fn build_transport(settings: &MailServerSettings) -> Result<AsyncSmtpTrans
             AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&settings.smtp_server)
                 .port(settings.smtp_port as u16)
                 .credentials(creds)
+                .authentication(mechanisms)
                 .build()
         }
         // Only an explicit "none" may send the password unencrypted.

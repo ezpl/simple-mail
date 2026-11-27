@@ -146,7 +146,7 @@
     type SettingsDavServerChangedEvent,
     type SettingsDavUsersChangedEvent,
   } from '$lib/stores/settingsStore.svelte';
-  import { getStorageInfo, getDavServerStatus, listDavUsers, getAccountOfflineDownload } from '$lib/data/dataService';
+  import { getStorageInfo, getDavServerStatus, listDavUsers, getAccountOfflineDownload, googleSignIn, GOOGLE_TOKEN_PREFIX } from '$lib/data/dataService';
   import type { StorageInfo } from '$lib/data/dataService';
   import { onMount, onDestroy, untrack } from 'svelte';
   import { requestNotificationPermission, rebuildAlertQueue, clearAlertQueue } from '$lib/eventAlerts';
@@ -3196,6 +3196,29 @@
     focusedPane = 'messages';
   }
 
+  // Matches the backend's message for an expired or revoked Google sign-in.
+  const GOOGLE_EXPIRED_MARKER = 'Google sign-in has expired';
+
+  /** One click: sign in to Google again and store the new sign-in wherever the old one was. */
+  async function signInToGoogleAgain() {
+    // Sync errors start with the account's address.
+    const expired = syncErrors.find((e) => e.includes(GOOGLE_EXPIRED_MARKER)) ?? '';
+    const account = accounts.find((a) => expired.startsWith(`${a.email}:`)) ?? accounts.find((a) => a.id === activeAccountId);
+    const ss = account?.serverSettings;
+    if (!account || !ss) return;
+    try {
+      const token = await googleSignIn(ss.incomingUsername || account.email);
+      const renew = (p: string) => (p.startsWith(GOOGLE_TOKEN_PREFIX) ? token : p);
+      await handleUpdateAccount({
+        ...account,
+        serverSettings: { ...ss, incomingPassword: renew(ss.incomingPassword), smtpPassword: renew(ss.smtpPassword) },
+      });
+      syncErrors = [];
+    } catch (e) {
+      syncErrors = [...syncErrors, e instanceof Error ? e.message : String(e)];
+    }
+  }
+
   // Settings handlers
   function handleOpenSettings() {
     showSettings = true;
@@ -3694,6 +3717,9 @@
           {#each syncErrors as err}
             <p>{err}</p>
           {/each}
+          {#if syncErrors.some((e) => e.includes(GOOGLE_EXPIRED_MARKER))}
+            <button class="sync-error-dismiss" onclick={signInToGoogleAgain}>{t('settings.googleSignInAgain')}</button>
+          {/if}
           <button class="sync-error-dismiss" onclick={() => (syncErrors = [])}>Dismiss</button>
         </div>
       {/if}

@@ -245,10 +245,14 @@ async fn connect_inner(settings: &MailServerSettings) -> Result<ImapSession> {
 
     log::info!("IMAP connected to {}:{} using '{}', attempting login", host, port, security);
 
-    let mut session = match client
-        .login(&settings.incoming_username, &settings.incoming_password)
-        .await
-    {
+    let login = if settings.incoming_password.starts_with(crate::google_oauth::TOKEN_PREFIX) {
+        let token = crate::google_oauth::access_token(&settings.incoming_password).await?;
+        let response = crate::google_oauth::xoauth2_response(&settings.incoming_username, &token);
+        client.authenticate("XOAUTH2", XOAuth2 { response: Some(response) }).await
+    } else {
+        client.login(&settings.incoming_username, &settings.incoming_password).await
+    };
+    let mut session = match login {
         Ok(session) => session,
         Err((e, _)) => {
             // The transport is already proven at this point — TCP, TLS and the
@@ -287,6 +291,19 @@ async fn connect_inner(settings: &MailServerSettings) -> Result<ImapSession> {
     }
 
     Ok(session)
+}
+
+/// SASL XOAUTH2: the initial response, then an empty reply to the error
+/// challenge Google sends on failure so the server can answer NO.
+struct XOAuth2 {
+    response: Option<String>,
+}
+
+impl async_imap::Authenticator for XOAuth2 {
+    type Response = String;
+    fn process(&mut self, _challenge: &[u8]) -> String {
+        self.response.take().unwrap_or_default()
+    }
 }
 
 /// Does this LOGIN/AUTHENTICATE error mean "the server understood us and said

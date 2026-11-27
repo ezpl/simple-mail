@@ -770,6 +770,23 @@ export async function testSmtpConnection(settings: MailServerSettings): Promise<
   await inv('test_smtp_connection', { settings });
 }
 
+/** Marks a password field that holds a Google sign-in instead of a password. */
+export const GOOGLE_TOKEN_PREFIX = 'google-oauth:';
+
+/** True when a Google client is configured on this computer. */
+export async function googleSignInAvailable(): Promise<boolean> {
+  if (!isTauri()) return false;
+  const inv = await getInvoke();
+  if (!inv) return false;
+  return (await inv('google_sign_in_available')) as boolean;
+}
+
+/** Open Google's sign-in in the browser; resolves to the value for the password fields. */
+export async function googleSignIn(loginHint: string): Promise<string> {
+  const inv = await getInvoke();
+  return (await inv('google_sign_in', { loginHint })) as string;
+}
+
 export interface ServerCalendar {
   url: string;
   displayName: string;
