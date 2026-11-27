@@ -43,6 +43,8 @@
     "archive": "Archive",
     "folders": "Folders",
     "folderActions": "Folder actions",
+    "expand": "Expand folder",
+    "collapse": "Collapse folder",
     "createNew": "Create new folder",
     "rename": "Rename",
     "emptyFolder": "Empty folder",

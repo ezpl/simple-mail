@@ -43,6 +43,8 @@
     "archive": "Archivo",
     "folders": "Carpetas",
     "folderActions": "Acciones de carpeta",
+    "expand": "Expandir carpeta",
+    "collapse": "Contraer carpeta",
     "createNew": "Crear nueva carpeta",
     "rename": "Cambiar nombre",
     "emptyFolder": "Vaciar carpeta",

@@ -43,6 +43,8 @@
     "archive": "보관함",
     "folders": "폴더",
     "folderActions": "폴더 작업",
+    "expand": "폴더 펼치기",
+    "collapse": "폴더 접기",
     "createNew": "새 폴더 만들기",
     "rename": "이름 바꾸기",
     "emptyFolder": "폴더 비우기",

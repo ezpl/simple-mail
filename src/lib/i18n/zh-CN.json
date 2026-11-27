@@ -43,6 +43,8 @@
     "archive": "存档",
     "folders": "文件夹",
     "folderActions": "文件夹操作",
+    "expand": "展开文件夹",
+    "collapse": "折叠文件夹",
     "createNew": "新建文件夹",
     "rename": "重命名",
     "emptyFolder": "清空文件夹",

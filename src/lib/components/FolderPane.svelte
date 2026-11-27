@@ -34,6 +34,36 @@
 
   let sortedFolders = $derived(flattenFolders(folders, folderDisplayName));
 
+  // Collapsed by default; session only.
+  let expanded = $state(new Set<string>());
+
+  let visibleRows = $derived.by(() => {
+    const parentOf = new Map(sortedFolders.map((r) => [r.folder.id, r.parent]));
+    return sortedFolders.filter((r) => {
+      for (let p = r.parent; p; p = parentOf.get(p) ?? '') {
+        if (!expanded.has(p)) return false;
+      }
+      return true;
+    });
+  });
+
+  // Keep the open folder visible by expanding its ancestors.
+  $effect(() => {
+    const parentOf = new Map(sortedFolders.map((r) => [r.folder.id, r.parent]));
+    const missing: string[] = [];
+    for (let p = parentOf.get(selectedFolder) ?? ''; p; p = parentOf.get(p) ?? '') {
+      if (!expanded.has(p)) missing.push(p);
+    }
+    if (missing.length) expanded = new Set([...expanded, ...missing]);
+  });
+
+  function toggleExpanded(ev: Event, id: string) {
+    ev.stopPropagation();
+    const next = new Set(expanded);
+    if (!next.delete(id)) next.add(id);
+    expanded = next;
+  }
+
   type MenuState =
     | { kind: 'root-folders'; x: number; y: number }
     | { kind: 'folder'; folderId: string; x: number; y: number }
@@ -134,7 +164,7 @@
   {/if}
 {/snippet}
 
-{#snippet folderRow(folder: Folder, depth: number)}
+{#snippet folderRow(folder: Folder, depth: number, hasChildren: boolean)}
   <button
     class="folder-item"
     class:selected={selectedFolder === folder.id}
@@ -142,6 +172,27 @@
     style:padding-left="{16 + depth * 14}px"
     onclick={() => { if (folder.selectable !== false) onSelectFolder(folder.id); }}
   >
+    {#if hasChildren}
+      <span
+        class="folder-chevron"
+        class:expanded={expanded.has(folder.id)}
+        role="button"
+        tabindex="-1"
+        aria-label={expanded.has(folder.id) ? t('folders.collapse') : t('folders.expand')}
+        aria-expanded={expanded.has(folder.id)}
+        onclick={(ev) => toggleExpanded(ev, folder.id)}
+        onkeydown={(ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            toggleExpanded(ev, folder.id);
+          }
+        }}
+      >
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6l6 6l-6 6"/></svg>
+      </span>
+    {:else if depth > 0}
+      <span class="folder-chevron-space"></span>
+    {/if}
     <span class="folder-icon">
       {@render folderIcon(folder.icon)}
     </span>
@@ -196,8 +247,8 @@
         </svg>
       </button>
     </div>
-    {#each sortedFolders as row (row.folder.id)}
-      {@render folderRow(row.folder, row.depth)}
+    {#each visibleRows as row (row.folder.id)}
+      {@render folderRow(row.folder, row.depth, row.hasChildren)}
     {/each}
   </div>
 
@@ -321,6 +372,31 @@
 
   .folder-item.selected .folder-icon {
     opacity: 1;
+  }
+
+  .folder-chevron,
+  .folder-chevron-space {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    margin-right: -4px;
+    flex-shrink: 0;
+  }
+
+  .folder-chevron {
+    border-radius: 4px;
+    color: var(--text-secondary);
+  }
+
+  .folder-chevron:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .folder-chevron.expanded svg {
+    transform: rotate(90deg);
   }
 
   .folder-name {

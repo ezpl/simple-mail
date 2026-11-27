@@ -43,6 +43,8 @@
     "archive": "封存",
     "folders": "資料夾",
     "folderActions": "資料夾動作",
+    "expand": "展開資料夾",
+    "collapse": "摺疊資料夾",
     "createNew": "建立新資料夾",
     "rename": "重新命名",
     "emptyFolder": "清空資料夾",

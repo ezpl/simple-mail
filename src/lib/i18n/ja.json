@@ -43,6 +43,8 @@
     "archive": "アーカイブ",
     "folders": "フォルダー",
     "folderActions": "フォルダー操作",
+    "expand": "フォルダーを展開",
+    "collapse": "フォルダーを折りたたむ",
     "createNew": "新しいフォルダーを作成",
     "rename": "名前の変更",
     "emptyFolder": "フォルダーを空にする",

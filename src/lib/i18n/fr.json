@@ -43,6 +43,8 @@
     "archive": "Archive",
     "folders": "Dossiers",
     "folderActions": "Actions sur le dossier",
+    "expand": "Développer le dossier",
+    "collapse": "Réduire le dossier",
     "createNew": "Créer un nouveau dossier",
     "rename": "Renommer",
     "emptyFolder": "Vider le dossier",

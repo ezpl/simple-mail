@@ -43,6 +43,8 @@
     "archive": "Archivio",
     "folders": "Cartelle",
     "folderActions": "Azioni cartella",
+    "expand": "Espandi cartella",
+    "collapse": "Comprimi cartella",
     "createNew": "Crea nuova cartella",
     "rename": "Rinomina",
     "emptyFolder": "Svuota cartella",

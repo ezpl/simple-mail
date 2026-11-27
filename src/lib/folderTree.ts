@@ -1,6 +1,6 @@
 import type { Folder } from './types';
 
-export interface FolderRow { folder: Folder; depth: number }
+export interface FolderRow { folder: Folder; depth: number; parent: string; hasChildren: boolean }
 
 const OWN_PREFIX = 'imap:';
 
@@ -20,12 +20,13 @@ export function flattenFolders(folders: Folder[], nameOf: (f: Folder) => string)
     ...top.filter((f) => !f.isFavorite && f.id.startsWith(OWN_PREFIX)).sort(byName),
   ];
   const rows: FolderRow[] = [];
-  const walk = (list: Folder[], depth: number) => {
+  const walk = (list: Folder[], depth: number, parent: string) => {
     for (const f of list) {
-      rows.push({ folder: f, depth });
-      walk([...(children.get(f.id) ?? [])].sort(byName), depth + 1);
+      const kids = children.get(f.id) ?? [];
+      rows.push({ folder: f, depth, parent, hasChildren: kids.length > 0 });
+      walk([...kids].sort(byName), depth + 1, f.id);
     }
   };
-  walk(ordered, 0);
+  walk(ordered, 0, "");
   return rows;
 }

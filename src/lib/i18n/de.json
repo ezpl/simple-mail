@@ -43,6 +43,8 @@
     "archive": "Archiv",
     "folders": "Ordner",
     "folderActions": "Ordneraktionen",
+    "expand": "Ordner erweitern",
+    "collapse": "Ordner reduzieren",
     "createNew": "Neuen Ordner erstellen",
     "rename": "Umbenennen",
     "emptyFolder": "Ordner leeren",
