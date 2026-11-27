@@ -3,13 +3,16 @@
   import { t } from '$lib/i18n/index.svelte';
   import { flattenFolders } from '$lib/folderTree';
   import { folderDisplayName } from '$lib/folderName';
+  import { FOLDER_COLOURS, type FolderColour } from '$lib/folderColours.svelte';
 
   interface Props {
     folders: Folder[];
     activeFolder: string;
     onSelectFolder: (id: string) => void;
     unreadCounts: Record<string, number>;
-    onCreateFolder?: () => void;
+    /** Create a server folder under `parent` ("" for the top level). */
+    onCreateFolder?: (parent: string) => void;
+    onSetFolderColour?: (id: string, colour: FolderColour | null) => void;
     onRenameFolder?: (id: string) => void;
     onDeleteFolder?: (id: string) => void;
     onToggleFolderFavorite?: (id: string) => void;
@@ -24,6 +27,7 @@
     onSelectFolder,
     unreadCounts,
     onCreateFolder,
+    onSetFolderColour,
     onRenameFolder,
     onDeleteFolder,
     onToggleFolderFavorite,
@@ -79,6 +83,19 @@
     menu = { kind: 'root-folders', x: rect.left, y: rect.bottom + 4 };
   }
 
+  function contextMenu(ev: MouseEvent, folderId: string | null) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    menu = folderId ? { kind: 'folder', folderId, x: ev.clientX, y: ev.clientY } : { kind: 'root-folders', x: ev.clientX, y: ev.clientY };
+  }
+
+  const isOwn = (id: string) => id.startsWith('imap:');
+
+  function doSetColour(folderId: string, colour: FolderColour | null) {
+    onSetFolderColour?.(folderId, colour);
+    closeMenu();
+  }
+
   function openFolderMenu(ev: MouseEvent | KeyboardEvent, folderId: string) {
     ev.stopPropagation();
     const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect();
@@ -89,8 +106,8 @@
     menu = null;
   }
 
-  function doCreateFolder() {
-    onCreateFolder?.();
+  function doCreateFolder(parent: string) {
+    onCreateFolder?.(parent);
     closeMenu();
   }
 
@@ -171,6 +188,7 @@
     class:folder-node={folder.selectable === false}
     style:padding-left="{16 + depth * 14}px"
     onclick={() => { if (folder.selectable !== false) onSelectFolder(folder.id); }}
+    oncontextmenu={(ev) => contextMenu(ev, folder.id)}
   >
     {#if hasChildren}
       <span
@@ -193,7 +211,7 @@
     {:else if depth > 0}
       <span class="folder-chevron-space"></span>
     {/if}
-    <span class="folder-icon">
+    <span class="folder-icon" style:color={folder.colour}>
       {@render folderIcon(folder.icon)}
     </span>
     <span class="folder-name">{folderDisplayName(folder)}</span>
@@ -230,7 +248,8 @@
 <aside class="folder-pane" class:active>
   <!-- Folders -->
   <div class="folder-section">
-    <div class="section-header section-header-with-actions">
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="section-header section-header-with-actions" oncontextmenu={(ev) => contextMenu(ev, null)}>
       <div class="section-title">
         <span>{t('folders.folders')}</span>
       </div>
@@ -258,8 +277,11 @@
       style="left: {menu.x}px; top: {menu.y}px;"
     >
       {#if menu.kind === 'root-folders'}
-        <button class="menu-item" onclick={doCreateFolder}>{t('folders.createNew')}</button>
+        <button class="menu-item" onclick={() => doCreateFolder('')}>{t('folders.newFolder')}</button>
       {:else if menuFolder}
+        {#if isOwn(menuFolder.id)}
+          <button class="menu-item" onclick={() => doCreateFolder(menuFolder.id)}>{t('folders.newFolder')}</button>
+        {/if}
         {#if menuFolder.isSystem === false}
           <button class="menu-item" onclick={() => doRenameFolder(menuFolder.id)}>{t('folders.rename')}</button>
           <button class="menu-item" onclick={() => doDeleteFolder(menuFolder.id)}>{t('common.delete')}</button>
@@ -270,6 +292,20 @@
         <button class="menu-item" onclick={() => doToggleFavorite(menuFolder.id)}>
           {menuFolder.isFavorite ? t('folders.unpin') : t('folders.pin')}
         </button>
+        <div class="menu-heading">{t('folders.colour')}</div>
+        <div class="colour-row">
+          {#each Object.entries(FOLDER_COLOURS) as [name, value] (name)}
+            <button
+              class="colour-swatch"
+              class:chosen={menuFolder.colour === value}
+              style:background={value}
+              aria-label={t(`folders.colour${name[0].toUpperCase()}${name.slice(1)}`)}
+              title={t(`folders.colour${name[0].toUpperCase()}${name.slice(1)}`)}
+              onclick={() => doSetColour(menuFolder.id, name as FolderColour)}
+            ></button>
+          {/each}
+        </div>
+        <button class="menu-item" onclick={() => doSetColour(menuFolder.id, null)}>{t('folders.noColour')}</button>
       {/if}
     </div>
   {/if}
@@ -289,6 +325,32 @@
     overflow-y: auto;
     flex-shrink: 0;
     user-select: none;
+  }
+
+  .menu-heading {
+    padding: 6px 12px 2px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  .colour-row {
+    display: grid;
+    grid-template-columns: repeat(4, 20px);
+    gap: 6px;
+    padding: 4px 12px 6px;
+  }
+
+  .colour-swatch {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: 2px solid transparent;
+  }
+
+  .colour-swatch.chosen,
+  .colour-swatch:hover {
+    border-color: var(--text-primary);
   }
 
   /* ── Sections ── */

@@ -45,14 +45,27 @@
     "folderActions": "文件夹操作",
     "expand": "展开文件夹",
     "collapse": "折叠文件夹",
-    "createNew": "新建文件夹",
     "rename": "重命名",
     "emptyFolder": "清空文件夹",
     "pin": "置顶",
     "unpin": "取消置顶",
     "pinned": "已置顶",
     "moveTo": "移动到",
-    "recentFolders": "最近使用的文件夹"
+    "recentFolders": "最近使用的文件夹",
+    "newFolder": "新建文件夹",
+    "folderName": "文件夹名称",
+    "create": "创建",
+    "createFailed": "无法创建文件夹“{name}”：{error}",
+    "colour": "颜色",
+    "noColour": "无颜色",
+    "colourRed": "红色",
+    "colourOrange": "橙色",
+    "colourGold": "金色",
+    "colourGreen": "绿色",
+    "colourTeal": "青色",
+    "colourBlue": "蓝色",
+    "colourPurple": "紫色",
+    "colourPink": "粉色"
   },
   "messageList": {
     "priority": "优先",
@@ -109,7 +122,16 @@
     "attachSaveAs": "另存为…",
     "repliedAt": "您于 {date} {time} 回复了此邮件",
     "replied": "您已回复此邮件",
-    "conversation": "会话"
+    "conversation": "会话",
+    "conversationSummary": "{count} 封邮件 · 已发送 {sent} · 已接收 {received} · {people}",
+    "directionSent": "↑ 你",
+    "directionReceived": "↓ {name}",
+    "you": "你",
+    "showFullMessage": "显示完整邮件",
+    "showQuoted": "显示引用文本",
+    "hideQuoted": "隐藏引用文本",
+    "showSignature": "显示签名",
+    "hideSignature": "隐藏签名"
   },
   "compose": {
     "newMail": "新邮件",
@@ -596,7 +618,8 @@
     "calendar": "正在与 {host} 同步日历 · {account}",
     "contacts": "正在与 {host} 同步联系人 · {account}",
     "ai": "正在使用 AI 服务",
-    "more": "还有 {count} 项"
+    "more": "还有 {count} 项",
+    "syncProgress": "同步进度"
   },
   "invite": {
     "methodRequest": "会议邀请",

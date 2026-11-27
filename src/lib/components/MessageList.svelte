@@ -2,6 +2,7 @@
   import { clockNow } from '$lib/clock.svelte';
   import type { Email } from '$lib/types';
   import { formatDate } from '$lib/utils';
+  import { contactColour } from '$lib/contactColour';
   import { t } from '$lib/i18n/index.svelte';
   import { mailView, setThreadPreview, type ThreadPreview } from '$lib/mailView.svelte';
 
@@ -34,9 +35,11 @@
     folderLabel?: (folderId: string) => string;
     /** Ids of the messages standing for a whole conversation row. */
     threadRowIds?: Set<string>;
+    /** A row took keyboard focus. */
+    onFocusList?: () => void;
   }
 
-  let { emails, selectedEmail, currentFolder, folderName, onSelectEmail, onOpenDraft, onToggleStar, onTogglePin, onToggleFocused, onDeleteEmail, onClearSelection, onContextMenu, onPreviewMissing, visibleList = $bindable([]), active = false, checkedIds = $bindable(new Set<string>()), threaded = false, conversationOf = (e: Email) => [e], ownAddresses = [], folderLabel = (id: string) => id, threadRowIds = $bindable(new Set<string>()) }: Props = $props();
+  let { emails, selectedEmail, currentFolder, folderName, onSelectEmail, onOpenDraft, onToggleStar, onTogglePin, onToggleFocused, onDeleteEmail, onClearSelection, onContextMenu, onPreviewMissing, visibleList = $bindable([]), active = false, checkedIds = $bindable(new Set<string>()), threaded = false, conversationOf = (e: Email) => [e], ownAddresses = [], folderLabel = (id: string) => id, threadRowIds = $bindable(new Set<string>()), onFocusList }: Props = $props();
 
   let activeTab = $state<'focused' | 'other'>('focused');
   let filterSort = $state<'date' | 'starred' | 'unread'>('date');
@@ -169,6 +172,15 @@
   function handleAction(e: MouseEvent, action: () => void) {
     e.stopPropagation();
     action();
+  }
+
+  /** The row after or before the current one; the current row is the one holding the open message. */
+  export function neighbour(down: boolean): Email | null {
+    if (rows.length === 0) return null;
+    let i = rows.findIndex((r) => r.email.id === selectedEmail?.id);
+    if (i < 0) i = rows.findIndex((r) => !r.child && r.members.some((m) => m.id === selectedEmail?.id));
+    if (i < 0) return rows[0].email;
+    return rows[Math.max(0, Math.min(rows.length - 1, i + (down ? 1 : -1)))].email;
   }
 
   // Scroll selected email into view when selection changes via keyboard
@@ -334,7 +346,7 @@
   </div>
 
   <!-- Email Items -->
-  <div class="email-items" class:active bind:this={emailItemsEl}>
+  <div class="email-items" class:active bind:this={emailItemsEl} onfocusin={() => onFocusList?.()}>
     {#each rows as row (row.email.id)}
       {@const email = row.email}
       {@const isThread = row.members.length > 1}
@@ -388,7 +400,7 @@
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
             <span class="avatar-wrapper" role="button" tabindex="-1" onclick={(e) => toggleCheck(e, email.id)}>
-              <span class="avatar-face" style="background-color: {email.from.color}">
+              <span class="avatar-face" style="background-color: {contactColour(email.from.email)}">
                 {#if email.from.photoUrl}
                   <img class="avatar-img" src={email.from.photoUrl} alt={email.from.name} />
                 {:else}
@@ -686,6 +698,11 @@
 
   .email-item.selected {
     background: var(--bg-selected);
+  }
+
+  .email-items.active .email-item.selected {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 
   .email-item.selected:hover {

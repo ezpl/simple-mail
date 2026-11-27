@@ -45,14 +45,27 @@
     "folderActions": "Ordneraktionen",
     "expand": "Ordner erweitern",
     "collapse": "Ordner reduzieren",
-    "createNew": "Neuen Ordner erstellen",
     "rename": "Umbenennen",
     "emptyFolder": "Ordner leeren",
     "pin": "Anheften",
     "unpin": "Lösen",
     "pinned": "Angeheftet",
     "moveTo": "Verschieben nach",
-    "recentFolders": "Zuletzt verwendete Ordner"
+    "recentFolders": "Zuletzt verwendete Ordner",
+    "newFolder": "Neuer Ordner",
+    "folderName": "Ordnername",
+    "create": "Erstellen",
+    "createFailed": "Der Ordner „{name}“ konnte nicht erstellt werden: {error}",
+    "colour": "Farbe",
+    "noColour": "Keine Farbe",
+    "colourRed": "Rot",
+    "colourOrange": "Orange",
+    "colourGold": "Gold",
+    "colourGreen": "Grün",
+    "colourTeal": "Petrol",
+    "colourBlue": "Blau",
+    "colourPurple": "Lila",
+    "colourPink": "Rosa"
   },
   "messageList": {
     "priority": "Priorität",
@@ -109,7 +122,16 @@
     "attachSaveAs": "Speichern unter…",
     "repliedAt": "Sie haben am {date} um {time} geantwortet",
     "replied": "Sie haben auf diese Nachricht geantwortet",
-    "conversation": "Unterhaltung"
+    "conversation": "Unterhaltung",
+    "conversationSummary": "{count} Nachrichten · {sent} gesendet · {received} empfangen · {people}",
+    "directionSent": "↑ Sie",
+    "directionReceived": "↓ {name}",
+    "you": "Sie",
+    "showFullMessage": "Vollständige Nachricht anzeigen",
+    "showQuoted": "Zitierten Text anzeigen",
+    "hideQuoted": "Zitierten Text ausblenden",
+    "showSignature": "Signatur anzeigen",
+    "hideSignature": "Signatur ausblenden"
   },
   "compose": {
     "newMail": "Neue E-Mail",
@@ -596,7 +618,8 @@
     "calendar": "Kalender wird mit {host} synchronisiert · {account}",
     "contacts": "Kontakte werden mit {host} synchronisiert · {account}",
     "ai": "KI-Dienst wird verwendet",
-    "more": "+{count} weitere"
+    "more": "+{count} weitere",
+    "syncProgress": "Synchronisierungsfortschritt"
   },
   "invite": {
     "methodRequest": "Einladung",

@@ -45,6 +45,8 @@ pub struct EnvelopeInfo {
     pub in_reply_to: String,
     /// The References chain as space-separated `<id>` tokens, oldest first.
     pub references: String,
+    /// Microsoft's Thread-Index header as sent (base64); empty when absent.
+    pub thread_index: String,
     pub subject: String,
     pub date: String,
     pub is_read: bool,
@@ -364,6 +366,7 @@ pub async fn sync_folder(
     imap_folder: &str,
     local_folder: &str,
     is_gmail: bool,
+    progress: &(dyn Fn(usize, usize) + Sync),
 ) -> Result<SyncResult> {
     const FETCH_PAGE_SIZE: usize = 100;
 
@@ -444,9 +447,9 @@ pub async fn sync_folder(
         // round trip. See `parse_delivered_to` for why PEEK and why these
         // three fields specifically.
         let query = if is_gmail {
-            "(UID FLAGS X-GM-LABELS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
+            "(UID FLAGS X-GM-LABELS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES THREAD-INDEX DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
         } else {
-            "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
+            "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES THREAD-INDEX DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
         };
 
         log::info!("sync_folder {}/{}: uid_fetch range='{}' query='{}'", account_id, local_folder, range, query);
@@ -469,6 +472,7 @@ pub async fn sync_folder(
                     message_id: envelope.5,
                     in_reply_to: thread.0,
                     references: thread.1,
+                    thread_index: thread.2,
                     subject: envelope.6,
                     date: envelope.7,
                     is_read: has_flag(fetch, Flag::Seen),
@@ -532,7 +536,8 @@ pub async fn sync_folder(
             .map(|(i, e)| (e.uid, i))
             .collect();
 
-        for chunk in new_uids.chunks(25) {
+        for (i, chunk) in new_uids.chunks(25).enumerate() {
+            progress(i * 25, new_uids.len());
             let range: Vec<String> = chunk.iter().map(|u| u.to_string()).collect();
             let range_str = range.join(",");
 
@@ -614,11 +619,12 @@ pub async fn sync_folder(
 
                 // Batch envelope fetch for the missing UIDs.
                 let query = if is_gmail {
-                    "(UID FLAGS X-GM-LABELS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
+                    "(UID FLAGS X-GM-LABELS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES THREAD-INDEX DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
                 } else {
-                    "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
+                    "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES THREAD-INDEX DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
                 };
-                for chunk in missing.chunks(100) {
+                for (i, chunk) in missing.chunks(100).enumerate() {
+                    progress(i * 100, missing.len());
                     let range: Vec<String> = chunk.iter().map(|u| u.to_string()).collect();
                     let range_str = range.join(",");
                     match session.uid_fetch(&range_str, query).await {
@@ -639,6 +645,7 @@ pub async fn sync_folder(
                                         message_id: envelope.5,
                                         in_reply_to: thread.0,
                                         references: thread.1,
+                                        thread_index: thread.2,
                                         subject: envelope.6,
                                         date: envelope.7,
                                         is_read: has_flag(fetch, Flag::Seen),
@@ -974,6 +981,45 @@ pub fn decode_mailbox_name(raw: &str) -> String {
     out
 }
 
+/// Encode a mailbox name in RFC 3501 modified UTF-7.
+pub fn encode_mailbox_name(name: &str) -> String {
+    fn flush(out: &mut String, pending: &mut Vec<u16>) {
+        if pending.is_empty() { return; }
+        let bytes: Vec<u8> = pending.iter().flat_map(|u| u.to_be_bytes()).collect();
+        out.push('&');
+        out.push_str(&base64::engine::general_purpose::STANDARD_NO_PAD.encode(bytes).replace('/', ","));
+        out.push('-');
+        pending.clear();
+    }
+    let mut out = String::new();
+    let mut pending: Vec<u16> = Vec::new();
+    for c in name.chars() {
+        if (' '..='~').contains(&c) {
+            flush(&mut out, &mut pending);
+            if c == '&' { out.push_str("&-") } else { out.push(c) }
+        } else {
+            pending.extend(c.encode_utf16(&mut [0; 2]).iter());
+        }
+    }
+    flush(&mut out, &mut pending);
+    out
+}
+
+/// Create a mailbox under `parent` (a server name, "" for the top level) with the
+/// server's delimiter. Returns the new mailbox's server name.
+pub async fn create_mailbox(session: &mut ImapSession, parent: &str, name: &str) -> Result<String> {
+    let boxes = list_mailboxes(session).await?;
+    let delimiter = boxes.iter()
+        .find(|b| b.name == parent)
+        .or_else(|| boxes.first())
+        .and_then(|b| b.delimiter.clone())
+        .unwrap_or_else(|| "/".to_string());
+    let leaf = encode_mailbox_name(name.trim());
+    let full = if parent.is_empty() { leaf } else { format!("{parent}{delimiter}{leaf}") };
+    session.create(&full).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(full)
+}
+
 // ── Flag mutations (multi-device safe) ──────────────────
 
 /// Set flags on messages by UID. Uses +FLAGS so it's additive and safe
@@ -1145,7 +1191,13 @@ fn pick_delivered_to(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{folder_tree, is_auth_rejection, is_transient_transport, pick_delivered_to, FolderNode, Mailbox};
+    use super::{decode_mailbox_name, encode_mailbox_name, folder_tree, is_auth_rejection, is_transient_transport, pick_delivered_to, FolderNode, Mailbox};
+
+    #[test]
+    fn mailbox_name_is_modified_utf7() {
+        assert_eq!(encode_mailbox_name("Kvitteringer æøå & Co"), "Kvitteringer &AOYA+ADl- &- Co");
+        assert_eq!(decode_mailbox_name(&encode_mailbox_name("Blåbær/日本")), "Blåbær/日本");
+    }
 
     fn mb(name: &str, delim: Option<&str>, noselect: bool, role: Option<&'static str>) -> Mailbox {
         Mailbox { name: name.into(), delimiter: delim.map(Into::into), noselect, role }
@@ -1466,7 +1518,7 @@ fn parse_envelope(fetch: &Fetch) -> (String, String, Vec<(String, String)>, Vec<
 
 /// In-Reply-To and References from the fetched header block, each id in
 /// `<id>` form like `message_id`; References space-separated, oldest first.
-fn parse_thread_headers(fetch: &Fetch) -> (String, String) {
+fn parse_thread_headers(fetch: &Fetch) -> (String, String, String) {
     let Some(msg) = fetch.header().and_then(|raw| mail_parser::MessageParser::default().parse_headers(raw)) else {
         return Default::default();
     };
@@ -1480,7 +1532,8 @@ fn parse_thread_headers(fetch: &Fetch) -> (String, String) {
             .collect()
     };
     let in_reply_to = ids(msg.in_reply_to()).into_iter().next().unwrap_or_default();
-    (in_reply_to, ids(msg.references()).join(" "))
+    let thread_index: String = msg.header_raw("Thread-Index").unwrap_or_default().split_whitespace().collect();
+    (in_reply_to, ids(msg.references()).join(" "), thread_index)
 }
 
 /// Parse loose date formats commonly seen in IMAP envelopes.
@@ -1588,9 +1641,13 @@ fn attachment_parts(raw: &str) -> Vec<(String, String, Option<Vec<u8>>)> {
 
     let mut result = Vec::new();
     let Some(msg) = mail_parser::MessageParser::default().parse(raw.as_bytes()) else { return result };
+    let shown = inline_image_cids(&msg);
     let mut idx = 0;
     while let Some(part) = msg.attachment(idx) {
         idx += 1;
+        if part_cid(part).is_some_and(|cid| shown.contains(cid)) {
+            continue;
+        }
         let filename = part.attachment_name()
             .filter(|n| !n.trim().is_empty())
             .unwrap_or("attachment")
@@ -1619,6 +1676,25 @@ fn attachment_parts(raw: &str) -> Vec<(String, String, Option<Vec<u8>>)> {
         result.push((filename, mime_type, bytes));
     }
     result
+}
+
+fn part_cid<'a>(part: &'a mail_parser::MessagePart<'_>) -> Option<&'a str> {
+    use mail_parser::MimeHeaders;
+    part.content_id().map(|id| id.trim_matches(|c| c == '<' || c == '>')).filter(|id| !id.is_empty())
+}
+
+/// Content-IDs of image parts the body shows: referenced by `cid:` in the HTML, or marked inline.
+fn inline_image_cids(msg: &mail_parser::Message<'_>) -> std::collections::HashSet<String> {
+    use mail_parser::MimeHeaders;
+    let html = msg.body_html(0).unwrap_or_default();
+    msg.parts.iter()
+        .filter(|p| p.content_type().is_some_and(|ct| ct.c_type.eq_ignore_ascii_case("image")))
+        .filter_map(|p| {
+            let cid = part_cid(p)?;
+            let inline = p.content_disposition().is_some_and(|d| d.is_inline());
+            (inline || html.contains(&format!("cid:{cid}"))).then(|| cid.to_string())
+        })
+        .collect()
 }
 
 /// Extract metadata (filename, MIME type, size) for every attachment in the message.
@@ -1935,14 +2011,15 @@ fn extract_html_body(raw: &str) -> String {
 
     // Prefer HTML body, then plain text
     if let Some(html) = message.body_html(0) {
-        return resolve_cid_references(&message, &html);
+        return append_unreferenced_inline_images(&message, &html, resolve_cid_references(&message, &html));
     }
 
     if let Some(text) = message.body_text(0) {
-        return format!(
+        let pre = format!(
             "<pre style=\"white-space: pre-wrap; font-family: inherit;\">{}</pre>",
             html_escape(&text)
         );
+        return append_unreferenced_inline_images(&message, "", pre);
     }
 
     // Walk all parts looking for any text content
@@ -1961,6 +2038,20 @@ fn extract_html_body(raw: &str) -> String {
     }
 
     fallback_extract(raw)
+}
+
+/// Inline images the HTML never references, appended so they show and stay out of the attachments.
+fn append_unreferenced_inline_images(message: &mail_parser::Message<'_>, html: &str, mut body: String) -> String {
+    use mail_parser::{MimeHeaders, PartType};
+    let shown = inline_image_cids(message);
+    for part in &message.parts {
+        if part_cid(part).filter(|c| shown.contains(*c) && !html.contains(&format!("cid:{c}"))).is_none() { continue }
+        let (PartType::Binary(data) | PartType::InlineBinary(data)) = &part.body else { continue };
+        let ct = part.content_type().map(|ct| format!("{}/{}", ct.c_type, ct.c_subtype.as_deref().unwrap_or("png"))).unwrap_or_default();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(data.as_ref());
+        body.push_str(&format!("<p><img src=\"data:{ct};base64,{b64}\" alt=\"\"></p>"));
+    }
+    body
 }
 
 /// Replace `cid:xxx` references in HTML with inline `data:` URIs built from
@@ -2028,4 +2119,28 @@ fn fallback_extract(raw: &str) -> String {
         .nth(1)
         .unwrap_or(raw);
     format!("<pre style=\"white-space: pre-wrap;\">{}</pre>", html_escape(text))
+}
+
+#[cfg(test)]
+mod inline_image_tests {
+    use super::{extract_attachment_meta, extract_html_body};
+
+    const MESSAGE: &str = "From: a@example.test\r\nTo: b@example.test\r\nSubject: Logo\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n\
+--m\r\nContent-Type: multipart/related; boundary=\"r\"\r\n\r\n\
+--r\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hello</p><img src=\"cid:logo@x\">\r\n\
+--r\r\nContent-Type: image/png; name=\"logo.png\"\r\nContent-ID: <logo@x>\r\nContent-Disposition: attachment; filename=\"logo.png\"\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n\
+--r\r\nContent-Type: image/png; name=\"badge.png\"\r\nContent-ID: <badge@x>\r\nContent-Disposition: inline; filename=\"badge.png\"\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgp=\r\n\
+--r--\r\n\
+--m\r\nContent-Type: image/png; name=\"photo.png\"\r\nContent-Disposition: attachment; filename=\"photo.png\"\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgq=\r\n\
+--m--\r\n";
+
+    #[test]
+    fn images_the_body_shows_are_not_attachments() {
+        let names: Vec<String> = extract_attachment_meta(MESSAGE).into_iter().map(|a| a.filename).collect();
+        assert_eq!(names, ["photo.png"]);
+        let html = extract_html_body(MESSAGE);
+        assert!(!html.contains("cid:"), "{html}");
+        assert_eq!(html.matches("data:image/png;base64,").count(), 2, "{html}");
+    }
 }

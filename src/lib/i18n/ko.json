@@ -45,14 +45,27 @@
     "folderActions": "폴더 작업",
     "expand": "폴더 펼치기",
     "collapse": "폴더 접기",
-    "createNew": "새 폴더 만들기",
     "rename": "이름 바꾸기",
     "emptyFolder": "폴더 비우기",
     "pin": "고정",
     "unpin": "고정 해제",
     "pinned": "고정됨",
     "moveTo": "이동",
-    "recentFolders": "최근 폴더"
+    "recentFolders": "최근 폴더",
+    "newFolder": "새 폴더",
+    "folderName": "폴더 이름",
+    "create": "만들기",
+    "createFailed": "\"{name}\" 폴더를 만들 수 없습니다: {error}",
+    "colour": "색상",
+    "noColour": "색상 없음",
+    "colourRed": "빨간색",
+    "colourOrange": "주황색",
+    "colourGold": "금색",
+    "colourGreen": "초록색",
+    "colourTeal": "청록색",
+    "colourBlue": "파란색",
+    "colourPurple": "보라색",
+    "colourPink": "분홍색"
   },
   "messageList": {
     "priority": "중요",
@@ -109,7 +122,16 @@
     "attachSaveAs": "다른 이름으로 저장…",
     "repliedAt": "{date} {time}에 회신함",
     "replied": "이 메시지에 회신했습니다",
-    "conversation": "대화"
+    "conversation": "대화",
+    "conversationSummary": "메시지 {count}개 · 보냄 {sent} · 받음 {received} · {people}",
+    "directionSent": "↑ 나",
+    "directionReceived": "↓ {name}",
+    "you": "나",
+    "showFullMessage": "전체 메시지 보기",
+    "showQuoted": "인용된 텍스트 보기",
+    "hideQuoted": "인용된 텍스트 숨기기",
+    "showSignature": "서명 보기",
+    "hideSignature": "서명 숨기기"
   },
   "compose": {
     "newMail": "새 메일",
@@ -596,7 +618,8 @@
     "calendar": "{host}과(와) 캘린더 동기화 중 · {account}",
     "contacts": "{host}과(와) 연락처 동기화 중 · {account}",
     "ai": "AI 서비스 처리 중",
-    "more": "외 {count}개"
+    "more": "외 {count}개",
+    "syncProgress": "동기화 진행률"
   },
   "invite": {
     "methodRequest": "모임 초대",

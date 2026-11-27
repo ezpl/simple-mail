@@ -160,6 +160,22 @@ pub struct MailSyncCompletedEvent {
     pub seq: u64,
 }
 
+/// How far a mail sync has come: folders done of folders to sync, and messages
+/// fetched of messages to fetch in the folder being synced (0 of 0 when unknown).
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct MailSyncProgressEvent {
+    pub account_id: String,
+    pub folders_done: usize,
+    pub folders_total: usize,
+    pub fetched: usize,
+    pub to_fetch: usize,
+}
+
+pub fn emit_mail_sync_progress(app: &AppHandle, payload: MailSyncProgressEvent) {
+    let _ = app.emit("mail:sync-progress", payload);
+}
+
 pub fn emit_mail_sync_completed(app: &AppHandle, payload: MailSyncCompletedEvent) {
     if let Err(e) = app.emit(MAIL_SYNC_COMPLETED, payload) {
         log::error!("Failed to emit {}: {}", MAIL_SYNC_COMPLETED, e);

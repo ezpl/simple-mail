@@ -45,7 +45,11 @@
     ],
     "windows": {
       "nsis": {
-        "template": "windows/installer.nsi"
+        "template": "windows/installer.nsi",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "windows/installer-header.bmp",
+        "sidebarImage": "windows/installer-sidebar.bmp"
       }
     },
     "linux": {

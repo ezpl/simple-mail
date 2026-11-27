@@ -552,6 +552,9 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
         .execute_batch("ALTER TABLE emails ADD COLUMN in_reply_to TEXT NOT NULL DEFAULT ''")
         .is_ok();
     conn.execute_batch("ALTER TABLE emails ADD COLUMN thread_refs TEXT NOT NULL DEFAULT ''").ok();
+    let thread_columns_added = conn
+        .execute_batch("ALTER TABLE emails ADD COLUMN thread_index TEXT NOT NULL DEFAULT ''")
+        .is_ok() || thread_columns_added;
     if thread_columns_added {
         conn.execute(
             "UPDATE imap_folder_state SET uid_next = COALESCE(

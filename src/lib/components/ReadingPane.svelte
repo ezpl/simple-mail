@@ -9,6 +9,8 @@
   import { beginRenderTrace, installRenderTraceConsole, DISABLED_TRACE, type RenderTrace } from '$lib/renderTrace';
   import { open } from '@tauri-apps/plugin-shell';
   import { t } from '$lib/i18n/index.svelte';
+  import { contactColour } from '$lib/contactColour';
+  import { splitBody, visibleBody } from '$lib/quoteStrip';
 
   interface Props {
     email: Email | null;
@@ -39,14 +41,45 @@
     conversation?: Email[];
     newestFirst?: boolean;
     onSelectMessage?: (email: Email) => void;
+    /** The user's addresses, lowercased: their messages are the sent bubbles. */
+    ownAddresses?: string[];
   }
 
-  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage }: Props = $props();
+  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, ownAddresses = [] }: Props = $props();
 
   let orderedConversation = $derived(conversation.length > 1 ? (newestFirst ? [...conversation].reverse() : conversation) : []);
   let openIndex = $derived(orderedConversation.findIndex((m) => m.id === email?.id));
   let messagesAbove = $derived(openIndex > 0 ? orderedConversation.slice(0, openIndex) : []);
   let messagesBelow = $derived(openIndex >= 0 ? orderedConversation.slice(openIndex + 1) : []);
+
+  // ── Conversation bubbles ──
+  let inConversation = $derived(orderedConversation.length > 1 && openIndex >= 0);
+  const isOwn = (m: Email) => ownAddresses.includes(m.from.email.toLowerCase());
+  const senderName = (m: Email) => m.from.name || m.from.email;
+  const recipientNames = (m: Email) => [...m.to, ...(m.cc ?? [])].map((r) => r.name || r.email).join(', ');
+  let summary = $derived.by(() => {
+    const sent = orderedConversation.filter(isOwn).length;
+    const people = new Map<string, string>();
+    for (const m of orderedConversation) {
+      for (const c of [m.from, ...m.to, ...(m.cc ?? [])]) {
+        const address = c.email.toLowerCase();
+        if (address && !ownAddresses.includes(address) && !people.has(address)) people.set(address, c.name || c.email);
+      }
+    }
+    return t('readingPane.conversationSummary', {
+      count: orderedConversation.length, sent, received: orderedConversation.length - sent, people: [...people.values()].join(', '),
+    });
+  });
+
+  // What the open bubble shows; reset whenever another message opens.
+  let shown = $state({ id: '', full: false, quoted: false, signature: false });
+  let show = $derived(shown.id === email?.id ? shown : { id: email?.id ?? '', full: false, quoted: false, signature: false });
+  function toggleShown(part: 'full' | 'quoted' | 'signature') {
+    shown = { ...show, [part]: !show[part] };
+  }
+  let bodyParts = $derived(inConversation && email?.body ? splitBody(email.body) : null);
+  let stripped = $derived(!!bodyParts && (bodyParts.quoted !== '' || bodyParts.signature !== ''));
+  let shownBody = $derived(stripped && email ? visibleBody(email.body, show) : (email?.body ?? ''));
 
   // While the invitation card is shown, the raw .ics parts are not listed as attachments.
   let listedAttachments = $derived(
@@ -498,7 +531,7 @@
     if (iframeEl && email?.body) {
       iframeInitialized = false;
       hoveredLink = null;
-      writeIframeContent(iframeEl, bodySrcdoc(email.body));
+      writeIframeContent(iframeEl, bodySrcdoc(shownBody));
     }
     return () => teardownIframe?.();
   });
@@ -506,16 +539,37 @@
   // Reset headers view when email changes
 </script>
 
+{#snippet directionLabel(m: Email)}
+  <span class="bubble-direction">{isOwn(m) ? t('readingPane.directionSent') : t('readingPane.directionReceived', { name: senderName(m) })}</span>
+{/snippet}
+
 {#snippet conversationStack(messages: Email[])}
   {#if messages.length > 0}
     <div class="conversation-stack" role="group" aria-label={t('readingPane.conversation')}>
-      {#each messages as m (m.id)}
-        <button type="button" class="conversation-card" class:unread={!m.isRead} onclick={() => onSelectMessage?.(m)}>
-          <span class="meta-avatar conversation-avatar" style="background-color: {m.from.color}">{m.from.initials}</span>
-          <span class="conversation-from">{m.from.name || m.from.email}</span>
-          <span class="conversation-preview">{m.preview}</span>
-          <span class="conversation-date">{formatFullDate(m.date)}</span>
-        </button>
+      {#each messages as m, i (m.id)}
+        {@const own = isOwn(m)}
+        {@const continued = i > 0 && messages[i - 1].from.email.toLowerCase() === m.from.email.toLowerCase()}
+        <div class="bubble-row" class:sent={own} class:received={!own} class:continued>
+          {#if !own}
+            <span class="meta-avatar bubble-avatar" class:hidden-avatar={continued} style="background-color: {contactColour(m.from.email)}" aria-hidden="true">{m.from.initials}</span>
+          {/if}
+          <button type="button" class="bubble" class:sent={own} class:collapsed={m.isRead} onclick={() => onSelectMessage?.(m)}>
+            {#if m.isRead}
+              <span class="bubble-line">
+                {#if !continued}<span class="conversation-from">{own ? t('readingPane.you') : senderName(m)}</span>{/if}
+                <span class="conversation-date">{formatFullDate(m.date)}</span>
+                <span class="conversation-preview">{m.preview}</span>
+              </span>
+            {:else}
+              <span class="bubble-line">
+                {#if !continued}{@render directionLabel(m)}{/if}
+                <span class="conversation-date">{formatFullDate(m.date)}</span>
+              </span>
+              <span class="bubble-recipients">{t('readingPane.to')}: {recipientNames(m)}</span>
+              <span class="bubble-preview">{m.preview}</span>
+            {/if}
+          </button>
+        </div>
       {/each}
     </div>
   {/if}
@@ -526,7 +580,30 @@
   {#if email}
     <!-- Email Content -->
     <div class="email-content" class:pane-focused={focused}>
+      {#if inConversation}<div class="conversation-summary">{summary}</div>{/if}
       {@render conversationStack(messagesAbove)}
+      <div class="open-bubble" class:bubble-frame={inConversation} class:sent={inConversation && isOwn(email)} class:received={inConversation && !isOwn(email)}>
+      {#if inConversation}
+        <div class="bubble-head">
+          {@render directionLabel(email)}
+          <span class="bubble-recipients">{t('readingPane.to')}: {recipientNames(email)}</span>
+          {#if stripped}
+            <button
+              type="button"
+              class="full-message-btn"
+              class:active={show.full}
+              aria-pressed={show.full}
+              aria-label={t('readingPane.showFullMessage')}
+              title={t('readingPane.showFullMessage')}
+              onclick={() => toggleShown('full')}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 9V4h5M20 15v5h-5M4 4l6 6M20 20l-6-6" />
+              </svg>
+            </button>
+          {/if}
+        </div>
+      {/if}
       <!-- Header -->
       <div class="email-header">
         <div class="email-subject-row">
@@ -564,7 +641,7 @@
           </table>
         {:else}
           <div class="email-meta">
-            <span class="meta-avatar" style="background-color: {email.from.color}">
+            <span class="meta-avatar" style="background-color: {contactColour(email.from.email)}">
               {#if email.from.photoUrl}
                 <img class="meta-avatar-img" src={email.from.photoUrl} alt={email.from.name} />
               {:else}
@@ -742,8 +819,23 @@
             <!-- Print-only: render body directly in DOM so it paginates correctly
                  (iframes can't break across pages). Hidden on screen, visible in print. -->
             <div class="print-body">{@html printBody(email.body)}</div>
+            {#if stripped && bodyParts && !show.full}
+              <div class="part-toggles">
+                {#if bodyParts.signature}
+                  <button type="button" class="part-toggle" aria-pressed={show.signature} onclick={() => toggleShown('signature')}>
+                    {show.signature ? t('readingPane.hideSignature') : t('readingPane.showSignature')}
+                  </button>
+                {/if}
+                {#if bodyParts.quoted}
+                  <button type="button" class="part-toggle" aria-pressed={show.quoted} onclick={() => toggleShown('quoted')}>
+                    {show.quoted ? t('readingPane.hideQuoted') : t('readingPane.showQuoted')}
+                  </button>
+                {/if}
+              </div>
+            {/if}
           {/if}
         </div>
+      </div>
       </div>
       {@render conversationStack(messagesBelow)}
     </div>
@@ -806,40 +898,179 @@
     border-bottom: 1px solid var(--border-light);
   }
 
-  .email-scroll + .conversation-stack {
+  .open-bubble + .conversation-stack {
     border-bottom: none;
     border-top: 1px solid var(--border-light);
   }
 
-  .conversation-card {
+  .conversation-summary {
+    flex-shrink: 0;
+    padding: 8px 16px 4px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .conversation-stack {
+    padding: 4px 0;
+  }
+
+  /* Sent bubbles sit in from the left, received ones in from the right. */
+  .bubble-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 0 16px;
+    margin-top: 8px;
+  }
+
+  .bubble-row.continued {
+    margin-top: 2px;
+  }
+
+  .bubble-row.sent {
+    padding-left: calc(16px + 12%);
+  }
+
+  .bubble-row.received {
+    padding-right: calc(16px + 12%);
+  }
+
+  .meta-avatar.bubble-avatar {
+    width: 28px;
+    height: 28px;
+    font-size: 11px;
+  }
+
+  .bubble-avatar.hidden-avatar {
+    visibility: hidden;
+  }
+
+  .bubble {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 12px;
+    text-align: left;
+    font-size: 13px;
+    color: var(--text-primary);
+    background: var(--bg-primary);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+  }
+
+  .bubble.sent {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 8%, var(--bg-primary));
+  }
+
+  .bubble:hover {
+    background: var(--bg-hover);
+  }
+
+  .bubble-line {
     display: flex;
     align-items: center;
     gap: 10px;
-    width: 100%;
-    max-width: 1000px;
-    padding: 8px 32px;
-    text-align: left;
+    min-width: 0;
+  }
+
+  .bubble-direction {
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+
+  .bubble-recipients {
+    font-size: 12px;
+    color: var(--text-secondary);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .bubble-preview {
+    color: var(--text-secondary);
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .open-bubble {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .open-bubble.bubble-frame {
+    margin: 8px 16px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+
+  .open-bubble.sent {
+    margin-left: calc(16px + 12%);
+    border-color: var(--accent);
+  }
+
+  .open-bubble.received {
+    margin-right: calc(16px + 12%);
+  }
+
+  .bubble-head {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px 0 32px;
     font-size: 13px;
     color: var(--text-primary);
   }
 
-  .conversation-card + .conversation-card {
-    border-top: 1px solid var(--border-light);
+  .bubble-head .bubble-recipients {
+    flex: 1;
+    min-width: 0;
   }
 
-  .conversation-card:hover {
-    background: var(--bg-hover);
-  }
-
-  .conversation-card.unread .conversation-from {
-    font-weight: 700;
-  }
-
-  .meta-avatar.conversation-avatar {
-    width: 24px;
-    height: 24px;
-    font-size: 10px;
+  .full-message-btn {
     flex-shrink: 0;
+    margin-left: auto;
+    width: 26px;
+    height: 26px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    color: var(--text-secondary);
+  }
+
+  .full-message-btn:hover,
+  .full-message-btn.active {
+    background: var(--bg-hover);
+    color: var(--accent-text);
+  }
+
+  .part-toggles {
+    display: flex;
+    gap: 8px;
+    padding: 4px 0 12px;
+  }
+
+  .part-toggle {
+    padding: 2px 8px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+
+  .part-toggle:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
   }
 
   .conversation-from {

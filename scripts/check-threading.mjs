@@ -10,11 +10,11 @@ let failures = 0;
 const ME = 'me@example.org';
 const person = (email) => ({ name: '', email, initials: '', color: '' });
 
-function msg(id, { subject = 'Plan', from = 'bob@example.org', to = [ME], day = 1, messageId, inReplyTo, references } = {}) {
+function msg(id, { subject = 'Plan', from = 'bob@example.org', to = [ME], day = 1, messageId, inReplyTo, references, threadIndex } = {}) {
   return {
     id, subject, from: person(from), to: to.map(person), cc: [],
     date: new Date(Date.UTC(2026, 0, day)),
-    messageId: messageId ?? `<${id}@example.org>`, inReplyTo, references,
+    messageId: messageId ?? `<${id}@example.org>`, inReplyTo, references, threadIndex,
   };
 }
 
@@ -54,17 +54,34 @@ check('subject fallback strips Re: and Sv: only', [
   msg('e', { subject: 'Vs: Plan', day: 6 }),
 ], [['a', 'b', 'c'], ['d'], ['e']]);
 
-check('subject fallback needs a shared participant and 14 days, not a reply prefix', [
+check('subject fallback needs a shared participant, at any age', [
   msg('a', { subject: 'Weekly report', from: 'bob@example.org', day: 1 }),
   msg('b', { subject: 'Re: Weekly report', from: 'eve@example.org', day: 2 }),
-  msg('c', { subject: 'Re: Weekly report', from: 'bob@example.org', day: 20 }),
+  msg('c', { subject: 'Re: Weekly report', from: 'bob@example.org', day: 120 }),
   msg('d', { subject: 'Weekly report', from: 'bob@example.org', day: 3 }),
-], [['a', 'd'], ['b'], ['c']]);
+], [['a', 'c', 'd'], ['b']]);
 
 check('a message with References does not use the subject', [
   msg('a', { subject: 'Plan', day: 1 }),
   msg('b', { subject: 'Re: Plan', day: 2, references: '<elsewhere@example.org>' }),
 ], [['a'], ['b']]);
+
+// The user's reply carries no reply headers and comes weeks after the message it answers;
+// the correspondent's answer names only that reply.
+check("the user's header-less reply joins an original weeks older", [
+  msg('orig', { subject: 'Plan', day: 1 }),
+  msg('mine', { subject: 'Re: Plan', from: ME, to: ['bob@example.org'], day: 60 }),
+  msg('answer', { subject: 'SV: Plan', day: 61, inReplyTo: '<mine@example.org>', references: '<mine@example.org>' }),
+], [['orig', 'mine', 'answer']]);
+
+// Thread-Index: 22 bytes name the conversation; each reply appends 5 more.
+const conv = Buffer.alloc(22, 7);
+const index = (head, tail) => Buffer.concat([head, Buffer.alloc(tail, 9)]).toString('base64');
+check('a shared Thread-Index conversation joins without References', [
+  msg('a', { subject: 'Quarterly figures', threadIndex: index(conv, 0) }),
+  msg('b', { subject: 'Changed subject', from: 'carol@example.org', threadIndex: index(conv, 5) }),
+  msg('c', { subject: 'Other topic', from: 'carol@example.org', threadIndex: index(Buffer.alloc(22, 8), 5) }),
+], [['a', 'b'], ['c']]);
 
 if (failures > 0) {
   console.error(`\n${failures} check(s) failed`);

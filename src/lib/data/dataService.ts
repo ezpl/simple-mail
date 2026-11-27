@@ -3,7 +3,7 @@
  * Falls back to in-memory mockData when running outside Tauri (e.g. `npm run dev` in browser).
  */
 
-import type { Account, Email, Theme } from '$lib/types';
+import type { Account, Email, Folder, Theme } from '$lib/types';
 import { mockAccounts } from '$lib/data/mockData';
 import { incNetwork, decNetwork, type Activity } from '$lib/networkActivity.svelte';
 import { buildSearchText } from '$lib/searchQuery';
@@ -320,6 +320,13 @@ export async function emptyFolder(accountId: string, folder: string): Promise<nu
   const inv = await getInvoke();
   if (!inv) return 0;
   return (await inv('empty_folder', { accountId, folder })) as number;
+}
+
+/** Create a server folder under `parent` ("" for the top level); returns the folders and the new id. */
+export async function createFolder(accountId: string, parent: string, name: string): Promise<[Folder[], string]> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) throw new Error('Folders can be created only in the desktop app');
+  return (await inv('create_folder', { accountId, parent, name })) as [Folder[], string];
 }
 
 /** Move an email to a different folder (Archive, Junk, Inbox, etc.). */

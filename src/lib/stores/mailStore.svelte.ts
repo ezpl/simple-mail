@@ -389,6 +389,19 @@ export async function subscribeSyncCompleted(handler: SyncCompletedHandler): Pro
   });
 }
 
+/** Folders done of folders to sync, and messages fetched of messages to fetch in the current folder. */
+export interface MailSyncProgressEvent {
+  accountId: string;
+  foldersDone: number;
+  foldersTotal: number;
+  fetched: number;
+  toFetch: number;
+}
+
+export async function subscribeSyncProgress(handler: (ev: MailSyncProgressEvent) => void): Promise<UnlistenFn> {
+  return listen<MailSyncProgressEvent>('mail:sync-progress', (event) => handler(event.payload));
+}
+
 /** Fired only when `send_email` couldn't submit (SMTP rejected, etc.). The
  * outbox row stays in 'pending' state with the retry count incremented;
  * `flush_outbox` will retry. */

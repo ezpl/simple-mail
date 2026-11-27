@@ -45,14 +45,27 @@
     "folderActions": "Azioni cartella",
     "expand": "Espandi cartella",
     "collapse": "Comprimi cartella",
-    "createNew": "Crea nuova cartella",
     "rename": "Rinomina",
     "emptyFolder": "Svuota cartella",
     "pin": "Fissa",
     "unpin": "Rimuovi fissaggio",
     "pinned": "Fissati",
     "moveTo": "Sposta in",
-    "recentFolders": "Cartelle recenti"
+    "recentFolders": "Cartelle recenti",
+    "newFolder": "Nuova cartella",
+    "folderName": "Nome della cartella",
+    "create": "Crea",
+    "createFailed": "Impossibile creare la cartella «{name}»: {error}",
+    "colour": "Colore",
+    "noColour": "Nessun colore",
+    "colourRed": "Rosso",
+    "colourOrange": "Arancione",
+    "colourGold": "Oro",
+    "colourGreen": "Verde",
+    "colourTeal": "Verde acqua",
+    "colourBlue": "Blu",
+    "colourPurple": "Viola",
+    "colourPink": "Rosa"
   },
   "messageList": {
     "priority": "Priorità",
@@ -109,7 +122,16 @@
     "attachSaveAs": "Salva con nome…",
     "repliedAt": "Hai risposto alle {time} del {date}",
     "replied": "Hai risposto a questo messaggio",
-    "conversation": "Conversazione"
+    "conversation": "Conversazione",
+    "conversationSummary": "{count} messaggi · {sent} inviati · {received} ricevuti · {people}",
+    "directionSent": "↑ Tu",
+    "directionReceived": "↓ {name}",
+    "you": "Tu",
+    "showFullMessage": "Mostra il messaggio completo",
+    "showQuoted": "Mostra il testo citato",
+    "hideQuoted": "Nascondi il testo citato",
+    "showSignature": "Mostra la firma",
+    "hideSignature": "Nascondi la firma"
   },
   "compose": {
     "newMail": "Nuovo messaggio",
@@ -596,7 +618,8 @@
     "calendar": "Sincronizzazione del calendario con {host} · {account}",
     "contacts": "Sincronizzazione dei contatti con {host} · {account}",
     "ai": "Elaborazione con il servizio IA",
-    "more": "+{count} altri"
+    "more": "+{count} altri",
+    "syncProgress": "Avanzamento della sincronizzazione"
   },
   "invite": {
     "methodRequest": "Invito",

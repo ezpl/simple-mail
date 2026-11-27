@@ -72,6 +72,8 @@
     subscribeBodyFetched,
     subscribePreviewsFetched,
     subscribeSent,
+    subscribeSyncProgress,
+    type MailSyncProgressEvent,
     subscribeSendFailed,
     subscribeDraftGenerated,
     fireAiDraftReply,
@@ -154,6 +156,8 @@
   import { retainBody, releaseBody } from '$lib/bodyRetention';
   import { groupThreads } from '$lib/threading';
   import { mailView, loadMailView, FLAT_FOLDERS } from '$lib/mailView.svelte';
+  import { folderColour, loadFolderColours, setFolderColour, type FolderColour } from '$lib/folderColours.svelte';
+  import { createFolder } from '$lib/data/dataService';
   import type { PendingActivity } from '$lib/networkActivity.svelte';
   import { startBenchIfConfigured, installBenchConsole } from '$lib/bench';
   import { ensureReadableTextColors } from '$lib/readableColors';
@@ -210,6 +214,15 @@
   let syncErrors = $state<string[]>([]);
   let syncTimerId: ReturnType<typeof setInterval> | null = null;
   let unlistenMailSent: (() => void) | null = null;
+  let unlistenSyncProgress: (() => void) | null = null;
+  // The bottom bar: real progress once the backend has reported a total, a running segment until then.
+  let syncProgress = $state<MailSyncProgressEvent | null>(null);
+  $effect(() => { if (!syncing) syncProgress = null; });
+  let syncFraction = $derived.by(() => {
+    const p = syncProgress;
+    if (!p || p.foldersTotal === 0) return null;
+    return Math.min(1, (p.foldersDone + (p.toFetch > 0 ? Math.min(1, p.fetched / p.toFetch) : 0)) / p.foldersTotal);
+  });
   let unlistenOffline: (() => void) | null = null;
   let unlistenFlagEvents: (() => void) | null = null;
   let unlistenFolderEvents: (() => void) | null = null;
@@ -903,13 +916,8 @@
               const nextIdx = down ? Math.min(curIdx + 1, folders.length - 1) : Math.max(curIdx - 1, 0);
               if (curIdx !== nextIdx) handleSelectFolder(folders[nextIdx].id);
             } else if (focusedPane === 'messages') {
-              const list = messageVisibleList;
-              if (list.length === 0) return;
-              const curIdx = list.findIndex(em => em.id === selectedEmailId);
-              const nextIdx = down ? Math.min(curIdx + 1, list.length - 1) : Math.max(curIdx - 1, 0);
-              if (curIdx !== nextIdx || curIdx === -1) {
-                selectedEmailId = list[nextIdx === -1 ? 0 : nextIdx].id;
-              }
+              const next = messageListRef?.neighbour(down);
+              if (next && next.id !== selectedEmailId) selectedEmailId = next.id;
             }
           }
           return;
@@ -979,6 +987,24 @@
       // ── Mail shortcuts (only when in mail view with a selected email) ──
       if (activeNav !== 'mail' || !selectedEmail) return;
 
+      // Message list: Space checks the current row, Enter opens it in the reading pane.
+      if (focusedPane === 'messages' && !isEditing && !mod && selectedEmail.folder !== 'drafts') {
+        if (e.key === ' ') {
+          e.preventDefault(); e.stopPropagation();
+          const next = new Set(checkedEmailIds);
+          if (!next.delete(selectedEmail.id)) next.add(selectedEmail.id);
+          checkedEmailIds = next;
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault(); e.stopPropagation();
+          handleSelectEmail(selectedEmail);
+          focusedPane = 'reading';
+          readingPaneRef?.focus();
+          return;
+        }
+      }
+
       // Enter on a selected draft focuses its composer (the drafts auto-open
       // effect has already put it on screen)
       if (e.key === 'Enter' && !mod && selectedEmail.folder === 'drafts' && !isEditing) {
@@ -1022,7 +1048,7 @@
       const loadedAccent = await loadAccentColor();
       const loadedLocale = await loadLocale();
       setLocale(loadedLocale ?? detectLocale());
-      await loadMailView();
+      await Promise.all([loadMailView(), loadFolderColours()]);
       accounts = loadedAccounts;
       theme = loadedTheme;
       accentColor = loadedAccent;
@@ -1061,6 +1087,7 @@
           // were tracking for this account — no rollback needed.
           pendingSendIds = pendingSendIds.filter((p) => p.accountId !== acctId);
         }).then((unlisten) => { unlistenMailSent = unlisten; });
+        subscribeSyncProgress((p) => { if (syncing) syncProgress = p; }).then((unlisten) => { unlistenSyncProgress = unlisten; });
         // Phase 1: backend pushes echoes via the mail event channels. The store
         // filters stale echoes; we apply the new values to the relevant emails array.
         subscribeFlagEvents(applyFlagEcho).then((unlisten) => { unlistenFlagEvents = unlisten; });
@@ -1139,6 +1166,7 @@
     flushPersistDraft();
     if (syncTimerId) clearInterval(syncTimerId);
     if (unlistenMailSent) unlistenMailSent();
+    unlistenSyncProgress?.();
     if (unlistenOffline) unlistenOffline();
     if (unlistenFlagEvents) unlistenFlagEvents();
     if (unlistenFolderEvents) unlistenFolderEvents();
@@ -1181,6 +1209,7 @@
   });
 
   let activeAccount = $derived(accounts.find((a) => a.id === activeAccountId) ?? null);
+  let activeFolders = $derived((activeAccount?.folders ?? []).map((f) => ({ ...f, colour: folderColour(activeAccountId, f.id) })));
   let emails = $state<Email[]>([]);
   let calendarCategories = $state<any[]>([]);
   let contactLists = $state<ContactList[]>([]);
@@ -2049,7 +2078,7 @@
   let lastThreadSignature = '';
   let lastThreadKeys = new Map<string, string>();
   let threadKeys = $derived.by(() => {
-    const signature = ownAddresses.join() + threadPool.map((e) => `${e.id} ${e.messageId ?? ''} ${e.inReplyTo ?? ''} ${e.references ?? ''} ${e.subject}`).join('\n');
+    const signature = ownAddresses.join() + threadPool.map((e) => `${e.id} ${e.messageId ?? ''} ${e.inReplyTo ?? ''} ${e.references ?? ''} ${e.threadIndex ?? ''} ${e.subject}`).join('\n');
     if (signature !== lastThreadSignature) {
       lastThreadSignature = signature;
       lastThreadKeys = groupThreads(threadPool, ownAddresses);
@@ -3273,35 +3302,19 @@
     accounts = accounts.map((a) => (a.id === updated.id ? updated : a));
   }
 
-  function handleCreateFolder() {
-    folderModal = { kind: 'create' };
+  function handleCreateFolder(parent: string) {
+    folderModal = { kind: 'create', parent };
   }
 
-  function commitCreateFolder(name: string) {
+  async function commitCreateFolder(parent: string, name: string) {
     folderModal = null;
-
-    const acct = accounts.find((a) => a.id === activeAccountId);
-    if (!acct) return;
-
-    const baseId = name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'folder';
-
-    const existingIds = new Set(acct.folders.map((f) => f.id));
-    let id = baseId;
-    let suffix = 2;
-    while (existingIds.has(id)) {
-      id = `${baseId}-${suffix++}`;
+    const accountId = activeAccountId;
+    try {
+      const [folders] = await createFolder(accountId, parent, name);
+      accounts = accounts.map((a) => (a.id === accountId ? { ...a, folders } : a));
+    } catch (err) {
+      syncErrors = [...syncErrors, t('folders.createFailed', { name, error: String(err) })];
     }
-
-    updateActiveAccountFolders((folders) => [
-      ...folders,
-      { id, name, icon: 'folder', isFavorite: false, isSystem: false },
-    ]);
-
-    activeFolder = id;
-    selectedEmailId = '';
   }
 
   function handleRenameFolder(folderId: string) {
@@ -3541,7 +3554,7 @@
   let contactsRequestFocusPane = $state<'nav' | 'list' | 'detail' | 'none' | null>(null);
   let contactsViewRef = $state<{ navigateArrow: (key: string) => void; emailSelected: () => void; meetSelected: () => void; callSelected: () => void; toggleSelectedFavorite: () => void; toggleShowMuted: () => void } | null>(null);
   let calendarViewRef = $state<{ navigateCalList: (key: string) => 'at-top' | 'at-bottom' | 'moved'; navigateMiniCal: (key: string) => void; navigateMainCal: (key: string, shift?: boolean) => void; clearSelection: () => boolean; goToToday: () => void; focusSearchResults: () => void; navigateSearchResults: (key: string) => boolean; toggleFocusedCalListItem: () => boolean; editSearchSelectedEvent: () => void; deleteSearchSelectedEvent: () => void; joinMeeting: () => boolean; hasDetailModal: () => boolean } | null>(null);
-  let messageListRef = $state<{ cycleInboxTab: () => boolean } | null>(null);
+  let messageListRef = $state<{ cycleInboxTab: () => boolean; neighbour: (down: boolean) => Email | null } | null>(null);
   let readingPaneRef = $state<{ focus: () => void; scroll: (delta: number) => void; toggleHeaders: () => void } | null>(null);
   let composePaneRef = $state<{ focus: () => void; insertAiDraft: (html: string) => void } | null>(null);
   let titleBarRef = $state<{ focusSearch: () => void } | null>(null);
@@ -3584,7 +3597,7 @@
 
   // Folder modal state
   type FolderModalState =
-    | { kind: 'create' }
+    | { kind: 'create'; parent: string }
     | { kind: 'rename'; folderId: string; currentName: string }
     | { kind: 'delete'; folderId: string; folderName: string }
     | { kind: 'empty'; folderId: string; folderName: string }
@@ -3627,7 +3640,7 @@
         activeView={activeNav}
         email={selectedEmail}
         currentFolder={activeFolder}
-        folders={activeAccount?.folders ?? []}
+        folders={activeFolders}
         onCompose={handleCompose}
         onMarkRead={handleMarkSelectedRead}
         onMarkUnread={handleMarkSelectedUnread}
@@ -3658,7 +3671,6 @@
         {multiSelectHasUnread}
       />
 
-      <div class="network-indicator" class:active={networkActivity.count > 0} aria-hidden="true"></div>
 
       {#if rowMenu}
         <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -3671,7 +3683,7 @@
           {#if rowMenu.open}
             {@const top = Math.max(8, Math.min(rowMenu.y, window.innerHeight - 420))}
             <div class="row-submenu" style="top: {top}px; max-height: calc(100vh - {top + 8}px); {rowMenu.x + 400 > window.innerWidth ? `right: ${window.innerWidth - rowMenu.x}px` : `left: ${rowMenu.x + 196}px`};">
-              <MoveMenu folders={activeAccount?.folders ?? []} currentFolder={activeFolder} recent={recentMoveFolders} onMove={handleMoveEmail} />
+              <MoveMenu folders={activeFolders} currentFolder={activeFolder} recent={recentMoveFolders} onMove={handleMoveEmail} />
             </div>
           {/if}
         </div>
@@ -3693,7 +3705,7 @@
             <div style="display:contents" onmousedown={() => (focusedPane = 'folders')}>
             {#if folderPaneVisible}
                 <!-- svelte-ignore a11y_click_events_have_key_events -->
-                <FolderPane folders={activeAccount.folders}
+                <FolderPane folders={activeFolders}
                 {activeFolder}
                 onSelectFolder={handleSelectFolder}
                 {unreadCounts}
@@ -3702,7 +3714,8 @@
                 onDeleteFolder={handleDeleteFolder}
                 onToggleFolderFavorite={handleToggleFolderFavorite}
                 onEmptyFolder={handleEmptyFolder}
-                {folderEmailCounts}             
+                onSetFolderColour={(id: string, colour: FolderColour | null) => setFolderColour(activeAccountId, id, colour)}
+                {folderEmailCounts}
                 active={focusedPane === 'folders'}
                 />
             {/if}
@@ -3738,6 +3751,7 @@
                 onPreviewMissing={handlePreviewMissing}
                 bind:visibleList={messageVisibleList}
                 active={focusedPane === 'messages'}
+                onFocusList={() => (focusedPane = 'messages')}
                 bind:checkedIds={checkedEmailIds}
             />
             </div>
@@ -3765,7 +3779,7 @@
             {/key}
           {:else}
             <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} /></div>
+            <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} {ownAddresses} /></div>
           {/if}
         {:else if activeNav === 'calendar'}
           <CalendarView
@@ -3887,12 +3901,13 @@
 {/if}
 
 {#if folderModal?.kind === 'create'}
+  {@const parent = folderModal.parent}
   <FolderModal
     kind="prompt"
-    title="Create new folder"
-    placeholder="Folder name"
-    confirmLabel="Create"
-    onSubmit={(name) => commitCreateFolder(name)}
+    title={t('folders.newFolder')}
+    placeholder={t('folders.folderName')}
+    confirmLabel={t('folders.create')}
+    onSubmit={(name) => commitCreateFolder(parent, name)}
     onCancel={() => (folderModal = null)}
   />
 {:else if folderModal?.kind === 'rename'}
@@ -3962,6 +3977,18 @@
   />
 {/if}
 
+{#if syncing}
+  <div
+    class="sync-progress"
+    role="progressbar"
+    aria-label={t('activity.syncProgress')}
+    aria-valuemin={0}
+    aria-valuemax={100}
+    aria-valuenow={syncFraction === null ? undefined : Math.round(syncFraction * 100)}
+  >
+    <div class="sync-progress-fill" class:indeterminate={syncFraction === null} style:width={syncFraction === null ? null : `${syncFraction * 100}%`}></div>
+  </div>
+{/if}
 {#if activityToastShown && activityToastLines.length > 0}
   <div class="undo-toast activity-toast" class:stacked={toastMessage !== null} role="status" aria-live="polite">
     <svg class="activity-spinner" width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
@@ -4020,31 +4047,36 @@
     background-color: var(--bg-primary);
   }
 
-  .network-indicator {
-    height: 4px;
-    overflow: hidden;
-    position: relative;
-    flex-shrink: 0;
-  }
-
-  .network-indicator.active::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    bottom: 0;
+  .sync-progress {
+    position: fixed;
     left: 0;
-    width: 100%;
-    border: 1px solid var(--bg-primary);
-    border-right: 4px solid var(--accent-active);
-    border-radius: 0 2px 2px 0;
-    background-image: linear-gradient(45deg, transparent 0%, var(--accent-active) 100%);
-    animation: network-slide 1.2s linear infinite;
-    will-change: transform;
+    right: 0;
+    bottom: 0;
+    height: 3px;
+    overflow: hidden;
+    z-index: 2000;
+    pointer-events: none;
   }
 
-  @keyframes network-slide {
-    0%   { transform: translateX(-100%); }
-    100% { transform: translateX(200%); }
+  .sync-progress-fill {
+    height: 100%;
+    background: var(--accent-active);
+    transition: width 0.3s ease;
+  }
+
+  .sync-progress-fill.indeterminate {
+    width: 30%;
+    animation: sync-slide 1.4s linear infinite;
+  }
+
+  @keyframes sync-slide {
+    from { transform: translateX(-100%); }
+    to   { transform: translateX(340%); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .sync-progress-fill { transition: none; }
+    .sync-progress-fill.indeterminate { animation: none; opacity: 0.6; }
   }
 
   .row-menu-backdrop {

@@ -45,14 +45,27 @@
     "folderActions": "Folder actions",
     "expand": "Expand folder",
     "collapse": "Collapse folder",
-    "createNew": "Create new folder",
     "rename": "Rename",
     "emptyFolder": "Empty folder",
     "pin": "Pin",
     "unpin": "Unpin",
     "pinned": "Pinned",
     "moveTo": "Move to",
-    "recentFolders": "Recent folders"
+    "recentFolders": "Recent folders",
+    "newFolder": "New folder",
+    "folderName": "Folder name",
+    "create": "Create",
+    "createFailed": "The folder “{name}” could not be created: {error}",
+    "colour": "Colour",
+    "noColour": "No colour",
+    "colourRed": "Red",
+    "colourOrange": "Orange",
+    "colourGold": "Gold",
+    "colourGreen": "Green",
+    "colourTeal": "Teal",
+    "colourBlue": "Blue",
+    "colourPurple": "Purple",
+    "colourPink": "Pink"
   },
   "messageList": {
     "priority": "Priority",
@@ -109,7 +122,16 @@
     "attachSaveAs": "Save As…",
     "repliedAt": "You replied at {time} on {date}",
     "replied": "You replied to this message",
-    "conversation": "Conversation"
+    "conversation": "Conversation",
+    "conversationSummary": "{count} messages · {sent} sent · {received} received · {people}",
+    "directionSent": "↑ You",
+    "directionReceived": "↓ {name}",
+    "you": "You",
+    "showFullMessage": "Show full message",
+    "showQuoted": "Show quoted text",
+    "hideQuoted": "Hide quoted text",
+    "showSignature": "Show signature",
+    "hideSignature": "Hide signature"
   },
   "compose": {
     "newMail": "New Mail",
@@ -596,7 +618,8 @@
     "calendar": "Syncing calendar with {host} · {account}",
     "contacts": "Syncing contacts with {host} · {account}",
     "ai": "Working with the AI service",
-    "more": "+{count} more"
+    "more": "+{count} more",
+    "syncProgress": "Sync progress"
   },
   "invite": {
     "methodRequest": "Invitation",

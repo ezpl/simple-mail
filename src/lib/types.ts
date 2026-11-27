@@ -91,6 +91,8 @@ export interface Email {
   inReplyTo?: string;
   /** References header: space-separated `<id>` tokens, oldest first. */
   references?: string;
+  /** Microsoft Thread-Index header (base64); its first 22 bytes name the conversation. */
+  threadIndex?: string;
   /** SPF/DKIM/DMARC authentication results, e.g. "spf=pass dkim=pass dmarc=pass" */
   authResults?: string;
   /** Whether the email has been replied to (\Answered IMAP flag). */
@@ -115,6 +117,8 @@ export interface Folder {
   parentId?: string;
   /** False for a tree node that holds no mail (IMAP \Noselect). */
   selectable?: boolean;
+  /** Outline colour of the folder's icon, chosen by the user. */
+  colour?: string;
 }
 
 export interface EventAttendee {

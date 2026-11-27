@@ -21,10 +21,16 @@
   );
 </script>
 
+{#snippet icon(folder: Folder)}
+  <svg class="move-icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" style:color={folder.colour}>
+    <path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" d="M3.75 6.75A1.75 1.75 0 0 1 5.5 5h4l2 2h7a1.75 1.75 0 0 1 1.75 1.75v8.5A1.75 1.75 0 0 1 18.5 19h-13a1.75 1.75 0 0 1-1.75-1.75z"/>
+  </svg>
+{/snippet}
+
 {#if recentFolders.length > 0}
   <div class="move-heading">{t('folders.recentFolders')}</div>
   {#each recentFolders as folder (folder.id)}
-    <button class="move-option" tabindex="-1" onclick={() => onMove(folder.id)}>{folderDisplayName(folder)}</button>
+    <button class="move-option" tabindex="-1" onclick={() => onMove(folder.id)}>{@render icon(folder)}{folderDisplayName(folder)}</button>
   {/each}
   <div class="move-separator"></div>
 {/if}
@@ -35,7 +41,7 @@
     style:padding-left="{10 + row.depth * 14}px"
     disabled={row.folder.selectable === false || row.folder.id === currentFolder}
     onclick={() => onMove(row.folder.id)}
-  >{folderDisplayName(row.folder)}</button>
+  >{@render icon(row.folder)}{folderDisplayName(row.folder)}</button>
 {/each}
 
 <style>
@@ -63,6 +69,12 @@
     text-align: left;
     white-space: nowrap;
     transition: background 0.1s;
+  }
+
+  .move-icon {
+    flex: none;
+    margin-right: 8px;
+    color: var(--text-secondary);
   }
 
   .move-option:hover:not(:disabled) {

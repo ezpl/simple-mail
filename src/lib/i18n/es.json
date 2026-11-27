@@ -45,14 +45,27 @@
     "folderActions": "Acciones de carpeta",
     "expand": "Expandir carpeta",
     "collapse": "Contraer carpeta",
-    "createNew": "Crear nueva carpeta",
     "rename": "Cambiar nombre",
     "emptyFolder": "Vaciar carpeta",
     "pin": "Fijar",
     "unpin": "Desfijar",
     "pinned": "Fijado",
     "moveTo": "Mover a",
-    "recentFolders": "Carpetas recientes"
+    "recentFolders": "Carpetas recientes",
+    "newFolder": "Nueva carpeta",
+    "folderName": "Nombre de la carpeta",
+    "create": "Crear",
+    "createFailed": "No se pudo crear la carpeta «{name}»: {error}",
+    "colour": "Color",
+    "noColour": "Sin color",
+    "colourRed": "Rojo",
+    "colourOrange": "Naranja",
+    "colourGold": "Dorado",
+    "colourGreen": "Verde",
+    "colourTeal": "Verde azulado",
+    "colourBlue": "Azul",
+    "colourPurple": "Morado",
+    "colourPink": "Rosa"
   },
   "messageList": {
     "priority": "Prioridad",
@@ -109,7 +122,16 @@
     "attachSaveAs": "Guardar como…",
     "repliedAt": "Respondiste a las {time} del {date}",
     "replied": "Respondiste a este mensaje",
-    "conversation": "Conversación"
+    "conversation": "Conversación",
+    "conversationSummary": "{count} mensajes · {sent} enviados · {received} recibidos · {people}",
+    "directionSent": "↑ Tú",
+    "directionReceived": "↓ {name}",
+    "you": "Tú",
+    "showFullMessage": "Mostrar el mensaje completo",
+    "showQuoted": "Mostrar el texto citado",
+    "hideQuoted": "Ocultar el texto citado",
+    "showSignature": "Mostrar la firma",
+    "hideSignature": "Ocultar la firma"
   },
   "compose": {
     "newMail": "Nuevo correo",
@@ -596,7 +618,8 @@
     "calendar": "Sincronizando el calendario con {host} · {account}",
     "contacts": "Sincronizando los contactos con {host} · {account}",
     "ai": "Trabajando con el servicio de IA",
-    "more": "+{count} más"
+    "more": "+{count} más",
+    "syncProgress": "Progreso de la sincronización"
   },
   "invite": {
     "methodRequest": "Invitación",

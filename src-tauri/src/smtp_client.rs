@@ -569,6 +569,25 @@ mod send_tests {
     }
 
     #[tokio::test]
+    async fn reply_carries_in_reply_to_and_references() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE emails (id TEXT, message_id TEXT, thread_refs TEXT);
+             INSERT INTO emails VALUES ('orig', '<b@example.test>', '<a@example.test>');",
+        ).unwrap();
+        let reply = OutboundEmail {
+            to: vec!["bob@example.test".into()], cc: vec![], bcc: vec![],
+            subject: "Re: Plan".into(), body_html: "<p>ok</p>".into(), attachments: vec![],
+            reply_to_email_id: Some("orig".into()), in_reply_to: String::new(), references: String::new(),
+        };
+        let reply = with_thread_headers(&conn, &reply);
+        let raw = render_message("me@example.test", "Me", &reply, Some("<c@example.test>")).await.unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        assert!(text.contains("In-Reply-To: <b@example.test>\r\n"), "{text}");
+        assert!(text.contains("References: <a@example.test> <b@example.test>\r\n"), "{text}");
+    }
+
+    #[tokio::test]
     async fn unknown_security_mode_is_refused() {
         for mode in ["", "plain", "starttls"] {
             let settings = MailServerSettings { smtp_security: mode.into(), ..local_settings() };

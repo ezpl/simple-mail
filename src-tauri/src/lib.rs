@@ -186,6 +186,9 @@ pub struct Email {
     /// References header: space-separated `<id>` tokens, oldest first.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub references: String,
+    /// Microsoft Thread-Index header (base64); its first 22 bytes name the conversation.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thread_index: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub auth_results: String,
     /// Display-side labels (currently Gmail X-GM-LABELS minus internal markers).
@@ -1932,15 +1935,15 @@ struct MailSyncResult {
     errors: Vec<String>,
 }
 
-/// Write a fetched envelope's In-Reply-To and References onto a stored row.
+/// Write a fetched envelope's In-Reply-To, References and Thread-Index onto a stored row.
 /// An envelope without them leaves the row as it is.
 fn store_thread_headers(conn: &rusqlite::Connection, email_id: &str, env: &imap_client::EnvelopeInfo) {
-    if env.in_reply_to.is_empty() && env.references.is_empty() {
+    if env.in_reply_to.is_empty() && env.references.is_empty() && env.thread_index.is_empty() {
         return;
     }
     conn.execute(
-        "UPDATE emails SET in_reply_to = ?1, thread_refs = ?2 WHERE id = ?3",
-        rusqlite::params![env.in_reply_to, env.references, email_id],
+        "UPDATE emails SET in_reply_to = ?1, thread_refs = ?2, thread_index = ?3 WHERE id = ?4",
+        rusqlite::params![env.in_reply_to, env.references, env.thread_index, email_id],
     )
     .ok();
 }
@@ -2100,8 +2103,16 @@ async fn sync_mail(
     let mut total_flags = 0usize;
     let errors = Vec::new();
 
+    let report = |folders_done: usize, fetched: usize, to_fetch: usize| {
+        events::emit_mail_sync_progress(&app, events::MailSyncProgressEvent {
+            account_id: event_account_id.clone(), folders_done, folders_total: folders_to_sync.len(), fetched, to_fetch,
+        });
+    };
+    report(0, 0, 0);
+
     // Sync each folder
-    for (local_id, _local_name) in &folders_to_sync {
+    for (done, (local_id, _local_name)) in folders_to_sync.iter().enumerate() {
+        if done > 0 { report(done, 0, 0); }
         // Find matching IMAP folder
         let imap_name = remote_folders.iter()
             .find(|(_, mapped)| mapped == local_id)
@@ -2138,6 +2149,7 @@ async fn sync_mail(
 
         let sync_result = imap_client::sync_folder(
             &mut session, prev_state, local_uids, &account_id, &imap_name, local_id, is_gmail,
+            &|fetched, to_fetch| report(done, fetched, to_fetch),
         )
         .await
         .map_err(|e| {
@@ -2228,8 +2240,8 @@ async fn sync_mail(
                     "INSERT OR IGNORE INTO emails
                      (id, account_id, from_name, from_email, from_initials, from_color,
                       subject, preview, body, date, is_read, is_starred, is_replied, has_attachment, folder, is_pinned,
-                      reply_to, message_id, auth_results, delivered_to, raw_headers, in_reply_to, thread_refs)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,0,?16,?17,?18,?19,?20,?21,?22)",
+                      reply_to, message_id, auth_results, delivered_to, raw_headers, in_reply_to, thread_refs, thread_index)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,0,?16,?17,?18,?19,?20,?21,?22,?23)",
                     rusqlite::params![
                         email_id, account_id,
                         env.from_name, env.from_email, initials, color,
@@ -2245,7 +2257,7 @@ async fn sync_mail(
                         // "not mine". Conflating them would hide mail.
                         Some(env.delivered_to.as_str()).filter(|s| !s.is_empty()),
                         env.raw_headers,
-                        env.in_reply_to, env.references,
+                        env.in_reply_to, env.references, env.thread_index,
                     ],
                 ).ok();
 
@@ -2496,6 +2508,40 @@ fn delete_email(
 ) -> Result<(), String> {
     let seq = state.next_seq();
     mail_service::delete_email(&state.db, &app, seq, &account_id, &email_id)
+}
+
+// ── Create folder ────────
+
+/// Create a folder on the server under `parent` (a local folder id; "" for the
+/// top level) and store the server's folder tree. Returns the folders and the new id.
+#[tauri::command]
+async fn create_folder(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    parent: String,
+    name: String,
+) -> Result<(Vec<Folder>, String), String> {
+    if name.trim().is_empty() {
+        return Err("A folder needs a name".into());
+    }
+    let (login, settings) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let login = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
+        let settings = sync_state::load_mail_settings(&conn, &login)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "No mail server settings configured for this account".to_string())?;
+        (login, settings)
+    };
+    let parent_server = parent.strip_prefix(imap_client::OWN_FOLDER_PREFIX).unwrap_or("");
+    let mut session = imap_client::connect(&settings).await.map_err(|e| format!("{e:#}"))?;
+    let created = imap_client::create_mailbox(&mut session, parent_server, &name).await.map_err(|e| format!("{e:#}"));
+    let listed = imap_client::list_mailboxes(&mut session).await.map_err(|e| format!("{e:#}"));
+    let _ = session.logout().await;
+    let created = created?;
+    let (_, nodes) = imap_client::folder_tree(&listed?);
+    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+    store_own_folders(&mut conn, login.as_str(), &nodes).map_err(|e| e.to_string())?;
+    Ok((query_folders(&conn, &login), format!("{}{}", imap_client::OWN_FOLDER_PREFIX, created)))
 }
 
 // ── Empty folder (permanently delete all emails in a folder) ────────
@@ -6222,7 +6268,7 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
         "SELECT id, from_name, from_email, from_initials, from_color, subject, preview, body, date,
                 is_read, is_starred, has_attachment, folder, is_pinned, is_focused,
                 COALESCE(reply_to, ''), COALESCE(message_id, ''), COALESCE(auth_results, ''),
-                is_replied, replied_at, draft_data, in_reply_to, thread_refs
+                is_replied, replied_at, draft_data, in_reply_to, thread_refs, thread_index
          FROM emails WHERE account_id = ?1{mailbox_clause}
          ORDER BY is_pinned DESC, date DESC",
     );
@@ -6236,11 +6282,11 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
             row.get(12)?, row.get::<_, i32>(13)?, row.get::<_, i32>(14)?,
             row.get(15)?, row.get(16)?, row.get(17)?, row.get::<_, i32>(18)?,
             row.get::<_, Option<String>>(19)?, row.get::<_, Option<String>>(20)?,
-            row.get::<_, String>(21)?, row.get::<_, String>(22)?))
+            row.get::<_, String>(21)?, row.get::<_, String>(22)?, row.get::<_, String>(23)?))
     })
     .unwrap()
     .filter_map(|r| r.ok())
-    .map(|(id, fn_, fe, fi, fc, subj, prev, body, date, read, star, att, folder, pinned, focused, reply_to, message_id, auth_results, replied, replied_at, draft_data, in_reply_to, references): (String, String, String, String, String, String, String, String, String, i32, i32, i32, String, i32, i32, String, String, String, i32, Option<String>, Option<String>, String, String)| {
+    .map(|(id, fn_, fe, fi, fc, subj, prev, body, date, read, star, att, folder, pinned, focused, reply_to, message_id, auth_results, replied, replied_at, draft_data, in_reply_to, references, thread_index): (String, String, String, String, String, String, String, String, String, i32, i32, i32, String, i32, i32, String, String, String, i32, Option<String>, Option<String>, String, String, String)| {
         let (to_recipients, cc_recipients) = recipients_by_email.remove(&id).unwrap_or_default();
         let photo_url = contact_photos.get(&fe.to_lowercase()).cloned();
         let attachments = attachments_by_email.remove(&id).unwrap_or_default();
@@ -6274,6 +6320,7 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
             message_id,
             in_reply_to,
             references,
+            thread_index,
             auth_results,
             labels,
             draft_data: draft_data.and_then(|s| serde_json::from_str(&s).ok()),
@@ -7374,6 +7421,7 @@ pub fn run() {
             update_email_focused,
             delete_email,
             empty_folder,
+            create_folder,
             move_email,
             save_draft,
             delete_draft,

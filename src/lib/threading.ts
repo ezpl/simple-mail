@@ -1,11 +1,9 @@
-// Conversations join on In-Reply-To/References; a message without either
-// joins on the Re:/Sv:-stripped subject plus a shared participant within 14 days.
+// Conversations join on Message-ID/In-Reply-To/References and Microsoft's Thread-Index; a message
+// without In-Reply-To or References joins on the Re:/Sv:-stripped subject plus a shared participant.
 
 import type { Email } from './types';
 
-export type ThreadMessage = Pick<Email, 'id' | 'messageId' | 'inReplyTo' | 'references' | 'subject' | 'from' | 'to' | 'cc' | 'date'>;
-
-const SUBJECT_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+export type ThreadMessage = Pick<Email, 'id' | 'messageId' | 'inReplyTo' | 'references' | 'threadIndex' | 'subject' | 'from' | 'to' | 'cc' | 'date'>;
 
 /** Only reply prefixes are stripped; "Fwd:" and "Vs:" start a new conversation. */
 const REPLY_PREFIX = /^\s*(re|sv)\s*(\[\d+\])?\s*:\s*/i;
@@ -14,6 +12,14 @@ export function normaliseSubject(subject: string): string {
   let s = subject;
   while (REPLY_PREFIX.test(s)) s = s.replace(REPLY_PREFIX, '');
   return s.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/** The conversation part of a Thread-Index: its first 22 bytes, as hex. */
+export function threadIndexKey(header: string | undefined): string {
+  let bytes: string;
+  try { bytes = atob((header ?? '').trim()); } catch { return ''; }
+  if (bytes.length < 22) return '';
+  return [...bytes.slice(0, 22)].map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
 }
 
 function ids(header: string | undefined): string[] {
@@ -49,6 +55,8 @@ export function groupThreads(messages: ThreadMessage[], ownAddresses: string[] =
   for (const m of messages) {
     for (const id of ids(m.messageId)) link(id, m.id);
     for (const id of [...ids(m.references), ...ids(m.inReplyTo)]) link(id, m.id);
+    const conversation = threadIndexKey(m.threadIndex);
+    if (conversation) link(`thread-index:${conversation}`, m.id);
   }
 
   const own = new Set(ownAddresses.map((a) => a.toLowerCase()));
@@ -61,9 +69,7 @@ export function groupThreads(messages: ThreadMessage[], ownAddresses: string[] =
     const earlier = bySubject.get(key) ?? [];
     if (ids(m.references).length === 0 && ids(m.inReplyTo).length === 0) {
       const mine = peopleOf(m);
-      for (let i = earlier.length - 1; i >= 0 && time(m) - time(earlier[i]) <= SUBJECT_WINDOW_MS; i--) {
-        for (const p of peopleOf(earlier[i])) if (mine.has(p)) { union(earlier[i].id, m.id); break; }
-      }
+      for (const e of earlier) if ([...peopleOf(e)].some((p) => mine.has(p))) union(e.id, m.id);
     }
     earlier.push(m);
     bySubject.set(key, earlier);
