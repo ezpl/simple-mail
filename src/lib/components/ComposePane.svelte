@@ -29,6 +29,8 @@
      * the Drafts folder) pass false so the message list keeps its focus. */
     autoFocus?: boolean;
     onDiscard: () => void;
+    /** Deletes a saved draft; Escape still only discards the edits. */
+    onDelete?: () => void;
     onSaveDraft: () => void;
     /** Show the AI Draft button — AI is on and this is a reply to a known email.
      * The generated text arrives later through `insertAiDraft`. */
@@ -39,7 +41,7 @@
     ownAddresses?: string[];
   }
 
-  let { ownAddresses = [], mode, replyTo = null, draft = null, accountId = '', signature = '', onDraftChange, onSend, onDiscard, onSaveDraft, isSavedDraft = false, autoFocus = true, aiDraftEnabled = false, aiDraftLoading = false, onAiDraft }: Props = $props();
+  let { ownAddresses = [], mode, replyTo = null, draft = null, accountId = '', signature = '', onDraftChange, onSend, onDiscard, onDelete, onSaveDraft, isSavedDraft = false, autoFocus = true, aiDraftEnabled = false, aiDraftLoading = false, onAiDraft }: Props = $props();
 
   // Pre-fill fields based on compose mode
   let toField = $state('');
@@ -743,7 +745,7 @@
           <path fill="currentColor" d="M4 3a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1V9.5A1.5 1.5 0 0 1 5.5 8h5A1.5 1.5 0 0 1 12 9.5V13a1 1 0 0 0 1-1V5.621a1 1 0 0 0-.293-.707l-1.621-1.621A1 1 0 0 0 10.379 3H10v1.5A1.5 1.5 0 0 1 8.5 6h-2A1.5 1.5 0 0 1 5 4.5V3zm2 0v1.5a.5.5 0 0 0 .5.5h2a.5.5 0 0 0 .5-.5V3zm5 10V9.5a.5.5 0 0 0-.5-.5h-5a.5.5 0 0 0-.5.5V13zM2 4a2 2 0 0 1 2-2h6.379a2 2 0 0 1 1.414.586l1.621 1.621A2 2 0 0 1 14 5.621V12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/>
         </svg>
       </button>
-      <button class="compose-header-btn" onclick={requestDiscard} data-tooltip={t('compose.discardShortcut')} data-tooltip-position="bottom" aria-label={t('compose.discard')}>
+      <button class="compose-header-btn" onclick={isSavedDraft && onDelete ? onDelete : requestDiscard} data-tooltip={t(isSavedDraft && onDelete ? 'common.delete' : 'compose.discardShortcut')} data-tooltip-position="bottom" aria-label={t(isSavedDraft && onDelete ? 'common.delete' : 'compose.discard')}>
         <svg width="18" height="18" viewBox="0 0 24 24">
           <path fill="currentColor" d="M10 5h4a2 2 0 1 0-4 0M8.5 5a3.5 3.5 0 1 1 7 0h5.75a.75.75 0 0 1 0 1.5h-1.32l-1.17 12.111A3.75 3.75 0 0 1 15.026 22H8.974a3.75 3.75 0 0 1-3.733-3.389L4.07 6.5H2.75a.75.75 0 0 1 0-1.5zm2 4.75a.75.75 0 0 0-1.5 0v7.5a.75.75 0 0 0 1.5 0zM14.25 9a.75.75 0 0 1 .75.75v7.5a.75.75 0 0 1-1.5 0v-7.5a.75.75 0 0 1 .75-.75m-7.516 9.467a2.25 2.25 0 0 0 2.24 2.033h6.052a2.25 2.25 0 0 0 2.24-2.033L18.424 6.5H5.576z"/>
         </svg>

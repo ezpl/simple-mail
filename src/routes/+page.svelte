@@ -3190,6 +3190,18 @@
     }
   }
 
+  /** The bin button on a saved draft deletes it, as deleting it from the list does. */
+  function handleComposeDelete() {
+    const draftEmail = emails.find((e) => e.id === activeDraftId);
+    cancelPersistDraft();
+    composeMode = null;
+    composeReplyTo = null;
+    composeDraft = null;
+    activeDraftId = null;
+    focusedPane = 'messages';
+    if (draftEmail) handleDeleteEmail(draftEmail, false);
+  }
+
   function handleComposeSaveDraft() {
     // The emails array already has the draft via onDraftChange — persist it
     // to the DB now (Ctrl+S is the explicit save), then close the pane.
@@ -3802,6 +3814,7 @@
               onDraftChange={handleDraftChange}
               onSend={handleComposeSend}
               onDiscard={handleComposeDiscard}
+              onDelete={handleComposeDelete}
               onSaveDraft={handleComposeSaveDraft}
               isSavedDraft={openedDraftSnapshot?.id === activeDraftId}
               autoFocus={composeAutoFocus}
