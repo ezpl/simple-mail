@@ -131,7 +131,9 @@
     "showQuoted": "引用テキストを表示",
     "hideQuoted": "引用テキストを隠す",
     "showSignature": "署名を表示",
-    "hideSignature": "署名を隠す"
+    "hideSignature": "署名を隠す",
+    "moreRecipients": "他 {count} 件",
+    "fewerRecipients": "表示を減らす"
   },
   "compose": {
     "newMail": "新規メール",

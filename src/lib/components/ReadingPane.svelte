@@ -183,6 +183,11 @@
   let remoteAllowedFor: string | null = $state(null);
   let remoteAllowed = $derived(!!email && remoteAllowedFor === email.id);
 
+  // Long To and Cc lists show their first few names until expanded; another message starts collapsed.
+  const RECIPIENTS_SHOWN = 3;
+  let recipientsOpenFor: string | null = $state(null);
+  let recipientsOpen = $derived(!!email && recipientsOpenFor === email.id);
+
   /** Extract just the body content for the print-only div. It lives in the
    *  app's own document, so it is sanitised rather than inserted as received. */
   function printBody(body: string): string {
@@ -543,6 +548,18 @@
   <span class="bubble-direction">{isOwn(m) ? t('readingPane.directionSent') : t('readingPane.directionReceived', { name: senderName(m) })}</span>
 {/snippet}
 
+{#snippet recipientLine(label: string, list: Email['to'])}
+  {@const hidden = list.length - RECIPIENTS_SHOWN}
+  <div class="meta-to">
+    {label}: {(hidden > 0 && !recipientsOpen ? list.slice(0, RECIPIENTS_SHOWN) : list).map((r) => r.name || r.email).join(', ')}
+    {#if hidden > 0}
+      <button type="button" class="more-recipients" aria-expanded={recipientsOpen} onclick={() => (recipientsOpenFor = recipientsOpen ? null : (email?.id ?? null))}>
+        {recipientsOpen ? t('readingPane.fewerRecipients') : t('readingPane.moreRecipients', { count: hidden })}
+      </button>
+    {/if}
+  </div>
+{/snippet}
+
 {#snippet conversationStack(messages: Email[])}
   {#if messages.length > 0}
     <div class="conversation-stack" role="group" aria-label={t('readingPane.conversation')}>
@@ -653,9 +670,10 @@
                 <strong>{email.from.name}</strong>
                 <span class="meta-email">&lt;{email.from.email}&gt;</span>
               </div>
-              <div class="meta-to">
-                {t('readingPane.to')}: {email.to.map((r) => r.name || r.email).join(', ')}
-              </div>
+              {@render recipientLine(t('readingPane.to'), email.to)}
+              {#if email.cc && email.cc.length > 0}
+                {@render recipientLine(t('readingPane.cc'), email.cc)}
+              {/if}
             </div>
             <div class="meta-date">
               {formatFullDate(email.date)}
@@ -1239,6 +1257,19 @@
     font-size: 12px;
     color: var(--text-secondary);
     margin-top: 2px;
+  }
+
+  .more-recipients {
+    border: none;
+    background: none;
+    padding: 0 2px;
+    font: inherit;
+    color: var(--accent-text);
+    cursor: pointer;
+  }
+
+  .more-recipients:hover {
+    text-decoration: underline;
   }
 
   .meta-date {

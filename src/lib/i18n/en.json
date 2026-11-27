@@ -131,7 +131,9 @@
     "showQuoted": "Show quoted text",
     "hideQuoted": "Hide quoted text",
     "showSignature": "Show signature",
-    "hideSignature": "Hide signature"
+    "hideSignature": "Hide signature",
+    "moreRecipients": "+{count} more",
+    "fewerRecipients": "Show fewer"
   },
   "compose": {
     "newMail": "New Mail",

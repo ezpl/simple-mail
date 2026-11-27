@@ -131,7 +131,9 @@
     "showQuoted": "Mostrar el texto citado",
     "hideQuoted": "Ocultar el texto citado",
     "showSignature": "Mostrar la firma",
-    "hideSignature": "Ocultar la firma"
+    "hideSignature": "Ocultar la firma",
+    "moreRecipients": "+{count} más",
+    "fewerRecipients": "Mostrar menos"
   },
   "compose": {
     "newMail": "Nuevo correo",

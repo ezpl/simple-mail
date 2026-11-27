@@ -131,7 +131,9 @@
     "showQuoted": "인용된 텍스트 보기",
     "hideQuoted": "인용된 텍스트 숨기기",
     "showSignature": "서명 보기",
-    "hideSignature": "서명 숨기기"
+    "hideSignature": "서명 숨기기",
+    "moreRecipients": "외 {count}명",
+    "fewerRecipients": "간단히 보기"
   },
   "compose": {
     "newMail": "새 메일",

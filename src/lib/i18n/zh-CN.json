@@ -131,7 +131,9 @@
     "showQuoted": "显示引用文本",
     "hideQuoted": "隐藏引用文本",
     "showSignature": "显示签名",
-    "hideSignature": "隐藏签名"
+    "hideSignature": "隐藏签名",
+    "moreRecipients": "另外 {count} 位",
+    "fewerRecipients": "收起"
   },
   "compose": {
     "newMail": "新邮件",
