@@ -1274,7 +1274,7 @@ fn local_reading(iso: &str, tz: Option<chrono_tz::Tz>) -> Option<chrono::NaiveDa
 
 /// An all-day event's first day and its exclusive end day. The form sends local midnight as
 /// UTC and the last day's 23:59, a synced event floating midnights; both read as local dates.
-fn all_day_dates(event: &ParsedEvent, tz: Option<chrono_tz::Tz>) -> Option<(chrono::NaiveDate, chrono::NaiveDate)> {
+pub(crate) fn all_day_dates(event: &ParsedEvent, tz: Option<chrono_tz::Tz>) -> Option<(chrono::NaiveDate, chrono::NaiveDate)> {
     use chrono::Timelike;
     let start = local_reading(&event.dtstart, tz)?.date();
     let end = local_reading(&event.dtend, tz).map(|e| {
@@ -1545,11 +1545,23 @@ pub fn build_imip_reply(
         ical_param(attendee_name), partstat, ical_addr(attendee_email)
     ));
 
+    // An answer to one occurrence names it, so the organiser records it for that occurrence only.
+    if let Some(rid) = event.recurrence_id.as_deref() {
+        let compact = compact_ical_datetime(rid);
+        if event.is_all_day {
+            ical.push_str(&format!("RECURRENCE-ID;VALUE=DATE:{}\r\n", compact.get(..8).unwrap_or(&compact)));
+        } else {
+            ical.push_str(&format!("RECURRENCE-ID:{}\r\n", compact));
+        }
+    }
+
     // The times are echoed back so a calendar that never saw the request can
     // still place the reply; they are written in UTC, which needs no VTIMEZONE.
+    // An all-day date is the local one, as `build_ical` writes it.
     if event.is_all_day {
-        let ds = event.dtstart.replace('-', "").replace("T00:00:00", "");
-        ical.push_str(&format!("DTSTART;VALUE=DATE:{}\r\n", &ds[..8.min(ds.len())]));
+        if let Some((day, _)) = all_day_dates(event, None) {
+            ical.push_str(&format!("DTSTART;VALUE=DATE:{}\r\n", day.format("%Y%m%d")));
+        }
     } else {
         ical.push_str(&format!("DTSTART:{}\r\n", compact_ical_datetime(&event.dtstart)));
         if !event.dtend.is_empty() {

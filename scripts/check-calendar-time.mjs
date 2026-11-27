@@ -22,6 +22,9 @@ check('drag up half an hour', draggedStartMinutes(540, -24, 48, 60), 510);
 check('drag snaps to 15 minutes', draggedStartMinutes(540, 10, 48, 60), 555);
 check('drag above midnight stops at 00:00', draggedStartMinutes(60, -200, 48, 60), 0);
 check('drag past midnight keeps the end at 24:00', draggedStartMinutes(1320, 200, 48, 90), 1350);
+check('sideways drag of a 22:00–06:00 event keeps its start', draggedStartMinutes(1320, 0, 48, 480), 1320);
+check('drop on the spot keeps a start off the grid', draggedStartMinutes(550, 3, 48, 60), 550);
+check('an event past midnight is not pulled earlier on a drag down', draggedStartMinutes(1380, 48, 48, 120), 1380);
 
 // Changing the start keeps the duration; the end may pass midnight into the next day.
 check('start later keeps an hour', endAfterStartChange(540, 600, 630), 690);

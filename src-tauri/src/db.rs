@@ -507,6 +507,9 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     // The SEQUENCE of a meeting the user organises, raised on each change attendees must hear about (idempotent)
     conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN sequence INTEGER NOT NULL DEFAULT 0").ok();
 
+    // Meetings stored before these columns are read again from the server once (one-time, flagged)
+    migrate_calendar_refetch(conn);
+
     // Add auth_results column to emails (idempotent)
     conn.execute_batch("ALTER TABLE emails ADD COLUMN auth_results TEXT NOT NULL DEFAULT ''").ok();
 
@@ -516,14 +519,24 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     conn.execute_batch("ALTER TABLE emails ADD COLUMN raw_headers TEXT NOT NULL DEFAULT ''").ok();
 
     // Conversation headers (idempotent). When the columns are new, every
-    // folder's envelopes are fetched again from UID 1 so stored mail gains them.
+    // folder's envelopes are fetched again from its lowest stored UID, so
+    // stored mail gains them and mail never stored is not downloaded whole.
     let thread_columns_added = conn
         .execute_batch("ALTER TABLE emails ADD COLUMN in_reply_to TEXT NOT NULL DEFAULT ''")
         .is_ok();
     conn.execute_batch("ALTER TABLE emails ADD COLUMN thread_refs TEXT NOT NULL DEFAULT ''").ok();
     if thread_columns_added {
-        conn.execute("UPDATE imap_folder_state SET uid_next = 1", []).ok();
+        conn.execute(
+            "UPDATE imap_folder_state SET uid_next = COALESCE(
+                 (SELECT MIN(m.uid) FROM imap_uid_map m
+                  WHERE m.account_id = imap_folder_state.account_id AND m.folder = imap_folder_state.folder),
+                 uid_next)",
+            [],
+        ).ok();
     }
+
+    // Messages whose winmail.dat was listed before the TNEF reader list their attachments again once
+    migrate_tnef_rows(conn);
 
     // Add message_id column to outbox_queue (idempotent) — used to reconcile
     // "sending"-state rows after a crash by searching the Sent folder.
@@ -935,6 +948,54 @@ fn migrate_cid_bodies(conn: &Connection) {
 
     conn.execute(
         "INSERT OR REPLACE INTO settings (key, value) VALUES ('cid_bodies_cleared', '1')",
+        [],
+    ).ok();
+}
+
+/// One-time migration: every server calendar is read again on its next sync, so meetings stored
+/// before the organiser, answer and SEQUENCE columns gain them and their text is stored unescaped.
+/// The ctag gets a sentinel rather than '': an empty ctag marks a phantom collection for deletion.
+fn migrate_calendar_refetch(conn: &Connection) {
+    let done: bool = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'calendar_refetched_for_organiser'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    if done {
+        return;
+    }
+    conn.execute("UPDATE caldav_collection_state SET ctag = 'refetch' WHERE collection_url LIKE 'http%'", []).ok();
+    conn.execute("UPDATE caldav_resource_state SET etag = '' WHERE resource_url LIKE 'http%'", []).ok();
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('calendar_refetched_for_organiser', '1')",
+        [],
+    ).ok();
+}
+
+/// One-time migration: attachment rows of messages holding a winmail.dat are dropped, so the next
+/// open lists the files inside it (a message with has_attachment and no rows is fetched again).
+fn migrate_tnef_rows(conn: &Connection) {
+    let done: bool = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'tnef_rows_relisted'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    if done {
+        return;
+    }
+    conn.execute(
+        "DELETE FROM email_attachments WHERE email_id IN
+             (SELECT email_id FROM email_attachments WHERE lower(filename) = 'winmail.dat')",
+        [],
+    ).ok();
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('tnef_rows_relisted', '1')",
         [],
     ).ok();
 }

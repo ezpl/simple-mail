@@ -182,6 +182,10 @@ export interface CalendarInvite {
   problem?: string | null;
   /** The file also changes single occurrences of this series; those changes are not imported. */
   hasChangedOccurrences?: boolean;
+  /** The occurrence this invitation changes or cancels, when it is about one occurrence of a series. */
+  recurrenceId?: string | null;
+  /** The invitation's SEQUENCE. */
+  sequence?: number;
 }
 
 export interface CalendarCategory {

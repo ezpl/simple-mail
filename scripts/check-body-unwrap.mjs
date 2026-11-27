@@ -134,6 +134,7 @@ const leaks = [
 ];
 // A reply, forward or generated draft must not load the sender's tracking pixel.
 const composed = sanitizeComposeHtml('<p>Hi <b>there</b></p><img src="https://t.invalid/p.gif" onerror="x()">'
+  + '<td style="background-image:image-set(\'https://t.invalid/s.gif\' 1x)">x</td>'
   + '<img src="cid:logo@x"><img src="data:image/png;base64,AAAA">');
 leaks.push(
   [/t\.invalid|\son\w+\s*=/i.test(composed), 'remote image or handler survived in quoted or drafted HTML'],

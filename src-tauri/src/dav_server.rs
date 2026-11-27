@@ -858,14 +858,16 @@ fn caldav_put(event_id: &str, account_id: &str, state: &DavState, ical_body: &st
         .unwrap_or_else(|_| "personal".to_string());
 
     let new_etag = generate_etag();
+    // The organiser decides whether a later delete or save mails the attendees.
+    let (org_name, org_email) = parsed.organizer.clone().unzip();
 
     if exists {
         conn.execute(
-            "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7 WHERE id=?1 AND account_id=?8",
+            "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, organizer_name=?9, organizer_email=?10 WHERE id=?1 AND account_id=?8",
             rusqlite::params![
                 event_id, parsed.summary, parsed.dtstart, parsed.dtend,
                 parsed.location, parsed.description, parsed.is_all_day as i32,
-                account_id,
+                account_id, org_name, org_email,
             ],
         ).ok();
 
@@ -873,12 +875,12 @@ fn caldav_put(event_id: &str, account_id: &str, state: &DavState, ical_body: &st
         conn.execute("DELETE FROM event_attendees WHERE event_id = ?1", rusqlite::params![event_id]).ok();
     } else {
         conn.execute(
-            "INSERT INTO calendar_events (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0)",
+            "INSERT INTO calendar_events (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, organizer_name, organizer_email)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12)",
             rusqlite::params![
                 event_id, account_id, parsed.summary, parsed.dtstart, parsed.dtend,
                 color, parsed.location, parsed.description, parsed.is_all_day as i32,
-                calendar_id,
+                calendar_id, org_name, org_email,
             ],
         ).ok();
     }
@@ -889,7 +891,7 @@ fn caldav_put(event_id: &str, account_id: &str, state: &DavState, ical_body: &st
         let acolor = make_avatar_color(email);
         conn.execute(
             "INSERT INTO event_attendees (event_id, name, email, initials, color, role, partstat) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-            rusqlite::params![event_id, name, email, initials, acolor, role, partstat],
+            rusqlite::params![event_id, name, email, initials, acolor, role, caldav_client::ical_partstat(partstat)],
         ).ok();
     }
 

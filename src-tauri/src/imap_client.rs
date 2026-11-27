@@ -545,8 +545,8 @@ pub async fn sync_folder(
                             let preview = extract_preview(&raw);
                             let html = extract_html_body(&raw);
                             let auth = extract_auth_results(&raw);
-                            let has_attach = detect_has_attachment(&raw);
                             let attach_meta = extract_attachment_meta(&raw);
+                            let has_attach = !attach_meta.is_empty();
                             if let Some(&idx) = uid_to_idx.get(&uid) {
                                 result.new_emails[idx].preview = preview;
                                 result.new_emails[idx].body = html;
@@ -706,8 +706,8 @@ pub async fn fetch_body(session: &mut ImapSession, imap_folder: &str, uid: u32) 
             let html = extract_html_body(&raw);
             let preview = extract_preview(&raw);
             let auth = extract_auth_results(&raw);
-            let has_attach = detect_has_attachment(&raw);
             let attachments = extract_attachment_meta(&raw);
+            let has_attach = !attachments.is_empty();
             return Ok((html, preview, auth, has_attach, attachments));
         }
     }
@@ -760,8 +760,8 @@ pub async fn fetch_bodies_full_batch(
                         let html = extract_html_body(&raw);
                         let preview = extract_preview(&raw);
                         let auth = extract_auth_results(&raw);
-                        let has_attach = detect_has_attachment(&raw);
                         let attach_meta = extract_attachment_meta(&raw);
+                        let has_attach = !attach_meta.is_empty();
                         results.push((uid, html, preview, auth, has_attach, attach_meta));
                     }
                 }
@@ -1421,14 +1421,6 @@ pub struct AttachmentMeta {
     pub filename: String,
     pub mime_type: String,
     pub size: usize,
-}
-
-/// Return true if the raw RFC 822 message contains at least one attachment part.
-fn detect_has_attachment(raw: &str) -> bool {
-    if let Some(msg) = mail_parser::MessageParser::default().parse(raw.as_bytes()) {
-        return msg.attachment(0).is_some();
-    }
-    false
 }
 
 /// Every attachment as `(filename, MIME type, bytes)`. A winmail.dat part is

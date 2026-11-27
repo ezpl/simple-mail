@@ -47,10 +47,13 @@ export function oneHourFrom(start: number): { from: number; to: number } {
   return { from: start, to: Math.min(start + 60, 24 * 60) };
 }
 
-/** Start of an event dragged `deltaPx` down the grid, snapped to `snap` minutes, end kept inside the day. */
+/** Start of an event dragged `deltaPx` down the grid, snapped to `snap` minutes, end kept inside the day.
+ *  Less than half a step keeps the start, and an event already past midnight is never pulled earlier. */
 export function draggedStartMinutes(startMinutes: number, deltaPx: number, hourHeight: number, durationMinutes: number, snap = 15): number {
-  const snapped = Math.round((startMinutes + (deltaPx / hourHeight) * 60) / snap) * snap;
-  return Math.max(0, Math.min(snapped, 24 * 60 - Math.max(durationMinutes, snap)));
+  const steps = Math.round(((deltaPx / hourHeight) * 60) / snap);
+  if (steps === 0) return startMinutes;
+  const snapped = Math.round((startMinutes + steps * snap) / snap) * snap;
+  return Math.max(0, Math.min(snapped, Math.max(startMinutes, 24 * 60 - Math.max(durationMinutes, snap))));
 }
 
 /** The next local midnight after `now`, from the calendar date, so a 23- or 25-hour day still lands on 00:00. */

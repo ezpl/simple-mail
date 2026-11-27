@@ -533,6 +533,9 @@
       }
       case 'deleteEvent': {
         const prev = entry.prevEvent;
+        // The row is gone: someone else's meeting names its organiser and UID again, or it returns as the
+        // user's own and invites everyone. The user's own takes a new UID, as its cancellation raised SEQUENCE.
+        const organizer = foreignOrganizer(prev.organizer);
         fireSaveCalendarEvent({
           accountId: activeAccountId,
           eventId: prev.id,
@@ -544,6 +547,7 @@
           attendees: prev.attendees ?? [], recurrence: prev.recurrence,
           isOnlineMeeting: prev.isOnlineMeeting ?? false,
           meetingUrl: prev.meetingUrl, alertMinutes: prev.alertMinutes,
+          organizer, uid: organizer ? prev.uid : undefined,
         });
         break;
       }
@@ -2029,8 +2033,12 @@
     [activeAccount?.email, activeAccount?.alias].filter((a): a is string => !!a).map((a) => a.toLowerCase()),
   );
 
-  // Conversations span folders, Archive included; Trash and drafts never join one.
-  let threadPool = $derived(emails.filter((e) => e.folder !== 'deleted' && e.folder !== 'drafts' && !e.isSending));
+  // Conversations span folders, Archive included; Trash, Junk and drafts never join one, and an
+  // ignored sender's mail stays out as it does from the folder list.
+  let threadPool = $derived(emails.filter((e) =>
+    e.folder !== 'deleted' && e.folder !== 'drafts' && e.folder !== 'junk' && !e.isSending &&
+    !(e.folder !== 'sent' && mutedAddresses.has(e.from.email.toLowerCase()))
+  ));
   // Grouping costs ~100 ms at 20000 messages; a flag change must not pay it.
   let lastThreadSignature = '';
   let lastThreadKeys = new Map<string, string>();
@@ -2124,8 +2132,10 @@
     }
   }
 
-  /** File an invitation or imported event; `response` sets the user's own answer. */
+  /** File an invitation or imported event without mailing anyone; `response` sets the user's own answer. */
   function saveInvitation(invite: Invite, calendarId: string, existing: CalendarEvent | undefined, response?: string) {
+    // A change to one occurrence of a stored series is not filed: it would replace the whole series.
+    if (invite.recurrenceId && existing?.recurrence) return;
     const category = calendarCategories.find((c) => c.id === calendarId);
     const partstat = response?.toUpperCase();
     const attendees = invite.attendees.map((a) =>
@@ -2148,13 +2158,21 @@
       recurrence: invite.recurrence,
       isOnlineMeeting: false,
       alertMinutes: invite.alertMinutes,
-    });
+    }, { notify: false, sequence: invite.sequence });
   }
 
   function handleRemoveCancelled() {
     const card = inlineInvite;
     const existing = card && eventWithUid(card.invite.uid);
-    if (existing) handleDeleteEvent(existing.id, undefined, 'all');
+    if (!card || !existing) return;
+    // A cancelled occurrence of a stored series removes that occurrence only.
+    const rid = card.invite.recurrenceId;
+    if (rid && existing.recurrence) {
+      const d = new Date(rid);
+      handleDeleteEvent(existing.id, `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`, 'single');
+    } else {
+      handleDeleteEvent(existing.id, undefined, 'all');
+    }
   }
 
   /** Change the answer to a meeting in the calendar: reply to the organiser, then save the answer. */
@@ -2163,10 +2181,12 @@
     try {
       const organizer = await respondToCalendarEvent(activeAccountId, event.id, response);
       const partstat = response.toUpperCase();
+      // The card may show one occurrence; the answer is saved on the stored series.
+      const stored = activeAccount?.calendarEvents.find((e) => e.id === event.id) ?? event;
       handleSaveEvent({
-        ...event,
-        attendees: event.attendees?.map((a) => (ownAddresses.includes(a.email.toLowerCase()) ? { ...a, status: partstat } : a)),
-      });
+        ...stored,
+        attendees: stored.attendees?.map((a) => (ownAddresses.includes(a.email.toLowerCase()) ? { ...a, status: partstat } : a)),
+      }, { notify: false });
       showToast(t(`invite.replySent.${response}`, { organizer: organizer ?? event.organizer?.email ?? '' }));
     } catch (err) {
       console.error('Failed to send invitation reply:', err);
@@ -3327,7 +3347,8 @@
     }
   }
 
-  function handleSaveEvent(event: CalendarEvent) {
+  /** `notify: false` files the event without mailing its attendees; `sequence` is a filed invitation's own. */
+  function handleSaveEvent(event: CalendarEvent, opts: { notify?: boolean; sequence?: number } = {}) {
     const acct = accounts.find((a) => a.id === activeAccountId);
     if (!acct) return;
 
@@ -3347,6 +3368,7 @@
       isOnlineMeeting: event.isOnlineMeeting ?? false,
       meetingUrl: event.meetingUrl, alertMinutes: event.alertMinutes,
       organizer: foreignOrganizer(event.organizer), uid: event.uid,
+      notify: opts.notify, sequence: opts.sequence,
     });
   }
 
@@ -3678,7 +3700,7 @@
             {/key}
           {:else}
             <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} /></div>
+            <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} /></div>
           {/if}
         {:else if activeNav === 'calendar'}
           <CalendarView

@@ -102,8 +102,9 @@
 
   $effect(() => {
     if (selectedEvent) {
-      // Focus the Edit button once the card renders
-      setTimeout(() => (detailEditBtnEl ?? document.querySelector<HTMLElement>('.event-detail-respond button'))?.focus(), 0);
+      // Focus the Edit button once the card renders; someone else's meeting has none, and focus on an
+      // answer button would let Enter mail a reply, so the card itself takes it.
+      setTimeout(() => (detailEditBtnEl ?? document.querySelector<HTMLElement>('.event-detail-card'))?.focus(), 0);
     }
   });
 
@@ -656,7 +657,12 @@
       ? new Date(y, m - 1, d, 0, draggedStartMinutes(o.getHours() * 60 + o.getMinutes(), e.clientY - drag.y, HOUR_HEIGHT, duration / 60000))
       : new Date(y, m - 1, d, o.getHours(), o.getMinutes(), o.getSeconds());
     drag.start = start;
-    drag.end = new Date(start.getTime() + duration);
+    // A whole-day move shifts both ends by calendar days, so a clock change on the way adds no day.
+    const days = Math.round((new Date(y, m - 1, d).getTime() - new Date(o.getFullYear(), o.getMonth(), o.getDate()).getTime()) / 86400000);
+    const oe = drag.origEnd;
+    drag.end = drag.kind === 'timed'
+      ? new Date(start.getTime() + duration)
+      : new Date(oe.getFullYear(), oe.getMonth(), oe.getDate() + days, oe.getHours(), oe.getMinutes(), oe.getSeconds());
     drag.moved = true;
   }
 

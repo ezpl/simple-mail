@@ -18,6 +18,7 @@ const EXECUTABLE_EXTENSIONS: ReadonlySet<string> = new Set([
   'msi', 'msp', 'mst', 'reg', 'inf', 'scf', 'lnk', 'url',
   'gadget', 'application', 'appref-ms',
   'chm', 'hlp', 'msc', 'xll', 'msix', 'msixbundle', 'appx', 'appxbundle', 'appinstaller',
+  'rdp', 'wsb', 'msu', 'theme',
   // Disk images mount without the downloaded-file mark; HTML and SVG run script
   'vhd', 'vhdx', 'html', 'htm', 'xhtml', 'xht', 'mht', 'mhtml', 'svg',
   'py', 'pyw', 'pyz', 'pl', 'rb', 'jnlp', 'xbap', 'iqy', 'slk', 'one', 'onepkg',

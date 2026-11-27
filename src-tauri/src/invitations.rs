@@ -77,25 +77,35 @@ pub struct Snapshot {
     pub attendees: Vec<(String, String)>,
 }
 
-/// An instant in one spelling, so "…T09:00:00.000Z" and "…T09:00:00Z" compare equal.
+/// An instant in one spelling, so "…T09:00:00.000Z", "…T09:00:00Z" and a floating local reading of
+/// the same moment (as a CalDAV sync stores it, and the form sends back in UTC) compare equal.
 fn canon_time(s: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(s.trim())
-        .map(|d| d.with_timezone(&chrono::Utc).format("%Y-%m-%dT%H:%M:%SZ").to_string())
-        .unwrap_or_else(|_| s.trim().to_string())
+    use chrono::TimeZone;
+    let s = s.trim();
+    let utc = chrono::DateTime::parse_from_rfc3339(s).map(|d| d.with_timezone(&chrono::Utc)).ok().or_else(|| {
+        let floating = chrono::NaiveDateTime::parse_from_str(s.split('.').next().unwrap_or(s), "%Y-%m-%dT%H:%M:%S").ok()?;
+        chrono::Local.from_local_datetime(&floating).earliest().map(|d| d.with_timezone(&chrono::Utc))
+    });
+    utc.map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string()).unwrap_or_else(|| s.to_string())
 }
 
 impl Snapshot {
     pub fn of(event: &ParsedEvent, meeting_url: Option<&str>) -> Self {
-        let blank = |o: &Option<String>| o.clone().filter(|s| !s.trim().is_empty());
+        let blank = |o: Option<&str>| o.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        // An all-day meeting compares by the dates it is written with, whichever spelling the row holds.
+        let (start, end) = match event.is_all_day.then(|| crate::caldav_client::all_day_dates(event, None)).flatten() {
+            Some((s, e)) => (s.to_string(), e.to_string()),
+            None => (canon_time(&event.dtstart), canon_time(&event.dtend)),
+        };
         Snapshot {
-            title: event.summary.clone(),
-            start: canon_time(&event.dtstart),
-            end: canon_time(&event.dtend),
+            title: event.summary.trim().to_string(),
+            start,
+            end,
             all_day: event.is_all_day,
-            location: blank(&event.location),
-            meeting_url: meeting_url.map(str::to_string).filter(|s| !s.trim().is_empty()),
-            description: blank(&event.description),
-            rrule: blank(&event.rrule),
+            location: blank(event.location.as_deref()),
+            meeting_url: blank(meeting_url),
+            description: blank(event.description.as_deref()),
+            rrule: blank(event.rrule.as_deref()),
             exdates: event.exdates.clone().unwrap_or_default(),
             attendees: event.attendees.iter().map(|(n, e, _, _)| (n.clone(), e.clone())).collect(),
         }

@@ -2796,11 +2796,7 @@ async fn fetch_email_body(
                 // If has_attachment is set but email_attachments was never populated
                 // (email synced before attachment extraction was added), fall through
                 // to the IMAP fetch path so metadata gets extracted and stored.
-                // A cached winmail.dat row predates TNEF decoding; refetch to list its files.
-                let undecoded_tnef = attachments.iter().any(|a| {
-                    a["filename"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("winmail.dat"))
-                });
-                if (has_attach && attachments.is_empty()) || undecoded_tnef {
+                if has_attach && attachments.is_empty() {
                     // fall through
                 } else {
                     return Ok(serde_json::json!({
@@ -3135,6 +3131,7 @@ const BLOCKED_OPEN_EXTENSIONS: &[&str] = &[
     "msi", "msp", "mst", "reg", "inf", "scf", "lnk", "url",
     "gadget", "application", "appref-ms",
     "chm", "hlp", "msc", "xll", "msix", "msixbundle", "appx", "appxbundle", "appinstaller",
+    "rdp", "wsb", "msu", "theme",
     "vhd", "vhdx", "html", "htm", "xhtml", "xht", "mht", "mhtml", "svg",
     "py", "pyw", "pyz", "pl", "rb", "jnlp", "xbap", "iqy", "slk", "one", "onepkg",
     "settingcontent-ms", "library-ms", "searchconnector-ms", "diagcab",
@@ -3148,6 +3145,19 @@ const BLOCKED_OPEN_EXTENSIONS: &[&str] = &[
     "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz",
     "cab", "iso", "img", "wim", "arj", "lzh", "lha", "z",
 ];
+
+/// Mark-of-the-Web, so Windows, SmartScreen and Office treat an opened attachment as downloaded
+/// (Protected View, the block on macros from the internet). Best effort: FAT volumes hold no streams.
+fn mark_from_internet(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let mut stream = path.as_os_str().to_os_string();
+        stream.push(":Zone.Identifier");
+        let _ = std::fs::write(&stream, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+}
 
 /// True when a sanitised attachment name must be saved, never opened.
 fn is_blocked_for_open(sanitized: &str) -> bool {
@@ -3232,6 +3242,7 @@ async fn open_attachment(
     }
     let tmp_path = tmp_dir.join(safe_name);
     std::fs::write(&tmp_path, &bytes).map_err(|e| e.to_string())?;
+    mark_from_internet(&tmp_path);
 
     // A missing handler surfaces here as an opaque opener error — name the
     // file so the user knows which one the desktop couldn't open, and that
@@ -3335,6 +3346,10 @@ pub struct CalendarInvite {
     pub problem: Option<String>,
     /// The file also changes single occurrences of this series; those changes are not imported.
     pub has_changed_occurrences: bool,
+    /// The occurrence this invitation changes or cancels, when it is about one occurrence of a series.
+    pub recurrence_id: Option<String>,
+    /// The invitation's SEQUENCE, kept with the meeting so a later answer echoes it.
+    pub sequence: u32,
 }
 
 /// Read the iTIP `METHOD` property from raw iCalendar text.
@@ -3433,6 +3448,8 @@ fn invite_from_event(event: caldav_client::ParsedEvent, method: String, filename
         filename,
         problem,
         has_changed_occurrences: false,
+        recurrence_id: event.recurrence_id,
+        sequence: event.sequence,
     }
 }
 
@@ -3530,11 +3547,17 @@ async fn respond_to_calendar_event(
     response: String,
 ) -> Result<String, String> {
     let (partstat, verb) = rsvp_words(&response)?;
-    let event = {
+    let (event, sequence) = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         let view = login::view_of(&conn, &account_id).map_err(|e| e.to_string())?;
-        query_events(&conn, &view).into_iter().find(|e| e.id == event_id)
-            .ok_or("The event is no longer in the calendar.")?
+        let event = query_events(&conn, &view).into_iter().find(|e| e.id == event_id)
+            .ok_or("The event is no longer in the calendar.")?;
+        // The answer echoes the meeting's SEQUENCE, or the organiser takes it for one to an older version.
+        let sequence: i64 = conn.query_row(
+            "SELECT sequence FROM calendar_events WHERE id = ?1",
+            rusqlite::params![event_id], |r| r.get(0),
+        ).unwrap_or(0);
+        (event, sequence.max(0) as u32)
     };
     let organizer = event.organizer.as_ref().ok_or("This event names no organiser to reply to.")?;
     let parsed = caldav_client::ParsedEvent {
@@ -3554,13 +3577,11 @@ async fn respond_to_calendar_event(
         alert_minutes: None,
         source_tzid: None,
         recurrence_id: None,
-        sequence: 0,
+        sequence,
         resource_url: String::new(),
         etag: String::new(),
     };
-    // The sequence of the invitation is not stored; 0 is what an answer to an
-    // unchanged meeting carries.
-    send_rsvp(&state, &account_id, &parsed, 0, partstat, verb).await
+    send_rsvp(&state, &account_id, &parsed, sequence, partstat, verb).await
 }
 
 fn rsvp_words(response: &str) -> Result<(&'static str, &'static str), String> {
@@ -4780,6 +4801,10 @@ async fn save_calendar_event(
     uid: Option<String>,
     // Invitation texts in the app's language; absent means English.
     texts: Option<invitations::InvitationTexts>,
+    // False files the event without mailing its attendees: an import, a filed invitation, an answer.
+    notify: Option<bool>,
+    // The SEQUENCE an invitation carried, kept for a meeting someone else organises.
+    sequence: Option<u32>,
 ) -> Result<String, String> {
     let seq = state.next_seq();
     let event_requested_id = event_id.clone();
@@ -4815,10 +4840,14 @@ async fn save_calendar_event(
     // For updates, use the original CalDAV UID stored at sync time (may differ from our local event_id).
     // For new events, generate a fresh UUID that becomes both the local id and the CalDAV UID.
     let given_uid = uid.filter(|u| !u.trim().is_empty());
+    let outside_uid = given_uid.is_some();
     let uid = match &existing {
         Some((_, _, stored_uid)) if !stored_uid.is_empty() => stored_uid.clone(),
         _ => if is_new { given_uid.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()) } else { event_id.clone() },
     };
+    // A UID from mail or a file may hold `/`, `?` or `..`, or exist in another account: it stays the
+    // iCalendar UID only, and a new event's local id and resource name are a fresh UUID.
+    let new_local_id = if is_new && outside_uid { uuid::Uuid::new_v4().to_string() } else { uid.clone() };
 
     // If CalDAV is configured AND the calendar is a real server collection, push to the server.
     // A PUT failure is non-fatal: log and fall back to local-only storage.
@@ -4874,6 +4903,8 @@ async fn save_calendar_event(
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         saved_snapshot(&conn, &event_id)
     };
+    // Someone else's meeting keeps the SEQUENCE its invitation carried, which an answer must echo.
+    let prev_sequence = if is_invitation { prev_sequence.max(sequence.unwrap_or(0)) } else { prev_sequence };
     let organizer_info = organizer_info.or_else(|| {
         if !attendees.is_empty() || prev_sent.is_some() { own_identity.clone() } else { None }
     });
@@ -4898,10 +4929,22 @@ async fn save_calendar_event(
         etag: String::new(),
     };
 
+    // A rule left as it was keeps its stored spelling: the form's model drops COUNT, BYSETPOS and
+    // BYMONTHDAY, and a respelled rule would count as a change attendees are told about. The start
+    // must be unchanged too, since BYMONTHDAY and BYSETPOS follow the date.
+    if let Some(prev) = prev_sent.as_ref() {
+        let draft = invitations::Snapshot::of(&event_model, meeting_url.as_deref());
+        let rebuilt = prev.rrule.as_deref().and_then(parse_rrule_to_recurrence).map(|r| recurrence_to_rrule(&r));
+        if rebuilt.is_some() && rebuilt == event_model.rrule && draft.start == prev.start && draft.all_day == prev.all_day {
+            event_model.rrule = prev.rrule.clone();
+        }
+    }
+    let rrule_str = event_model.rrule.clone();
+
     // Mail only for a meeting the user organises, and only what an attendee needs to know.
     let mut outgoing: Vec<invitations::Outgoing> = Vec::new();
     let mut report: Option<invitations::Report> = None;
-    if let (false, Some(org)) = (is_invitation, own_identity.clone()) {
+    if let (false, Some(org)) = (is_invitation || notify == Some(false), own_identity.clone()) {
         let now = invitations::Snapshot::of(&event_model, meeting_url.as_deref());
         let plan = invitations::plan(prev_sent.as_ref(), &now);
         if !plan.is_empty() {
@@ -4931,6 +4974,11 @@ async fn save_calendar_event(
     let caldav_etag: Option<String> = if let Some(dav) = dav_settings {
         if is_server_calendar {
             let (resource_url, etag, _) = existing.clone().unwrap_or_default();
+            let resource_url = if resource_url.is_empty() {
+                format!("{}/{}.ics", calendar_id.trim_end_matches('/'), new_local_id)
+            } else {
+                resource_url
+            };
             let parsed = caldav_client::ParsedEvent { resource_url, etag, ..event_model.clone() };
             match caldav_client::put_event(&calendar_id, &dav.username, &dav.password, &parsed).await {
                 Ok(etag) => Some(etag),
@@ -4950,7 +4998,7 @@ async fn save_calendar_event(
     let local_id = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         if is_new {
-            let local_id = uid.clone(); // same UUID as CalDAV UID — keeps local id and server UID in sync
+            let local_id = new_local_id.clone();
             // Look up calendar color from caldav_collection_state (single source of truth)
             let color: String = conn.query_row(
                 "SELECT color FROM caldav_collection_state WHERE account_id = ?1 AND collection_url = ?2",
@@ -4970,8 +5018,8 @@ async fn save_calendar_event(
             // Always track in caldav_resource_state — local events use a local:// URL with empty etag
             // so they can be identified and pushed when CalDAV is later configured
             let res_url = match &caldav_etag {
-                Some(_) => format!("{}/{}.ics", calendar_id.trim_end_matches('/'), uid),
-                None    => format!("local://{}.ics", uid),
+                Some(_) => format!("{}/{}.ics", calendar_id.trim_end_matches('/'), local_id),
+                None    => format!("local://{}.ics", local_id),
             };
             let etag_val = caldav_etag.as_deref().unwrap_or("");
             conn.execute(

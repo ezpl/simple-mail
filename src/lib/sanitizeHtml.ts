@@ -60,7 +60,8 @@ function safeUrl(name: string, raw: string, allowRemote: boolean): string | null
 
 function safeStyle(value: string, allowRemote: boolean): string | null {
   if (/\\|expression\s*\(|javascript:|behavior\s*:|-moz-binding|@import/i.test(value)) return null;
-  if (!allowRemote && /url\s*\(\s*['"]?\s*(?!data:|cid:)/i.test(value)) return null;
+  // image-set() also takes a bare quoted URL, without url().
+  if (!allowRemote && (/url\s*\(\s*['"]?\s*(?!data:|cid:)/i.test(value) || /image-set\s*\(/i.test(value))) return null;
   return value;
 }
 

@@ -130,6 +130,10 @@ export interface SaveCalendarEventArgs {
   organizer?: { name: string; email: string; initials: string; color: string; role: string };
   /** UID for a new event, so an invitation or imported event keeps its own. */
   uid?: string;
+  /** False files the event without mailing its attendees (an import, a filed invitation, an answer). */
+  notify?: boolean;
+  /** The SEQUENCE a filed invitation carried. */
+  sequence?: number;
 }
 
 export function fireSaveCalendarEvent(args: SaveCalendarEventArgs): void {
@@ -152,6 +156,8 @@ export function fireSaveCalendarEvent(args: SaveCalendarEventArgs): void {
     alertMinutes: args.alertMinutes ?? null,
     organizer: args.organizer ?? null,
     uid: args.uid ?? null,
+    notify: args.notify ?? null,
+    sequence: args.sequence ?? null,
     texts: invitationTexts({ start: new Date(args.start), end: new Date(args.end), isAllDay: args.isAllDay, recurrence: args.recurrence as CalendarEvent['recurrence'] }),
   }).catch((err) => {
     console.error('save_calendar_event rejected:', err);
