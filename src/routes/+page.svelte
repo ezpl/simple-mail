@@ -156,6 +156,7 @@
   import { retainBody, releaseBody } from '$lib/bodyRetention';
   import { groupThreads } from '$lib/threading';
   import { mailView, loadMailView, FLAT_FOLDERS } from '$lib/mailView.svelte';
+  import { loadRemoteImages, applyRemoteImagesSetting } from '$lib/remoteImages.svelte';
   import { folderColour, loadFolderColours, setFolderColour, type FolderColour } from '$lib/folderColours.svelte';
   import { createFolder } from '$lib/data/dataService';
   import type { PendingActivity } from '$lib/networkActivity.svelte';
@@ -1048,7 +1049,7 @@
       const loadedAccent = await loadAccentColor();
       const loadedLocale = await loadLocale();
       setLocale(loadedLocale ?? detectLocale());
-      await Promise.all([loadMailView(), loadFolderColours()]);
+      await Promise.all([loadMailView(), loadFolderColours(), loadRemoteImages()]);
       accounts = loadedAccounts;
       theme = loadedTheme;
       accentColor = loadedAccent;
@@ -1966,6 +1967,8 @@
       accentColor = ev.value;
     } else if (ev.key === 'locale') {
       if (ev.value && ev.value !== locale()) setLocale(ev.value);
+    } else {
+      applyRemoteImagesSetting(ev.key, ev.value);
     }
   }
 

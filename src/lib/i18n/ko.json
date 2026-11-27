@@ -133,7 +133,10 @@
     "showSignature": "서명 보기",
     "hideSignature": "서명 숨기기",
     "moreRecipients": "외 {count}명",
-    "fewerRecipients": "간단히 보기"
+    "fewerRecipients": "간단히 보기",
+    "loadRemoteMessage": "이 메시지의 이미지 불러오기",
+    "loadRemoteSender": "{address}의 이미지 항상 불러오기",
+    "loadRemoteDomain": "{domain}의 이미지 항상 불러오기"
   },
   "compose": {
     "newMail": "새 메일",
@@ -444,7 +447,12 @@
     "threadView": "메시지를 대화로 표시",
     "conversationOrder": "대화 순서",
     "newestAtTop": "최신 항목을 위에",
-    "newestAtBottom": "최신 항목을 아래에"
+    "newestAtBottom": "최신 항목을 아래에",
+    "remoteImages": "외부 이미지",
+    "remoteImagesDesc": "이 보낸 사람과 도메인의 이미지는 자동으로 불러옵니다. 스팸 메일은 외부 이미지를 불러오지 않습니다.",
+    "remoteImagesSender": "보낸 사람",
+    "remoteImagesDomain": "도메인",
+    "remoteImagesNone": "기억된 보낸 사람이나 도메인이 없습니다."
   },
   "contacts": {
     "toggleMuted": "음소거된 연락처 토글",

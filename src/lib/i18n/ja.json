@@ -133,7 +133,10 @@
     "showSignature": "署名を表示",
     "hideSignature": "署名を隠す",
     "moreRecipients": "他 {count} 件",
-    "fewerRecipients": "表示を減らす"
+    "fewerRecipients": "表示を減らす",
+    "loadRemoteMessage": "このメッセージの画像を読み込む",
+    "loadRemoteSender": "{address} からの画像を常に読み込む",
+    "loadRemoteDomain": "{domain} からの画像を常に読み込む"
   },
   "compose": {
     "newMail": "新規メール",
@@ -444,7 +447,12 @@
     "threadView": "メッセージをスレッドで表示",
     "conversationOrder": "スレッドの並び順",
     "newestAtTop": "新しい順に上から",
-    "newestAtBottom": "新しいものを下に"
+    "newestAtBottom": "新しいものを下に",
+    "remoteImages": "外部画像",
+    "remoteImagesDesc": "これらの差出人とドメインからの画像は自動的に読み込まれます。迷惑メールでは外部画像は読み込まれません。",
+    "remoteImagesSender": "差出人",
+    "remoteImagesDomain": "ドメイン",
+    "remoteImagesNone": "記憶されている差出人やドメインはありません。"
   },
   "contacts": {
     "toggleMuted": "ミュート済み連絡先の表示切替",

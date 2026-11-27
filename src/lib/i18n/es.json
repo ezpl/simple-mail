@@ -133,7 +133,10 @@
     "showSignature": "Mostrar la firma",
     "hideSignature": "Ocultar la firma",
     "moreRecipients": "+{count} más",
-    "fewerRecipients": "Mostrar menos"
+    "fewerRecipients": "Mostrar menos",
+    "loadRemoteMessage": "Cargar imágenes en este mensaje",
+    "loadRemoteSender": "Cargar siempre imágenes de {address}",
+    "loadRemoteDomain": "Cargar siempre imágenes de {domain}"
   },
   "compose": {
     "newMail": "Nuevo correo",
@@ -444,7 +447,12 @@
     "threadView": "Mostrar mensajes como conversaciones",
     "conversationOrder": "Orden de la conversación",
     "newestAtTop": "Más recientes arriba",
-    "newestAtBottom": "Más recientes abajo"
+    "newestAtBottom": "Más recientes abajo",
+    "remoteImages": "Imágenes remotas",
+    "remoteImagesDesc": "Las imágenes de estos remitentes y dominios se cargan automáticamente. El correo no deseado nunca carga imágenes remotas.",
+    "remoteImagesSender": "Remitente",
+    "remoteImagesDomain": "Dominio",
+    "remoteImagesNone": "No hay remitentes ni dominios guardados."
   },
   "contacts": {
     "toggleMuted": "Alternar contactos silenciados",

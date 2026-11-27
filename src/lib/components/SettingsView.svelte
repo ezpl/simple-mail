@@ -5,6 +5,7 @@
   import { discoverMailSettings, testImapConnection, testSmtpConnection, listCalDavCalendars, setCalDavCalendarChoice, type ServerCalendar, googleSignInAvailable, googleSignIn, GOOGLE_TOKEN_PREFIX, userDisplayName } from '$lib/data/dataService';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { mailView, setThreaded, setConversationOrder, type ConversationOrder } from '$lib/mailView.svelte';
+  import { remoteImages, forgetSender, forgetDomain } from '$lib/remoteImages.svelte';
   import type { StorageInfo } from '$lib/data/dataService';
   import { ACCENT_PRESETS, accentPreset, accentSwatch } from '$lib/theme';
   import {
@@ -1999,6 +2000,33 @@
                   />
                 </div>
               </div>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.remoteImages')}</h4>
+            <p class="dav-description">{t('settings.remoteImagesDesc')}</p>
+            <div class="detail-form">
+              {#if remoteImages.senders.length > 0 || remoteImages.domains.length > 0}
+                <div class="dav-users-list">
+                  {#each remoteImages.senders as sender (sender)}
+                    <div class="dav-user-row">
+                      <span class="dav-user-email">{sender}</span>
+                      <span class="dav-user-account">{t('settings.remoteImagesSender')}</span>
+                      <button class="btn btn-danger btn-sm" onclick={() => forgetSender(sender)}>{t('common.remove')}</button>
+                    </div>
+                  {/each}
+                  {#each remoteImages.domains as domain (domain)}
+                    <div class="dav-user-row">
+                      <span class="dav-user-email">{domain}</span>
+                      <span class="dav-user-account">{t('settings.remoteImagesDomain')}</span>
+                      <button class="btn btn-danger btn-sm" onclick={() => forgetDomain(domain)}>{t('common.remove')}</button>
+                    </div>
+                  {/each}
+                </div>
+              {:else}
+                <p class="dav-no-users">{t('settings.remoteImagesNone')}</p>
+              {/if}
             </div>
           </section>
 

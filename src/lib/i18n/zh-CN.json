@@ -133,7 +133,10 @@
     "showSignature": "显示签名",
     "hideSignature": "隐藏签名",
     "moreRecipients": "另外 {count} 位",
-    "fewerRecipients": "收起"
+    "fewerRecipients": "收起",
+    "loadRemoteMessage": "加载此邮件中的图片",
+    "loadRemoteSender": "始终加载来自 {address} 的图片",
+    "loadRemoteDomain": "始终加载来自 {domain} 的图片"
   },
   "compose": {
     "newMail": "新邮件",
@@ -444,7 +447,12 @@
     "threadView": "按会话显示邮件",
     "conversationOrder": "会话顺序",
     "newestAtTop": "最新的在顶部",
-    "newestAtBottom": "最新的在底部"
+    "newestAtBottom": "最新的在底部",
+    "remoteImages": "远程图片",
+    "remoteImagesDesc": "来自这些发件人和域的图片会自动加载。垃圾邮件从不加载远程图片。",
+    "remoteImagesSender": "发件人",
+    "remoteImagesDomain": "域",
+    "remoteImagesNone": "没有记住的发件人或域。"
   },
   "contacts": {
     "toggleMuted": "切换静音联系人",

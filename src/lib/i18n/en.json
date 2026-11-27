@@ -133,7 +133,10 @@
     "showSignature": "Show signature",
     "hideSignature": "Hide signature",
     "moreRecipients": "+{count} more",
-    "fewerRecipients": "Show fewer"
+    "fewerRecipients": "Show fewer",
+    "loadRemoteMessage": "Load images in this message",
+    "loadRemoteSender": "Always load images from {address}",
+    "loadRemoteDomain": "Always load images from {domain}"
   },
   "compose": {
     "newMail": "New Mail",
@@ -444,7 +447,12 @@
     "threadView": "Show messages as conversations",
     "conversationOrder": "Conversation order",
     "newestAtTop": "Newest at the top",
-    "newestAtBottom": "Newest at the bottom"
+    "newestAtBottom": "Newest at the bottom",
+    "remoteImages": "Remote images",
+    "remoteImagesDesc": "Images from these senders and domains load automatically. Junk mail never loads remote images.",
+    "remoteImagesSender": "Sender",
+    "remoteImagesDomain": "Domain",
+    "remoteImagesNone": "No senders or domains are remembered."
   },
   "contacts": {
     "toggleMuted": "Toggle muted contacts",
