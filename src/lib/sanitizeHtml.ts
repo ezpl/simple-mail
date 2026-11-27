@@ -5,7 +5,12 @@
 export interface SanitizeOptions {
   /** Keep http(s) image sources and CSS `url()`; off blocks tracking pixels. */
   allowRemote?: boolean;
+  /** With allowRemote off: keep blocked remote sources in `data-remote-*`
+   *  attributes, which load nothing, so restoreRemoteImages can put them back. */
+  inertRemote?: boolean;
 }
+
+const INERT_PREFIX = 'data-remote-';
 
 // Elements whose whole content is dropped, not just the tags.
 const RE_DROP_BLOCK_G = /<(script|style|title|head|iframe|object|embed|noscript|template|textarea|select|xmp|noembed|noframes|svg|math)(?=[\s/>])[\s\S]*?(?:<\/\1\s*>|$)/gi;
@@ -65,22 +70,27 @@ function safeStyle(value: string, allowRemote: boolean): string | null {
   return value;
 }
 
-function sanitizeAttrs(attrs: string, allowRemote: boolean): string {
+function sanitizeAttrs(attrs: string, allowRemote: boolean, inertRemote: boolean): string {
   let out = '';
   for (const [, rawName, rawValue] of attrs.matchAll(RE_ATTR_G)) {
-    const name = rawName.toLowerCase();
-    if (!ALLOWED_ATTRS.has(name)) continue;
+    let name = rawName.toLowerCase();
+    const inert = inertRemote && !allowRemote && name.startsWith(INERT_PREFIX);
+    if (inert) name = name.slice(INERT_PREFIX.length);
+    if (inert ? name !== 'src' && name !== 'style' : !ALLOWED_ATTRS.has(name)) continue;
     let value = decodeEntities((rawValue ?? '').replace(/^(["'])([\s\S]*)\1$/, '$2'));
+    let prefix = inert ? INERT_PREFIX : '';
     if (name === 'href' || name === 'src') {
-      const url = safeUrl(name, value, allowRemote);
+      let url = inert ? null : safeUrl(name, value, allowRemote);
+      if (url === null && name === 'src' && inertRemote && !allowRemote) { url = safeUrl(name, value, true); prefix = INERT_PREFIX; }
       if (url === null) continue;
       value = url;
     } else if (name === 'style') {
-      const style = safeStyle(value, allowRemote);
+      let style = inert ? null : safeStyle(value, allowRemote);
+      if (style === null && inertRemote && !allowRemote) { style = safeStyle(value, true); prefix = INERT_PREFIX; }
       if (style === null) continue;
       value = style;
     }
-    out += ` ${name}="${escapeAttr(value)}"`;
+    out += ` ${prefix}${name}="${escapeAttr(value)}"`;
   }
   return out;
 }
@@ -88,6 +98,7 @@ function sanitizeAttrs(attrs: string, allowRemote: boolean): string {
 /** Reduce mail HTML to inert, allowlisted markup safe for the app's own DOM. */
 export function sanitizeMailHtml(html: string, opts: SanitizeOptions = {}): string {
   const allowRemote = opts.allowRemote ?? false;
+  const inertRemote = opts.inertRemote ?? false;
   const stripped = html.replace(RE_COMMENT_G, '').replace(RE_DROP_BLOCK_G, '');
   let out = '';
   let last = 0;
@@ -97,13 +108,21 @@ export function sanitizeMailHtml(html: string, opts: SanitizeOptions = {}): stri
     const [, slash, rawTag, attrs] = m;
     const tag = rawTag.toLowerCase();
     if (!ALLOWED_TAGS.has(tag)) continue;
-    out += slash ? `</${tag}>` : `<${tag}${sanitizeAttrs(attrs, allowRemote)}>`;
+    out += slash ? `</${tag}>` : `<${tag}${sanitizeAttrs(attrs, allowRemote, inertRemote)}>`;
   }
   return out + stripped.slice(last).replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-/** Quoted mail and generated drafts put into the composer: no remote loads, so
+/** Quoted mail and drafts put into the composer: remote images are kept inert, so
  *  replying or forwarding never tells the sender the mail was read. */
 export function sanitizeComposeHtml(html: string): string {
-  return sanitizeMailHtml(html, { allowRemote: false });
+  return sanitizeMailHtml(html, { allowRemote: false, inertRemote: true });
+}
+
+/** The composed mail as sent: inert remote images get their sources back. */
+export function restoreRemoteImages(html: string): string {
+  return html.replace(RE_TAG_G, (tag, slash: string, name: string, attrs: string) =>
+    attrs.toLowerCase().includes(INERT_PREFIX)
+      ? `<${slash}${name}${attrs.replace(RE_ATTR_G, (a: string, n: string) => (/^data-remote-(src|style)$/i.test(n) ? a.slice(INERT_PREFIX.length) : a))}>`
+      : tag);
 }

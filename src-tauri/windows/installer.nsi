@@ -186,9 +186,6 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 Var ReinstallPageCheck
 Page custom PageReinstall PageLeaveReinstall
 Function PageReinstall
-  ; simple-mail: skip the page, so an installed version is never asked about or uninstalled.
-  Abort
-
   ; Uninstall previous WiX installation if exists.
   ;
   ; A WiX installer stores the installation info in registry
@@ -214,8 +211,12 @@ Function PageReinstall
     StrCmp $R0 0 0 wix_loop_done
     StrCpy $WixMode 1
     StrCpy $R6 "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1"
-    Goto compare_version
+    ; simple-mail: an MSI copy is always removed, without asking.
+    Call PageLeaveReinstall
+    Abort
   wix_loop_done:
+  ; simple-mail: skip the page, so an NSIS installation is never asked about or uninstalled.
+  Abort
 
   ; Check if there is an existing installation, if not, abort the reinstall page
   ReadRegStr $R0 SHCTX "${UNINSTKEY}" ""

@@ -4857,7 +4857,7 @@ async fn save_calendar_event(
         .map(|v| v.join(","));
     let exdates_vec: Option<Vec<String>> = recurrence.as_ref()
         .and_then(|r| r.exdates.clone());
-    let parsed_attendees: Vec<(String, String, String, String)> = attendees.iter()
+    let mut parsed_attendees: Vec<(String, String, String, String)> = attendees.iter()
         .map(|a| (a.name.clone(), a.email.clone(), a.role.clone(), a.status.clone().unwrap_or_default()))
         .collect();
 
@@ -4949,6 +4949,8 @@ async fn save_calendar_event(
         let plan = invitations::plan(prev_sent.as_ref(), &now);
         if !plan.is_empty() {
             let sequence = if plan.bump && prev_sent.is_some() { prev_sequence + 1 } else { prev_sequence };
+            plan.reset_answers(&mut event_model.attendees);
+            parsed_attendees = event_model.attendees.clone();
             let mut ev = event_model.clone();
             ev.sequence = sequence;
             ev.organizer = Some(org.clone());
@@ -7598,5 +7600,24 @@ SUMMARY:Planning Review\r\n",
         }
         assert_eq!(sanitize_attachment_filename("invoice.pdf:x.exe"), "invoice.pdf");
         assert!(!is_blocked_for_open(&sanitize_attachment_filename("report.pdf.")));
+    }
+
+    #[test]
+    fn moving_a_meeting_asks_again_and_other_changes_keep_answers() {
+        let snap = |start: &str, location: &str, description: &str| invitations::Snapshot {
+            title: "Plan".into(), start: start.into(), end: "2026-12-01T10:00:00Z".into(),
+            location: Some(location.into()), description: Some(description.into()),
+            attendees: vec![("Ann".into(), "ann@example.com".into())], ..Default::default()
+        };
+        let answered = || vec![("Ann".to_string(), "ann@example.com".to_string(), "required".to_string(), "ACCEPTED".to_string())];
+        let prev = snap("2026-12-01T09:00:00Z", "Room 1", "Agenda");
+        let answers_after = |now: invitations::Snapshot| {
+            let mut a = answered();
+            invitations::plan(Some(&prev), &now).reset_answers(&mut a);
+            a[0].3.clone()
+        };
+        assert_eq!(answers_after(snap("2026-12-01T08:30:00Z", "Room 1", "Agenda")), "NEEDS-ACTION");
+        assert_eq!(answers_after(invitations::Snapshot { rrule: Some("FREQ=WEEKLY".into()), ..prev.clone() }), "NEEDS-ACTION");
+        assert_eq!(answers_after(snap("2026-12-01T09:00:00Z", "Room 2", "New agenda")), "ACCEPTED");
     }
 }

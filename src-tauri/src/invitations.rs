@@ -119,11 +119,21 @@ pub struct Plan {
     pub update: Vec<(String, String)>,
     pub cancel: Vec<(String, String)>,
     pub bump: bool,
+    /// Start, end or recurrence changed, so earlier answers are void.
+    pub moved: bool,
 }
 
 impl Plan {
     pub fn is_empty(&self) -> bool {
         self.invite.is_empty() && self.update.is_empty() && self.cancel.is_empty()
+    }
+
+    /// A moved meeting asks every attendee again; any other change keeps their answers,
+    /// as Outlook clears tallied responses only on a significant change (MS-OXOCAL 3.1.4.7.3.2).
+    pub fn reset_answers(&self, attendees: &mut [(String, String, String, String)]) {
+        if self.moved {
+            for a in attendees { a.3 = "NEEDS-ACTION".into(); }
+        }
     }
 }
 
@@ -144,7 +154,7 @@ pub fn plan(prev: Option<&Snapshot>, now: &Snapshot) -> Plan {
     let recurrence = p.rrule != now.rrule || p.exdates != now.exdates;
     let bump = time || place || recurrence || !invite.is_empty() || !cancel.is_empty();
     let seen = bump || p.title != now.title || p.description != now.description;
-    Plan { invite, update: if seen { kept } else { Vec::new() }, cancel, bump }
+    Plan { invite, update: if seen { kept } else { Vec::new() }, cancel, bump, moved: time || p.rrule != now.rrule }
 }
 
 /// Why nothing was sent, decided before anything goes out.

@@ -2067,7 +2067,7 @@
   let threadedList = $derived(mailView.threaded && !FLAT_FOLDERS.has(activeFolder));
   /** Messages shown as a whole conversation's row; an action on one reaches the conversation. */
   let threadRowIds = $state<Set<string>>(new Set());
-  let selectedConversation = $derived(mailView.threaded && selectedEmail ? conversationOf(selectedEmail) : []);
+  let selectedConversation = $derived(threadedList && selectedEmail ? conversationOf(selectedEmail) : []);
 
   /** A conversation row's action covers its messages; removing from outside Sent leaves the user's sent copies. */
   function expandThreads(targets: Email[], removing = false): Email[] {

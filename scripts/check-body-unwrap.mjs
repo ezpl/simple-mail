@@ -24,7 +24,7 @@ import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { buildMailDocument, isHtmlDocument, unwrapHtmlDocument } from '../src/lib/emailBody.ts';
-import { sanitizeComposeHtml, sanitizeMailHtml } from '../src/lib/sanitizeHtml.ts';
+import { restoreRemoteImages, sanitizeComposeHtml, sanitizeMailHtml } from '../src/lib/sanitizeHtml.ts';
 
 const args = process.argv.slice(2);
 const verbose = args.includes('-v') || args.includes('--verbose');
@@ -136,8 +136,13 @@ const leaks = [
 const composed = sanitizeComposeHtml('<p>Hi <b>there</b></p><img src="https://t.invalid/p.gif" onerror="x()">'
   + '<td style="background-image:image-set(\'https://t.invalid/s.gif\' 1x)">x</td>'
   + '<img src="cid:logo@x"><img src="data:image/png;base64,AAAA">');
+// The sources wait in inert attributes, survive a draft reopening, and come back only in what is sent.
+const reopened = sanitizeComposeHtml(composed);
+const sent = restoreRemoteImages(reopened);
 leaks.push(
-  [/t\.invalid|\son\w+\s*=/i.test(composed), 'remote image or handler survived in quoted or drafted HTML'],
+  [/\s(src|style)\s*=\s*"[^"]*t\.invalid|\son\w+\s*=/i.test(composed + reopened), 'remote image or handler can load in quoted or drafted HTML'],
+  [!sent.includes(' src="https://t.invalid/p.gif"') || !sent.includes(" style=\"background-image:image-set('https://t.invalid/s.gif' 1x)\""),
+    'sent mail lost the quoted remote images'],
   [!composed.includes('src="cid:logo@x"') || !composed.includes('src="data:image/png') || !composed.includes('<b>there</b>'),
     'quoted or drafted HTML lost inline images or formatting'],
 );

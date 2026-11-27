@@ -6,7 +6,7 @@
   import { getContactLists } from '$lib/data/dataService';
   import { untrack } from 'svelte';
   import { t } from '$lib/i18n/index.svelte';
-  import { escapeHtml, sanitizeComposeHtml, sanitizeMailHtml } from '$lib/sanitizeHtml';
+  import { escapeHtml, restoreRemoteImages, sanitizeComposeHtml } from '$lib/sanitizeHtml';
 
   interface Attachment {
     name: string;
@@ -288,8 +288,8 @@
       bccChips = parseRecipientString(draft.bcc);
       subjectField = draft.subject;
       // Drafts can come from the server or a generator, so they never reach
-      // the editor raw; the user's own remote images (signature logos) stay.
-      bodyHtml = sanitizeMailHtml(draft.body, { allowRemote: true });
+      // the editor raw; their remote images stay inert until the mail is sent.
+      bodyHtml = sanitizeComposeHtml(draft.body);
       showCc = draft.showCc;
       showBcc = draft.showBcc;
       attachments = [...draft.attachments];
@@ -519,7 +519,7 @@
       return;
     }
     sendError = '';
-    onSend({ to: toField, cc: ccField, bcc: bccField, subject: subjectField, body: bodyHtml, attachments });
+    onSend({ to: toField, cc: ccField, bcc: bccField, subject: subjectField, body: restoreRemoteImages(bodyHtml), attachments });
   }
 
   async function openFilePicker() {
