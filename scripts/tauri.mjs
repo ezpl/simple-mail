@@ -4,7 +4,7 @@
 // broke the Windows release build. A value already in the environment wins.
 // After a successful `build`, the installers are copied to Nextcloud.
 import { spawnSync } from "node:child_process";
-import { constants, copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -22,8 +22,8 @@ if (result.status === 0 && process.argv[2] === "build") {
 }
 process.exit(result.status ?? 1);
 
-// Copies this version's NSIS setup and MSI to Nextcloud\Projects\Installers\simple-mail.
-// A file of the same name already there is left untouched.
+// Copies this version's NSIS setup and MSI to Nextcloud\Projects\Installers and deletes
+// every other simple-mail installer there; other products' files are never touched.
 function collectInstallers(bundleDir, home = homedir(), platform = process.platform) {
   const projects = join(home, "Nextcloud", "Projects");
   if (platform !== "win32" || !existsSync(projects)) {
@@ -31,18 +31,21 @@ function collectInstallers(bundleDir, home = homedir(), platform = process.platf
     return;
   }
   const { version } = JSON.parse(readFileSync("package.json", "utf8"));
-  const target = join(projects, "Installers", "simple-mail");
+  const target = join(projects, "Installers");
   mkdirSync(target, { recursive: true });
-  for (const file of [
+  const files = [
     join("nsis", `simple-mail_${version}_x64-setup.exe`),
     join("msi", `simple-mail_${version}_x64_en-US.msi`),
-  ]) {
-    const name = file.split(/[\\/]/).pop();
-    try {
-      copyFileSync(join(bundleDir, file), join(target, name), constants.COPYFILE_EXCL);
-      console.log(`Copied ${name} to ${target}`);
-    } catch (e) {
-      console.log(`Not copied ${name}: ${e.code}`);
+  ];
+  const names = files.map((f) => f.split(/[\\/]/).pop());
+  for (const old of readdirSync(target)) {
+    if (/^simple-mail_.+\.(exe|msi)$/i.test(old) && !names.includes(old)) {
+      rmSync(join(target, old));
+      console.log(`Removed ${old}`);
     }
   }
+  files.forEach((file, i) => {
+    copyFileSync(join(bundleDir, file), join(target, names[i]));
+    console.log(`Copied ${names[i]} to ${target}`);
+  });
 }

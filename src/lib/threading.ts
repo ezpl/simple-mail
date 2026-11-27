@@ -1,5 +1,5 @@
-// Conversations join on In-Reply-To/References; a reply without References
-// joins on the reply-stripped subject plus a shared participant within 14 days.
+// Conversations join on In-Reply-To/References; a message without either
+// joins on the Re:/Sv:-stripped subject plus a shared participant within 14 days.
 
 import type { Email } from './types';
 
@@ -59,8 +59,7 @@ export function groupThreads(messages: ThreadMessage[], ownAddresses: string[] =
     const key = normaliseSubject(m.subject);
     if (!key) continue;
     const earlier = bySubject.get(key) ?? [];
-    // Only a reply falls back: same-subject newsletters must not merge.
-    if (ids(m.references).length === 0 && REPLY_PREFIX.test(m.subject)) {
+    if (ids(m.references).length === 0 && ids(m.inReplyTo).length === 0) {
       const mine = peopleOf(m);
       for (let i = earlier.length - 1; i >= 0 && time(m) - time(earlier[i]) <= SUBJECT_WINDOW_MS; i--) {
         for (const p of peopleOf(earlier[i])) if (mine.has(p)) { union(earlier[i].id, m.id); break; }

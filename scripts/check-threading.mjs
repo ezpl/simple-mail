@@ -54,12 +54,12 @@ check('subject fallback strips Re: and Sv: only', [
   msg('e', { subject: 'Vs: Plan', day: 6 }),
 ], [['a', 'b', 'c'], ['d'], ['e']]);
 
-check('subject fallback needs a reply, a shared participant and 14 days', [
+check('subject fallback needs a shared participant and 14 days, not a reply prefix', [
   msg('a', { subject: 'Weekly report', from: 'bob@example.org', day: 1 }),
   msg('b', { subject: 'Re: Weekly report', from: 'eve@example.org', day: 2 }),
   msg('c', { subject: 'Re: Weekly report', from: 'bob@example.org', day: 20 }),
   msg('d', { subject: 'Weekly report', from: 'bob@example.org', day: 3 }),
-], [['a'], ['b'], ['c'], ['d']]);
+], [['a', 'd'], ['b'], ['c']]);
 
 check('a message with References does not use the subject', [
   msg('a', { subject: 'Plan', day: 1 }),
