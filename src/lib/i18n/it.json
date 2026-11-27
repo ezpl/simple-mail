@@ -408,7 +408,7 @@
     "incomingServerProblem": "Server in entrata: {problem}",
     "outgoingServerProblem": "Server in uscita (SMTP): {problem}",
     "checkingServers": "Verifica dell'accesso ai server di posta…",
-    "gmailAppPassword": "Gmail non accetta qui la password dell'account. Attiva la verifica in due passaggi per l'account Google, crea una password per le app e inseriscila come password per entrambi i server.",
+    "gmailAppPassword": "Questo provider non accetta qui la password dell'account. Attiva la verifica in due passaggi per l'account, crea una password per le app e inseriscila come password per entrambi i server.",
     "gmailAppPasswordLink": "Come creare una password per le app",
     "findCalendars": "Cerca calendari",
     "findingCalendars": "Ricerca dei calendari…",

@@ -408,7 +408,7 @@
     "incomingServerProblem": "Posteingangsserver: {problem}",
     "outgoingServerProblem": "Postausgangsserver (SMTP): {problem}",
     "checkingServers": "Anmeldung an den Mailservern wird geprüft…",
-    "gmailAppPassword": "Gmail akzeptiert hier nicht das Kontopasswort. Aktivieren Sie die Bestätigung in zwei Schritten für das Google-Konto, erstellen Sie ein App-Passwort und geben Sie es als Passwort für beide Server ein.",
+    "gmailAppPassword": "Dieser Anbieter akzeptiert hier nicht das Kontopasswort. Aktivieren Sie die Bestätigung in zwei Schritten für das Konto, erstellen Sie ein App-Passwort und geben Sie es als Passwort für beide Server ein.",
     "gmailAppPasswordLink": "So erstellen Sie ein App-Passwort",
     "findCalendars": "Kalender suchen",
     "findingCalendars": "Kalender werden gesucht…",
