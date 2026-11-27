@@ -80,3 +80,29 @@ pub fn detect() -> Regional {
         short_time: text(LOCALE_SSHORTTIME),
     }
 }
+
+/// The signed-in user's display name, for example `Espen Laget`. Empty when
+/// Windows has none (a local account without a full name).
+#[cfg(windows)]
+pub fn user_display_name() -> String {
+    const NAME_DISPLAY: u32 = 3;
+
+    #[link(name = "secur32")]
+    extern "system" {
+        fn GetUserNameExW(format: u32, name: *mut u16, size: *mut u32) -> u8;
+    }
+
+    let mut buf = [0u16; 256];
+    let mut size = buf.len() as u32;
+    let ok = unsafe { GetUserNameExW(NAME_DISPLAY, buf.as_mut_ptr(), &mut size) };
+    if ok != 0 && (size as usize) <= buf.len() {
+        String::from_utf16_lossy(&buf[..size as usize]).trim().to_string()
+    } else {
+        String::new()
+    }
+}
+
+#[cfg(not(windows))]
+pub fn user_display_name() -> String {
+    String::new()
+}

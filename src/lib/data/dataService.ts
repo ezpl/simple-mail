@@ -763,6 +763,14 @@ export async function testImapConnection(settings: MailServerSettings): Promise<
   await inv('test_imap_connection', { settings });
 }
 
+/** The Windows user's display name, or an empty string when there is none. */
+export async function userDisplayName(): Promise<string> {
+  if (!isTauri()) return '';
+  const inv = await getInvoke();
+  if (!inv) return '';
+  return ((await inv('user_display_name')) as string) ?? '';
+}
+
 export async function testSmtpConnection(settings: MailServerSettings): Promise<void> {
   if (!isTauri()) return;
   const inv = await getInvoke();

@@ -464,6 +464,12 @@ fn regional_settings() -> regional::Regional {
     regional::detect()
 }
 
+/// The Windows user's display name, to fill in the first account's name.
+#[tauri::command]
+fn user_display_name() -> String {
+    regional::user_display_name()
+}
+
 #[tauri::command]
 fn get_setting(state: tauri::State<'_, AppState>, key: String) -> Result<Option<String>, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
@@ -7311,6 +7317,7 @@ pub fn run() {
             get_all_accounts,
             window_chrome,
             regional_settings,
+            user_display_name,
             get_setting,
             set_setting,
             get_storage_info,

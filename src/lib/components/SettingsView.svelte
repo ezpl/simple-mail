@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { getVersion } from '@tauri-apps/api/app';
   import type { Account, MailServerSettings, CalDavSettings, CardDavSettings, Theme, AiConfigInput, AccountAiFeatures } from '$lib/types';
-  import { discoverMailSettings, testImapConnection, testSmtpConnection, listCalDavCalendars, setCalDavCalendarChoice, type ServerCalendar, googleSignInAvailable, googleSignIn, GOOGLE_TOKEN_PREFIX } from '$lib/data/dataService';
+  import { discoverMailSettings, testImapConnection, testSmtpConnection, listCalDavCalendars, setCalDavCalendarChoice, type ServerCalendar, googleSignInAvailable, googleSignIn, GOOGLE_TOKEN_PREFIX, userDisplayName } from '$lib/data/dataService';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { mailView, setThreaded, setConversationOrder, type ConversationOrder } from '$lib/mailView.svelte';
   import type { StorageInfo } from '$lib/data/dataService';
@@ -582,7 +582,27 @@
     addForm = { firstName: '', lastName: '', email: '', initials: '', color: '#0078d4', avatarUrl: '' };
     addFormError = '';
     accountFormError = '';
+    fillNameFromWindows();
   }
+
+  // The first account is usually the Windows user's own: fill its name from Windows.
+  function fillNameFromWindows() {
+    if (accounts.length > 0) return;
+    userDisplayName().then((full) => {
+      if (!full || addForm.firstName || addForm.lastName) return;
+      [addForm.firstName, addForm.lastName] = splitDisplayName(full);
+      addForm.initials = autoInitials(buildAccountName(addForm));
+    }).catch(() => {});
+  }
+
+  /** "First Last" splits on the first space, "Last, First" on the comma. */
+  function splitDisplayName(full: string): [string, string] {
+    const comma = full.indexOf(',');
+    if (comma >= 0) return [full.slice(comma + 1).trim(), full.slice(0, comma).trim()];
+    const space = full.indexOf(' ');
+    return space < 0 ? [full, ''] : [full.slice(0, space), full.slice(space + 1).trim()];
+  }
+  fillNameFromWindows();
 
   function cancelAdd() {
     showAddForm = false;
