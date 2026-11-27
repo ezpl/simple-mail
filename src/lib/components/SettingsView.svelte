@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { getVersion } from '@tauri-apps/api/app';
   import type { Account, MailServerSettings, CalDavSettings, CardDavSettings, Theme, AiConfigInput, AccountAiFeatures } from '$lib/types';
-  import { discoverMailSettings } from '$lib/data/dataService';
+  import { discoverMailSettings, testImapConnection, testSmtpConnection } from '$lib/data/dataService';
   import { mailView, setThreaded, setConversationOrder, type ConversationOrder } from '$lib/mailView.svelte';
   import type { StorageInfo } from '$lib/data/dataService';
   import { ACCENT_PRESETS, accentPreset, accentSwatch } from '$lib/theme';
@@ -218,6 +218,7 @@
   let showCardDavPassword = $state(false);
   let autodiscoverState = $state<'idle' | 'loading' | 'done' | 'error'>('idle');
   let autodiscoverMessage = $state('');
+  let checkingServers = $state(false);
   let addFormError = $state('');
   let accountFormError = $state('');
   let autodiscoverTimer: ReturnType<typeof setTimeout> | null = null;
@@ -376,6 +377,14 @@
       accountFormError = t('settings.invalidEmail');
       return;
     }
+    const incomingProblem = addressProblem(accountForm.incomingServer, accountForm.incomingPort);
+    const outgoingProblem = addressProblem(accountForm.smtpServer, accountForm.smtpPort);
+    if (incomingProblem || outgoingProblem) {
+      accountFormError = incomingProblem
+        ? t('settings.incomingServerProblem', { problem: incomingProblem })
+        : t('settings.outgoingServerProblem', { problem: outgoingProblem });
+      return;
+    }
     accountFormError = '';
     const serverSettings: MailServerSettings = {
       protocol: accountForm.protocol,
@@ -401,6 +410,23 @@
       username: accountForm.cardDavUsername || accountForm.email,
       password: accountForm.cardDavPassword,
     } : undefined;
+    // Test the login only when the server details changed, so saving a
+    // signature does not wait on the network.
+    const saved = selectedAccount.serverSettings;
+    const serverChanged = !saved || (Object.keys(serverSettings) as (keyof MailServerSettings)[])
+      .some((k) => k !== 'syncIntervalMinutes' && saved[k] !== serverSettings[k]);
+    if (serverChanged) {
+      checkingServers = true;
+      try {
+        if (serverSettings.protocol === 'imap' && serverSettings.incomingServer.trim()) await testImapConnection(serverSettings);
+        if (serverSettings.smtpServer.trim()) await testSmtpConnection(serverSettings);
+      } catch (e) {
+        accountFormError = t('settings.saveFailed', { error: e instanceof Error ? e.message : String(e) });
+        return;
+      } finally {
+        checkingServers = false;
+      }
+    }
     try {
       await onUpdateAccount({
         ...selectedAccount,
@@ -639,6 +665,21 @@
   function hasValidPort(value: unknown): boolean {
     const n = Number(value);
     return Number.isFinite(n) && n > 0 && n <= 65535;
+  }
+
+  /** Host name, IPv4 or IPv6 address as typed into a server field. */
+  function isValidHost(value: string): boolean {
+    const host = value.trim();
+    if (host.includes(':')) return /^[0-9a-f:.]+$/i.test(host);
+    return host.length <= 253 && /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*\.?$/i.test(host);
+  }
+
+  /** What is wrong with a typed server address and port, or '' when nothing is (or nothing is typed). */
+  function addressProblem(server: string, port: unknown): string {
+    if (!server.trim()) return '';
+    if (!isValidHost(server)) return t('settings.invalidServerAddress');
+    if (!hasValidPort(port)) return t('settings.invalidPort');
+    return '';
   }
 
   function tryApplyKnownProviderDefaults(domainRaw: string): boolean {
@@ -2317,6 +2358,9 @@
                   </div>
                 </label>
               </div>
+              {#if addressProblem(accountForm.incomingServer, accountForm.incomingPort)}
+                <div class="autodiscover-note error" role="alert">{addressProblem(accountForm.incomingServer, accountForm.incomingPort)}</div>
+              {/if}
               {#if accountForm.incomingSecurity === 'none'}
                 <div class="autodiscover-note error" role="alert">{t('settings.unencryptedWarning')}</div>
               {/if}
@@ -2409,6 +2453,9 @@
                   </div>
                 </label>
               </div>
+              {#if addressProblem(accountForm.smtpServer, accountForm.smtpPort)}
+                <div class="autodiscover-note error" role="alert">{addressProblem(accountForm.smtpServer, accountForm.smtpPort)}</div>
+              {/if}
               {#if accountForm.smtpSecurity === 'none'}
                 <div class="autodiscover-note error" role="alert">{t('settings.unencryptedWarning')}</div>
               {/if}
@@ -2587,9 +2634,14 @@
             </div>
           </section>
 
-          {#if accountFormError}
-            <section class="settings-section">
-              <div class="autodiscover-note error">{accountFormError}</div>
+          {#if accountFormError || checkingServers}
+            <!-- Save sits at the top of a long form; bring its outcome into view. -->
+            <section class="settings-section" {@attach (el) => el.scrollIntoView({ block: 'nearest' })}>
+              {#if checkingServers}
+                <div class="autodiscover-note" role="status">{t('settings.checkingServers')}</div>
+              {:else}
+                <div class="autodiscover-note error" role="alert">{accountFormError}</div>
+              {/if}
             </section>
           {/if}
 

@@ -513,8 +513,17 @@ pub async fn reconcile_sending(
 /// Test SMTP connection with the given settings. Returns Ok(()) if successful.
 pub async fn test_connection(settings: &MailServerSettings) -> Result<()> {
     let transport = build_transport(settings).await?;
-    transport.test_connection().await.context("SMTP connection test failed")?;
-    Ok(())
+    match transport.test_connection().await {
+        Ok(_) => Ok(()),
+        // 535 and 534 are the replies for refused credentials (RFC 4954); the
+        // bare reply text does not say the connection itself worked.
+        Err(e) if e.status().is_some_and(|c| matches!(c.to_string().as_str(), "535" | "534")) => anyhow::bail!(
+            "SMTP server {}:{} rejected the credentials for '{}' ({}). The connection itself \
+             succeeded, so this is an authentication failure, not a connection failure.",
+            settings.smtp_server, settings.smtp_port, settings.smtp_username, e
+        ),
+        Err(e) => Err(e).context("SMTP connection test failed"),
+    }
 }
 
 #[cfg(test)]
