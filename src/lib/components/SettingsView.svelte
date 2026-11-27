@@ -345,6 +345,8 @@
       signature: account.signature ?? '',
       avatarUrl: account.avatarUrl ?? '',
     };
+    // The address was typed in the step before; fill the servers from it now.
+    if (!ss?.incomingServer) queueAutoDiscover();
   }
 
   function buildAccountName(form: { firstName: string; lastName: string }): string {
