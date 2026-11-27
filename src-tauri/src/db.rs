@@ -443,6 +443,42 @@ mod tests {
             "second run minted a login for a view-only account"
         );
     }
+
+    /// A placeholder calendar holding events must survive; empty ones go, and a
+    /// login left with nothing and no CalDAV gets its one local calendar.
+    #[test]
+    fn placeholder_calendars_with_events_are_kept() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        crate::sync_state::init_sync_tables(&conn).unwrap();
+        for login in ["kept", "bare"] {
+            conn.execute("INSERT INTO logins (id) VALUES (?1)", [login]).unwrap();
+            conn.execute(
+                "INSERT INTO accounts (id, name, email, initials, color, login_id) VALUES (?1, ?1, 'a@example.org', 'A', '#000', ?1)",
+                [login],
+            ).unwrap();
+            for slug in ["personal", "work", "birthdays", "holidays"] {
+                conn.execute(
+                    "INSERT INTO caldav_collection_state (account_id, collection_url, ctag, display_name, color, visible) VALUES (?1, ?2, '', ?2, '#000', 1)",
+                    [login, slug],
+                ).unwrap();
+            }
+        }
+        conn.execute(
+            "INSERT INTO calendar_events (id, account_id, title, start, end, color, is_all_day, calendar_id)
+             VALUES ('ev', 'kept', 'Dentist', '2026-01-01T09:00', '2026-01-01T10:00', '#000', 0, 'work')",
+            [],
+        ).unwrap();
+
+        migrate_drop_placeholder_calendars(&conn);
+
+        let urls = |login: &str| -> Vec<String> {
+            let mut stmt = conn.prepare("SELECT collection_url FROM caldav_collection_state WHERE account_id = ?1 ORDER BY collection_url").unwrap();
+            stmt.query_map([login], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+        };
+        assert_eq!(urls("kept"), vec!["work"]);
+        assert_eq!(urls("bare"), vec!["local"]);
+    }
 }
 
 /// Check whether a sender is blocked for a given account.
@@ -614,7 +650,64 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     // establishes accounts.login_id.
     migrate_relink_calendar_logins(conn);
 
+    // Placeholder calendars go; a login without CalDAV keeps one local calendar.
+    migrate_drop_placeholder_calendars(conn);
+
     Ok(())
+}
+
+/// The one local calendar of a login without CalDAV. It is never pushed to a server.
+pub fn insert_local_calendar(conn: &Connection, login_id: &str) -> rusqlite::Result<usize> {
+    conn.execute(
+        "INSERT OR IGNORE INTO caldav_collection_state (account_id, collection_url, ctag, display_name, color, visible, calendar_group)
+         VALUES (?1, 'local', '', 'Calendar', '#0078d4', 1, 'my')",
+        rusqlite::params![login_id],
+    )
+}
+
+/// One-time: remove the four placeholder calendars every account used to be
+/// given, keeping any that hold events, then give each login left with no
+/// calendar and no CalDAV its one local calendar.
+fn migrate_drop_placeholder_calendars(conn: &Connection) {
+    let already = conn
+        .query_row("SELECT value FROM settings WHERE key = 'placeholder_calendars_dropped'", [], |row| row.get::<_, String>(0))
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    if already {
+        return;
+    }
+
+    let removed = conn.execute(
+        "DELETE FROM caldav_collection_state
+         WHERE collection_url IN ('personal', 'work', 'birthdays', 'holidays')
+           AND NOT EXISTS (
+               SELECT 1 FROM calendar_events e
+               WHERE e.account_id = caldav_collection_state.account_id
+                 AND e.calendar_id = caldav_collection_state.collection_url
+           )",
+        [],
+    ).unwrap_or(0);
+
+    let bare: Vec<String> = conn
+        .prepare(
+            "SELECT l.id FROM logins l
+             WHERE NOT EXISTS (SELECT 1 FROM caldav_collection_state cs WHERE cs.account_id = l.id)
+               AND NOT EXISTS (SELECT 1 FROM caldav_settings s WHERE s.account_id = l.id AND s.url != '')",
+        )
+        .and_then(|mut stmt| stmt.query_map([], |row| row.get(0))?.collect())
+        .unwrap_or_default();
+    for login_id in &bare {
+        insert_local_calendar(conn, login_id).ok();
+    }
+
+    log::info!(
+        "migrate_drop_placeholder_calendars: removed {} empty placeholder calendar(s), added {} local calendar(s)",
+        removed, bare.len()
+    );
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('placeholder_calendars_dropped', '1')",
+        [],
+    ).ok();
 }
 
 /// Re-key calendar rows saved under an account id instead of its login id.

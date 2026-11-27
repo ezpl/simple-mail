@@ -165,53 +165,6 @@ pub async fn discover_calendars(
     Ok((home_url, cals, default_cal_url))
 }
 
-/// Create a new calendar collection at `{home_set_url}/{slug}/`.
-/// Returns the URL of the created collection, or an error.
-pub async fn create_calendar(
-    home_set_url: &str,
-    display_name: &str,
-    color: &str,
-    username: &str,
-    password: &str,
-) -> Result<String> {
-    let client = build_client()?;
-    let auth = basic_auth(username, password);
-
-    let slug = slugify(display_name);
-    let new_url = format!("{}/{}/", home_set_url.trim_end_matches('/'), slug);
-
-    let body = format!(
-        r#"<?xml version="1.0" encoding="utf-8"?>
-<c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:ic="http://apple.com/ns/ical/">
-  <d:set>
-    <d:prop>
-      <d:displayname>{}</d:displayname>
-      <ic:calendar-color>{}</ic:calendar-color>
-    </d:prop>
-  </d:set>
-</c:mkcalendar>"#,
-        xml_escape(display_name),
-        xml_escape(color),
-    );
-
-    let resp = client
-        .request(reqwest::Method::from_bytes(b"MKCALENDAR").unwrap(), &new_url)
-        .header("Authorization", &auth)
-        .header("Content-Type", "application/xml; charset=utf-8")
-        .body(body)
-        .send()
-        .await
-        .context("MKCALENDAR request failed")?;
-
-    let status = resp.status().as_u16();
-    if status == 201 || status == 200 {
-        log::info!("CalDAV: created calendar \"{}\" at {}", display_name, new_url);
-        Ok(new_url)
-    } else {
-        bail!("MKCALENDAR returned {}", status);
-    }
-}
-
 /// Locate the CalDAV principal URL for the authenticated user.
 /// Tries /.well-known/caldav (following redirects) then the base URL itself.
 async fn find_caldav_principal(base_url: &str, username: &str, password: &str) -> Result<String> {
@@ -1434,22 +1387,6 @@ fn compact_ical_datetime(s: &str) -> String {
 }
 
 // ── Utilities ───────────────────────────────────────────
-
-/// Convert a display name to a URL-safe slug.
-fn slugify(name: &str) -> String {
-    name.chars()
-        .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
-        .collect::<String>()
-        .split('-')
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("-")
-}
-
-/// Escape special XML characters.
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
 
 /// Get the local name from a potentially namespaced XML tag.
 fn local_name(name: &[u8]) -> String {

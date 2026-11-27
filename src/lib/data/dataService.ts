@@ -770,6 +770,28 @@ export async function testSmtpConnection(settings: MailServerSettings): Promise<
   await inv('test_smtp_connection', { settings });
 }
 
+export interface ServerCalendar {
+  url: string;
+  displayName: string;
+  color: string;
+}
+
+/** The calendars on a CalDAV server, fetched without storing anything. */
+export async function listCalDavCalendars(url: string, username: string, password: string): Promise<ServerCalendar[]> {
+  if (!isTauri()) return [];
+  const inv = await getInvoke();
+  if (!inv) return [];
+  return (await inv('list_caldav_calendars', { url, username, password })) as ServerCalendar[];
+}
+
+/** Store which server calendars are shown; unpicked ones stay hidden after sync. */
+export async function setCalDavCalendarChoice(accountId: string, calendars: (ServerCalendar & { visible: boolean })[]): Promise<void> {
+  if (!isTauri()) return;
+  const inv = await getInvoke();
+  if (!inv) return;
+  await inv('set_caldav_calendar_choice', { accountId, calendars });
+}
+
 export async function testCalDavConnection(url: string, username: string, password: string): Promise<void> {
   if (!isTauri()) return;
   const inv = await getInvoke();

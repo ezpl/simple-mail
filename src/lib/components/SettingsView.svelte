@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { getVersion } from '@tauri-apps/api/app';
   import type { Account, MailServerSettings, CalDavSettings, CardDavSettings, Theme, AiConfigInput, AccountAiFeatures } from '$lib/types';
-  import { discoverMailSettings, testImapConnection, testSmtpConnection } from '$lib/data/dataService';
+  import { discoverMailSettings, testImapConnection, testSmtpConnection, listCalDavCalendars, setCalDavCalendarChoice, type ServerCalendar } from '$lib/data/dataService';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { mailView, setThreaded, setConversationOrder, type ConversationOrder } from '$lib/mailView.svelte';
   import type { StorageInfo } from '$lib/data/dataService';
@@ -220,6 +220,24 @@
   let autodiscoverState = $state<'idle' | 'loading' | 'done' | 'error'>('idle');
   let autodiscoverMessage = $state('');
   let checkingServers = $state(false);
+  // Calendars fetched from the CalDAV server for the picker; null until fetched.
+  let serverCalendars = $state<(ServerCalendar & { visible: boolean })[] | null>(null);
+  let calendarFetch = $state<'idle' | 'loading' | 'error'>('idle');
+  let calendarFetchError = $state('');
+
+  async function fetchServerCalendars() {
+    calendarFetch = 'loading';
+    calendarFetchError = '';
+    try {
+      const found = await listCalDavCalendars(accountForm.calDavUrl, accountForm.calDavUsername || accountForm.email, accountForm.calDavPassword);
+      serverCalendars = found.map((c) => ({ ...c, visible: true }));
+      calendarFetch = 'idle';
+    } catch (e) {
+      serverCalendars = null;
+      calendarFetchError = e instanceof Error ? e.message : String(e);
+      calendarFetch = 'error';
+    }
+  }
   // Gmail refuses the account password over IMAP and SMTP; only an app password works with a password login.
   const GMAIL_APP_PASSWORD_HELP = 'https://support.google.com/accounts/answer/185833';
   let addFormError = $state('');
@@ -319,6 +337,9 @@
     showCardDavPassword = false;
     const ss = account.serverSettings;
     lastPropagated = {};
+    serverCalendars = null;
+    calendarFetch = 'idle';
+    calendarFetchError = '';
     const nameParts = account.name.split(' ');
     accountForm = {
       firstName: nameParts[0] ?? '',
@@ -454,6 +475,9 @@
         error: e instanceof Error ? e.message : String(e),
       });
       return;
+    }
+    if (serverCalendars?.length) {
+      await setCalDavCalendarChoice(selectedAccount.id, serverCalendars).catch((e) => console.error('Saving the calendar choice failed:', e));
     }
     if (requireAccount) {
       await onCompleteRequiredSetup?.();
@@ -2539,6 +2563,37 @@
                   </button>
                 </div>
               </label>
+              {#if accountForm.calDavUrl.trim()}
+                <div class="collection-assign">
+                  {#if serverCalendars && serverCalendars.length > 0}
+                    <span class="form-label">{t('settings.calendarsToShow')}</span>
+                    {#each serverCalendars as cal (cal.url)}
+                      <div class="form-row toggle-row">
+                        <button
+                          type="button"
+                          class="toggle-switch"
+                          class:on={cal.visible}
+                          aria-pressed={cal.visible}
+                          aria-label={cal.displayName || cal.url}
+                          onclick={() => { cal.visible = !cal.visible; }}
+                        >
+                          <span class="toggle-knob"></span>
+                        </button>
+                        <span class="form-label toggle-label">{cal.displayName || cal.url}</span>
+                      </div>
+                    {/each}
+                  {:else if serverCalendars}
+                    <div class="autodiscover-note error" role="alert">{t('settings.noServerCalendars')}</div>
+                  {:else if calendarFetch === 'error'}
+                    <div class="autodiscover-note error" role="alert">{t('settings.calendarFetchFailed', { error: calendarFetchError })}</div>
+                  {/if}
+                  <div>
+                    <button class="btn btn-secondary btn-sm" onclick={fetchServerCalendars} disabled={calendarFetch === 'loading'}>
+                      {calendarFetch === 'loading' ? t('settings.findingCalendars') : serverCalendars?.length === 0 || calendarFetch === 'error' ? t('settings.tryAgain') : t('settings.findCalendars')}
+                    </button>
+                  </div>
+                </div>
+              {/if}
               {#if isMailboxEnabled && calCollections.length > 0}
                 <!-- Assigning none leaves the mailbox seeing all of them, so
                      the ticks only ever narrow. -->

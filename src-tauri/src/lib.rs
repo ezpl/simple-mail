@@ -1415,20 +1415,8 @@ fn add_account(
         .map_err(|e| e.to_string())?;
     }
 
-    // Every account gets the four default local calendars
-    for (slug, name, color, group) in &[
-        ("personal",  "Personal",      "#0078d4", "my"),
-        ("work",      "Work",          "#498205", "my"),
-        ("birthdays", "Birthdays",     "#e3008c", "other"),
-        ("birthdays", "Anniversaries", "#ee7733", "other"),
-        ("holidays",  "Holidays",      "#da3b01", "other"),
-    ] {
-        conn.execute(
-            "INSERT OR IGNORE INTO caldav_collection_state (account_id, collection_url, ctag, display_name, color, visible, calendar_group) VALUES (?1, ?2, '', ?3, ?4, 1, ?5)",
-            rusqlite::params![id, slug, name, color, group],
-        )
-        .map_err(|e| e.to_string())?;
-    }
+    // One local calendar until CalDAV supplies the server's own.
+    db::insert_local_calendar(&conn, &id).map_err(|e| e.to_string())?;
 
     let account = load_account(&conn, &id);
     drop(conn);
@@ -3910,6 +3898,50 @@ async fn test_smtp_connection(settings: sync_state::MailServerSettings) -> Resul
         })
 }
 
+/// The calendars on a CalDAV server, found through its calendar-home-set, for
+/// the setup picker. Nothing is stored.
+#[tauri::command]
+async fn list_caldav_calendars(url: String, username: String, password: String) -> Result<Vec<caldav_client::CalendarInfo>, String> {
+    caldav_client::discover_calendars(&normalize_url(&url), &username, &password)
+        .await
+        .map(|(_, calendars, _)| calendars)
+        .map_err(|e| {
+            log::error!("CalDAV calendar discovery failed for {}: {:#}", url, e);
+            format!("CalDAV discovery failed: {:#}", e)
+        })
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+struct CalendarChoice {
+    url: String,
+    display_name: String,
+    color: String,
+    visible: bool,
+}
+
+/// Record which server calendars the user picked. The sync keeps the visible
+/// flag, so unpicked calendars stay hidden.
+#[tauri::command]
+fn set_caldav_calendar_choice(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    calendars: Vec<CalendarChoice>,
+) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let lg = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
+    for c in &calendars {
+        conn.execute(
+            "INSERT INTO caldav_collection_state (account_id, collection_url, ctag, display_name, color, visible, calendar_group)
+             VALUES (?1, ?2, '', ?3, ?4, ?5, 'my')
+             ON CONFLICT(account_id, collection_url) DO UPDATE SET visible = excluded.visible",
+            rusqlite::params![lg.as_str(), c.url, c.display_name, c.color, c.visible as i32],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn test_caldav_connection(url: String, username: String, password: String) -> Result<(), String> {
     caldav_client::test_connection(&url, &username, &password)
@@ -3985,7 +4017,7 @@ async fn sync_calendars(
 
     // Discover calendars
     let caldav_url = normalize_url(&dav_settings.url);
-    let (home_set_url, calendars, default_cal_url) = caldav_client::discover_calendars(
+    let (_home_set_url, calendars, default_cal_url) = caldav_client::discover_calendars(
         &caldav_url, &dav_settings.username, &dav_settings.password,
     )
     .await
@@ -4014,159 +4046,22 @@ async fn sync_calendars(
         ).ok();
     }
 
-    // ── Push local-only collections to the server ─────────────────────────
-    // Local collections have placeholder URLs (not http/https).
-    // For each one, check if the server already has a matching name; if not, create it.
-    // Then update the local collection_url and push all local events.
+    // ── Local calendars are never pushed ──────────────────────────────────
+    // With CalDAV the server's calendars are the account's calendars. A local
+    // calendar stays only while it still holds events.
     {
-        let local_collections: Vec<(String, String, String)> = {
-            let conn = state.db.lock().map_err(|e| e.to_string())?;
-            let mut stmt = conn.prepare(
-                "SELECT collection_url, display_name, color FROM caldav_collection_state
-                 WHERE account_id = ?1 AND collection_url NOT LIKE 'http%'"
-            ).map_err(|e| e.to_string())?;
-            let results: Vec<(String, String, String)> = stmt.query_map(rusqlite::params![account_id], |row| {
-                Ok((row.get::<_,String>(0)?, row.get::<_,String>(1)?, row.get::<_,String>(2)?))
-            })
-            .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
-            results
-        };
-
-        for (local_url, display_name, color) in local_collections {
-            // Check if server already has a calendar with the same name (case-insensitive)
-            let server_match = calendars.iter().find(|c| {
-                c.display_name.to_lowercase() == display_name.to_lowercase()
-            });
-
-            let real_url = match server_match {
-                Some(c) => {
-                    log::info!("CalDAV: local collection \"{}\" matched server calendar {}", display_name, c.url);
-                    c.url.clone()
-                }
-                None => {
-                    // Create it on the server
-                    match caldav_client::create_calendar(
-                        &home_set_url, &display_name, &color,
-                        &dav_settings.username, &dav_settings.password,
-                    ).await {
-                        Ok(_) => {
-                            // Servers typically assign their own canonical URL regardless of
-                            // the path we chose (e.g. /caldav/Y2FsOi8vMC82MQ/ instead of
-                            // /caldav/personal/).  Re-list the home-set to find the real URL.
-                            match caldav_client::list_calendar_collections(
-                                &home_set_url, &dav_settings.username, &dav_settings.password,
-                            ).await {
-                                Ok(refreshed) => {
-                                    match refreshed.into_iter().find(|c| {
-                                        c.display_name.to_lowercase() == display_name.to_lowercase()
-                                    }) {
-                                        Some(c) => {
-                                            log::info!("CalDAV: created calendar \"{}\" — canonical URL = {}", display_name, c.url);
-                                            c.url
-                                        }
-                                        None => {
-                                            log::warn!("CalDAV: created \"{}\" but could not find it in re-discovery — skipping", display_name);
-                                            continue;
-                                        }
-                                    }
-                                }
-                                Err(e) => {
-                                    log::warn!("CalDAV: post-create re-discovery failed: {} — skipping", e);
-                                    continue;
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            log::warn!("CalDAV: could not create calendar \"{}\": {} — keeping local", display_name, e);
-                            continue;
-                        }
-                    }
-                }
-            };
-
-            // Re-home events/resource-state to the server URL, then delete the local
-            // placeholder row.  Server wins on any collision — the regular sync loop
-            // below will upsert the server row with authoritative ctag/color/name.
-            {
-                let conn = state.db.lock().map_err(|e| e.to_string())?;
-                conn.execute(
-                    "UPDATE calendar_events SET calendar_id = ?2 WHERE account_id = ?1 AND calendar_id = ?3",
-                    rusqlite::params![account_id, real_url, local_url],
-                ).ok();
-                conn.execute(
-                    "UPDATE caldav_resource_state SET collection_url = ?2, resource_url = REPLACE(resource_url, 'local://', ?2)
-                     WHERE account_id = ?1 AND collection_url = ?3",
-                    rusqlite::params![account_id, real_url, local_url],
-                ).ok();
-                // DELETE instead of UPDATE — avoids unique-constraint conflict when the
-                // server row already exists.  The server row is authoritative.
-                conn.execute(
-                    "DELETE FROM caldav_collection_state WHERE account_id = ?1 AND collection_url = ?2",
-                    rusqlite::params![account_id, local_url],
-                ).ok();
-            } // conn dropped here
-
-            // Query events to push — separate scope so conn is freed before the for loop's .await
-            let events_to_push: Vec<(String, String, String, String, Option<String>, Option<String>, bool)> = {
-                let conn = state.db.lock().map_err(|e| e.to_string())?;
-                let mut stmt = conn.prepare(
-                    "SELECT e.id, e.title, e.start, e.end, e.location, e.description, e.is_all_day
-                     FROM calendar_events e
-                     WHERE e.account_id = ?1 AND e.calendar_id = ?2"
-                ).map_err(|e| e.to_string())?;
-                let results: Vec<(String, String, String, String, Option<String>, Option<String>, bool)> = stmt.query_map(rusqlite::params![account_id, real_url], |row| {
-                    Ok((
-                        row.get::<_,String>(0)?, row.get::<_,String>(1)?,
-                        row.get::<_,String>(2)?, row.get::<_,String>(3)?,
-                        row.get::<_,Option<String>>(4)?, row.get::<_,Option<String>>(5)?,
-                        row.get::<_,bool>(6)?,
-                    ))
-                })
-                .map_err(|e| e.to_string())?
-                .filter_map(|r| r.ok())
-                .collect();
-                results
-            }; // conn dropped here
-
-            for (eid, title, start, end, location, description, is_all_day) in events_to_push {
-                let parsed = caldav_client::ParsedEvent {
-                    uid: eid.clone(),
-                    summary: title,
-                    dtstart: start,
-                    dtend: end,
-                    location,
-                    description,
-                    is_all_day,
-                    organizer: None,
-                    attendees: vec![],
-                    rrule: None,
-                    exdates: None,
-                    alert_minutes: None,
-                    source_tzid: None,
-                    dtstamp: None,
-                    recurrence_id: None,
-                    sequence: 0,
-                    resource_url: String::new(), // new resource
-                    etag: String::new(),
-                };
-                match caldav_client::put_event(
-                    &real_url, &dav_settings.username, &dav_settings.password, &parsed,
-                ).await {
-                    Ok(new_etag) => {
-                        let new_res_url = format!("{}/{}.ics", real_url.trim_end_matches('/'), eid);
-                        let conn = state.db.lock().map_err(|e| e.to_string())?;
-                        conn.execute(
-                            "UPDATE caldav_resource_state SET resource_url = ?3, etag = ?4, uid = ?5
-                             WHERE account_id = ?1 AND event_id = ?2",
-                            rusqlite::params![account_id, eid, new_res_url, new_etag, eid],
-                        ).ok();
-                    }
-                    Err(e) => log::warn!("CalDAV: push of event {} failed: {}", eid, e),
-                }
-            }
-        }
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM caldav_collection_state
+             WHERE account_id = ?1
+               AND collection_url NOT LIKE 'http%'
+               AND NOT EXISTS (
+                   SELECT 1 FROM calendar_events e
+                   WHERE e.account_id = caldav_collection_state.account_id
+                     AND e.calendar_id = caldav_collection_state.collection_url
+               )",
+            rusqlite::params![account_id],
+        ).ok();
     }
 
     // Classify each calendar into "my" or "other" group.
@@ -7449,6 +7344,8 @@ pub fn run() {
             test_imap_connection,
             test_smtp_connection,
             test_caldav_connection,
+            list_caldav_calendars,
+            set_caldav_calendar_choice,
             test_carddav_connection,
             sync_calendars,
             sync_contacts,
