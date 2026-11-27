@@ -35,9 +35,11 @@
     aiDraftEnabled?: boolean;
     aiDraftLoading?: boolean;
     onAiDraft?: () => void;
+    /** Lowercased addresses and aliases of the account the message reached. */
+    ownAddresses?: string[];
   }
 
-  let { mode, replyTo = null, draft = null, accountId = '', signature = '', onDraftChange, onSend, onDiscard, onSaveDraft, isSavedDraft = false, autoFocus = true, aiDraftEnabled = false, aiDraftLoading = false, onAiDraft }: Props = $props();
+  let { ownAddresses = [], mode, replyTo = null, draft = null, accountId = '', signature = '', onDraftChange, onSend, onDiscard, onSaveDraft, isSavedDraft = false, autoFocus = true, aiDraftEnabled = false, aiDraftLoading = false, onAiDraft }: Props = $props();
 
   // Pre-fill fields based on compose mode
   let toField = $state('');
@@ -308,10 +310,15 @@
         subjectField = `Re: ${replyTo.subject.replace(/^(Re|Fwd): /i, '')}`;
         bodyHtml = `<br>${sig}${buildQuotedBody(replyTo)}`;
       } else if (mode === 'replyAll' && replyTo) {
-        toChips = [replyRecipient(replyTo)];
-        ccChips = replyTo.to
-          .filter((c) => c.email !== 'you@company.com')
-          .map((c) => ({ name: c.name, email: c.email, display: `${c.name} <${c.email}>` }));
+        // The receiving account's own addresses never go back to it.
+        const isOwn = (address: string) => ownAddresses.includes(address.toLowerCase());
+        const chip = (c: Contact): RecipientChip => ({ name: c.name, email: c.email, display: c.name ? `${c.name} <${c.email}>` : c.email });
+        const sender = replyRecipient(replyTo);
+        toChips = isOwn(sender.email) ? replyTo.to.filter((c) => !isOwn(c.email)).map(chip) : [sender];
+        const seen = new Set(toChips.map((c) => c.email.toLowerCase()));
+        ccChips = [...(isOwn(sender.email) ? [] : replyTo.to), ...(replyTo.cc ?? [])]
+          .filter((c) => !isOwn(c.email) && !seen.has(c.email.toLowerCase()) && !!seen.add(c.email.toLowerCase()))
+          .map(chip);
         if (ccChips.length > 0) showCc = true;
         subjectField = `Re: ${replyTo.subject.replace(/^(Re|Fwd): /i, '')}`;
         bodyHtml = `<br>${sig}${buildQuotedBody(replyTo)}`;

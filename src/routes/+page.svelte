@@ -2068,6 +2068,11 @@
     return [a?.email, a?.alias].filter((x): x is string => !!x).map((x) => x.toLowerCase());
   }
   let ownAddresses = $derived(addressesOf(activeAccountId));
+  // Reply All leaves out every address delivered to the same login, not only the active one.
+  let loginAddresses = $derived.by(() => {
+    const login = activeAccount?.loginId ?? activeAccountId;
+    return accounts.filter((a) => (a.loginId ?? a.id) === login).flatMap((a) => addressesOf(a.id));
+  });
 
   // Conversations span folders, Archive included; Trash, Junk and drafts never join one, and an
   // ignored sender's mail stays out as it does from the folder list.
@@ -3803,6 +3808,7 @@
               aiDraftEnabled={aiDraftAvailable && !!composeReplyTo && (composeMode === 'reply' || composeMode === 'replyAll')}
               {aiDraftLoading}
               onAiDraft={handleAiDraft}
+              ownAddresses={loginAddresses}
             /></div>
             {/key}
           {:else}
