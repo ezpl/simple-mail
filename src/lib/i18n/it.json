@@ -401,6 +401,7 @@
     "discovering": "Ricerca impostazioni server…",
     "discoverFailed": "Impossibile rilevare automaticamente le impostazioni del server.",
     "discoverSuccess": "Impostazioni server compilate automaticamente da {source}.",
+    "providerDetected": "Provider: {name}. Sono state trovate queste impostazioni; controllale e salva.",
     "invalidEmail": "Inserisci un indirizzo email valido.",
     "saveFailed": "Salvataggio non riuscito: {error}",
     "invalidServerAddress": "Indirizzo del server non valido. Inserisci un nome host come mail.example.com.",

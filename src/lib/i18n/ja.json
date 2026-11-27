@@ -401,6 +401,7 @@
     "discovering": "サーバー設定を検出中…",
     "discoverFailed": "サーバー設定を自動検出できませんでした。",
     "discoverSuccess": "{source} からサーバー設定を自動入力しました。",
+    "providerDetected": "プロバイダー: {name}。このプロバイダーの設定が見つかりました。確認して保存してください。",
     "invalidEmail": "有効なメールアドレスを入力してください。",
     "saveFailed": "保存できませんでした: {error}",
     "invalidServerAddress": "サーバーアドレスが無効です。mail.example.com のようなホスト名を入力してください。",

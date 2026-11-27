@@ -401,6 +401,7 @@
     "discovering": "Découverte des paramètres du serveur…",
     "discoverFailed": "Impossible de découvrir automatiquement les paramètres du serveur.",
     "discoverSuccess": "Paramètres du serveur remplis automatiquement depuis {source}.",
+    "providerDetected": "Fournisseur : {name}. Ces paramètres ont été trouvés pour lui ; vérifiez-les et enregistrez.",
     "invalidEmail": "Veuillez saisir une adresse e-mail valide.",
     "saveFailed": "Échec de l'enregistrement : {error}",
     "invalidServerAddress": "Adresse de serveur non valide. Saisissez un nom d'hôte comme mail.example.com.",

@@ -401,6 +401,7 @@
     "discovering": "Detectando configuración del servidor…",
     "discoverFailed": "No se pudo detectar automáticamente la configuración del servidor.",
     "discoverSuccess": "Configuración del servidor completada automáticamente desde {source}.",
+    "providerDetected": "Proveedor: {name}. Se han encontrado estos ajustes para él; revísalos y guarda.",
     "invalidEmail": "Introduce una dirección de correo válida.",
     "saveFailed": "No se pudo guardar: {error}",
     "invalidServerAddress": "La dirección del servidor no es válida. Introduce un nombre de host como mail.example.com.",

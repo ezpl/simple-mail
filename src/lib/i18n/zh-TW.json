@@ -401,6 +401,7 @@
     "discovering": "正在探索伺服器設定…",
     "discoverFailed": "無法自動探索伺服器設定。",
     "discoverSuccess": "已從 {source} 自動填入伺服器設定。",
+    "providerDetected": "供應商：{name}。已找到其設定；請檢查後儲存。",
     "invalidEmail": "請輸入有效的電子郵件地址。",
     "saveFailed": "儲存失敗：{error}",
     "invalidServerAddress": "伺服器位址無效。請輸入主機名稱，例如 mail.example.com。",

@@ -401,6 +401,7 @@
     "discovering": "正在发现服务器设置…",
     "discoverFailed": "无法自动发现服务器设置。",
     "discoverSuccess": "已从 {source} 自动填充服务器设置。",
+    "providerDetected": "提供商：{name}。已找到其设置；请检查后保存。",
     "invalidEmail": "请输入有效的电子邮件地址。",
     "saveFailed": "保存失败：{error}",
     "invalidServerAddress": "服务器地址无效。请输入主机名，例如 mail.example.com。",

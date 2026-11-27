@@ -401,6 +401,7 @@
     "discovering": "Discovering server settings…",
     "discoverFailed": "Could not auto-discover server settings.",
     "discoverSuccess": "Server settings auto-filled from {source}.",
+    "providerDetected": "Provider: {name}. These settings were found for it; check them and save.",
     "invalidEmail": "Please enter a valid email address.",
     "saveFailed": "Couldn't save: {error}",
     "invalidServerAddress": "Not a valid server address. Enter a host name such as mail.example.com.",

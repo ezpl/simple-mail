@@ -401,6 +401,7 @@
     "discovering": "Servereinstellungen werden ermittelt…",
     "discoverFailed": "Servereinstellungen konnten nicht automatisch ermittelt werden.",
     "discoverSuccess": "Servereinstellungen automatisch ausgefüllt von {source}.",
+    "providerDetected": "Anbieter: {name}. Diese Einstellungen wurden dafür gefunden; prüfen und speichern Sie sie.",
     "invalidEmail": "Bitte gültige E-Mail-Adresse eingeben.",
     "saveFailed": "Speichern fehlgeschlagen: {error}",
     "invalidServerAddress": "Keine gültige Serveradresse. Geben Sie einen Hostnamen wie mail.example.com ein.",

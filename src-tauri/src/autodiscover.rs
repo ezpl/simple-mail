@@ -529,6 +529,8 @@ fn parse_autoconfig_xml(xml: &str) -> Result<DiscoveredConfig> {
 
     let mut buf = Vec::new();
     let mut display_name = String::new();
+    // The provider's own short name ("Runbox"), shown in setup when present.
+    let mut short_name = String::new();
     let mut incoming = Vec::new();
     let mut outgoing = Vec::new();
 
@@ -584,6 +586,8 @@ fn parse_autoconfig_xml(xml: &str) -> Result<DiscoveredConfig> {
                     }
                 } else if current_tag == "displayName" && display_name.is_empty() {
                     display_name = text;
+                } else if current_tag == "displayShortName" && short_name.is_empty() {
+                    short_name = text;
                 }
             }
             Ok(Event::End(ref e)) => {
@@ -622,7 +626,7 @@ fn parse_autoconfig_xml(xml: &str) -> Result<DiscoveredConfig> {
     }
 
     Ok(DiscoveredConfig {
-        display_name,
+        display_name: if short_name.is_empty() { display_name } else { short_name },
         incoming,
         outgoing,
         source: String::new(), // caller sets this

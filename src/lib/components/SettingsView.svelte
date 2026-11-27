@@ -219,6 +219,22 @@
   let showCardDavPassword = $state(false);
   let autodiscoverState = $state<'idle' | 'loading' | 'done' | 'error'>('idle');
   let autodiscoverMessage = $state('');
+
+  // The provider that hosts the mail: known by its servers, or named by the settings discovery found.
+  let discoveredProvider = $state({ host: '', name: '' });
+  const KNOWN_PROVIDER_HOSTS: [RegExp, string][] = [
+    [/(^|\.)(gmail|googlemail)\.com$/i, 'Google'],
+    [/(^|\.)(office365|outlook)\.com$/i, 'Outlook'],
+    [/(^|\.)yahoo\.com$/i, 'Yahoo'],
+    [/(^|\.)mail\.me\.com$/i, 'iCloud'],
+  ];
+  let detectedProvider = $derived.by(() => {
+    const host = accountForm.incomingServer.trim().toLowerCase();
+    if (!host) return '';
+    const known = KNOWN_PROVIDER_HOSTS.find(([re]) => re.test(host));
+    if (known) return known[1];
+    return discoveredProvider.host === host ? discoveredProvider.name : '';
+  });
   let checkingServers = $state(false);
   // Calendars fetched from the CalDAV server for the picker; null until fetched.
   let serverCalendars = $state<(ServerCalendar & { visible: boolean })[] | null>(null);
@@ -794,6 +810,11 @@
         accountForm.incomingUsername = expandUsernameTemplate(incoming.usernameTemplate || '%EMAILADDRESS%', email);
         changed = true;
       }
+    }
+
+    // Only settings files name their provider; the other sources report the domain.
+    if (incoming && cfg.displayName && ['mozilla-ispdb', 'autoconfig', 'wellknown-autoconfig'].includes(cfg.source)) {
+      discoveredProvider = { host: incoming.hostname.toLowerCase(), name: cfg.displayName };
     }
 
     if (smtp) {
@@ -2367,6 +2388,9 @@
           <!-- Incoming Mail Server -->
           <section class="settings-section">
             <h4 class="section-title">{t('settings.incomingMailServer')}</h4>
+            {#if detectedProvider}
+              <div class="autodiscover-note">{t('settings.providerDetected', { name: detectedProvider })}</div>
+            {/if}
             {#if loginSiblings.length > 0}
               <p class="dav-description">
                 {t('settings.sharedLoginWarning', { count: loginSiblings.length })}
