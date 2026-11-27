@@ -85,6 +85,8 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "sync-s
 aes-gcm = "0.10.3"
 rand = "0.10.0"
 sha2 = "0.10"
+# MX lookup through the system resolver for mail-server discovery.
+hickory-resolver = "0.26"
 
 # Cross-platform disk free-space reader (for the storage-quota feature)
 fs4 = "0.8"
