@@ -267,13 +267,44 @@
     return value.startsWith(GOOGLE_TOKEN_PREFIX);
   }
 
+  // Google's CalDAV principal and CardDAV principal, as Google documents them.
+  const googleCalDavUrl = (email: string) => `https://apidata.googleusercontent.com/caldav/v2/${encodeURIComponent(email)}/user`;
+  const googleCardDavUrl = (email: string) => `https://www.googleapis.com/carddav/v1/principals/${encodeURIComponent(email)}`;
+
+  let googleImportCalendars = $derived(isGoogleToken(accountForm.calDavPassword));
+  let googleImportContacts = $derived(isGoogleToken(accountForm.cardDavPassword));
+
+  function setGoogleImport(kind: 'calendars' | 'contacts', on: boolean) {
+    const token = accountForm.incomingPassword;
+    const email = accountForm.email.trim();
+    if (kind === 'calendars') {
+      accountForm.calDavUrl = on ? googleCalDavUrl(email) : '';
+      accountForm.calDavUsername = on ? email : '';
+      accountForm.calDavPassword = on ? token : '';
+    } else {
+      accountForm.cardDavUrl = on ? googleCardDavUrl(email) : '';
+      accountForm.cardDavUsername = on ? email : '';
+      accountForm.cardDavPassword = on ? token : '';
+    }
+  }
+
+  function toggleGoogleImport(kind: 'calendars' | 'contacts') {
+    setGoogleImport(kind, kind === 'calendars' ? !googleImportCalendars : !googleImportContacts);
+  }
+
   async function signInWithGoogle() {
     googleSigningIn = true;
     googleError = '';
     try {
       const token = await googleSignIn(accountForm.email || accountForm.incomingUsername);
+      const hadCalendars = googleImportCalendars;
+      const hadContacts = googleImportContacts;
+      const first = !isGoogleToken(accountForm.incomingPassword);
       accountForm.incomingPassword = token;
       accountForm.smtpPassword = token;
+      // A first sign-in offers both; signing in again keeps the earlier choice.
+      setGoogleImport('calendars', first || hadCalendars);
+      setGoogleImport('contacts', first || hadContacts);
     } catch (e) {
       googleError = e instanceof Error ? e.message : String(e);
     } finally {
@@ -284,6 +315,8 @@
   function useAppPasswordInstead() {
     accountForm.incomingPassword = '';
     accountForm.smtpPassword = '';
+    setGoogleImport('calendars', false);
+    setGoogleImport('contacts', false);
   }
   let addFormError = $state('');
   let accountFormError = $state('');
@@ -2492,6 +2525,18 @@
               {#if /(^|\.)gmail\.com$/i.test(accountForm.incomingServer.trim())}
                 {#if isGoogleToken(accountForm.incomingPassword)}
                   <div class="autodiscover-note">{t('settings.googleSignedIn')}</div>
+                  <div class="collection-assign">
+                    {#each [['calendars', googleImportCalendars], ['contacts', googleImportContacts]] as [kind, on] (kind)}
+                      <div class="form-row toggle-row">
+                        <button type="button" class="toggle-switch" class:on={on === true} aria-pressed={on === true}
+                          aria-label={t(kind === 'calendars' ? 'settings.googleImportCalendars' : 'settings.googleImportContacts')}
+                          onclick={() => toggleGoogleImport(kind as 'calendars' | 'contacts')}>
+                          <span class="toggle-knob"></span>
+                        </button>
+                        <span class="form-label toggle-label">{t(kind === 'calendars' ? 'settings.googleImportCalendars' : 'settings.googleImportContacts')}</span>
+                      </div>
+                    {/each}
+                  </div>
                   <div>
                     <button class="btn btn-secondary btn-sm" onclick={useAppPasswordInstead}>{t('settings.googleUseAppPassword')}</button>
                   </div>
@@ -2613,7 +2658,7 @@
                 <span class="form-label">{t('settings.username')}</span>
                 <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.calDavUsername} placeholder={accountForm.email || 'username'} oninput={() => propagateField(accountForm.calDavUsername, 'caldav', 'cardDavUsername')} />
               </label>
-              <label class="form-row">
+              <label class="form-row" style:display={isGoogleToken(accountForm.calDavPassword) ? 'none' : null}>
                 <span class="form-label">{t('settings.password')}</span>
                 <div class="password-wrapper">
                   {#if showCalDavPassword}
@@ -2706,7 +2751,7 @@
                 <span class="form-label">{t('settings.username')}</span>
                 <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.cardDavUsername} placeholder={accountForm.email || 'username'} />
               </label>
-              <label class="form-row">
+              <label class="form-row" style:display={isGoogleToken(accountForm.cardDavPassword) ? 'none' : null}>
                 <span class="form-label">{t('settings.password')}</span>
                 <div class="password-wrapper">
                   {#if showCardDavPassword}

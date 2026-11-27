@@ -420,6 +420,8 @@
     "googleSignIn": "Accedi con Google",
     "googleSigningIn": "In attesa di Google nel browser…",
     "googleSignedIn": "Accesso eseguito con Google. Nessuna password viene salvata.",
+    "googleImportCalendars": "Importa i calendari Google",
+    "googleImportContacts": "Importa i contatti Google",
     "googleUseAppPassword": "Usa invece una password per le app",
     "googleSignInAgain": "Accedi di nuovo a Google",
     "dateAndTime": "Data e ora",

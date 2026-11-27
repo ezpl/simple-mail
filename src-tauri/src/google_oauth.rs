@@ -13,8 +13,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const AUTH_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 
-/// Mail over IMAP and SMTP.
-const SCOPES: &str = "https://mail.google.com/";
+/// Mail over IMAP and SMTP, the calendars over CalDAV and the contacts over CardDAV.
+const SCOPES: &str = "https://mail.google.com/ https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/contacts";
 
 /// Marks a password field that holds a Google refresh token.
 pub const TOKEN_PREFIX: &str = "google-oauth:";
@@ -220,6 +220,16 @@ pub async fn access_token(stored: &str) -> Result<String> {
     .await?;
     cache_access_token(refresh, &tokens.access_token, tokens.expires_in);
     Ok(tokens.access_token)
+}
+
+/// The Authorization header for a CalDAV or CardDAV request: a bearer token
+/// for a Google sign-in, Basic for a password.
+pub async fn dav_authorization(username: &str, password: &str) -> Result<String> {
+    if password.starts_with(TOKEN_PREFIX) {
+        return Ok(format!("Bearer {}", access_token(password).await?));
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", username, password));
+    Ok(format!("Basic {}", encoded))
 }
 
 #[cfg(test)]

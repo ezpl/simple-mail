@@ -420,6 +420,8 @@
     "googleSignIn": "使用 Google 登入",
     "googleSigningIn": "正在瀏覽器中等待 Google…",
     "googleSignedIn": "已使用 Google 登入。不會儲存密碼。",
+    "googleImportCalendars": "匯入 Google 日曆",
+    "googleImportContacts": "匯入 Google 聯絡人",
     "googleUseAppPassword": "改用應用程式密碼",
     "googleSignInAgain": "重新登入 Google",
     "dateAndTime": "日期和時間",

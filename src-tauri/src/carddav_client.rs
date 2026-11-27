@@ -107,11 +107,6 @@ fn build_client() -> Result<Client> {
         .context("Failed to build HTTP client")
 }
 
-fn basic_auth(username: &str, password: &str) -> String {
-    use base64::Engine;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", username, password));
-    format!("Basic {}", encoded)
-}
 /// Download a remote photo URL and return it as a `data:image/...;base64,...` URI.
 /// Returns `None` if the download fails or the response isn't an image.
 pub async fn download_photo_as_data_uri(url: &str) -> Option<String> {
@@ -176,7 +171,7 @@ pub async fn create_address_book(
     password: &str,
 ) -> Result<String> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorization(username, password).await?;
 
     let slug = slugify(display_name);
     let new_url = format!("{}/{}/", home_set_url.trim_end_matches('/'), slug);
@@ -217,7 +212,7 @@ pub async fn create_address_book(
 
 async fn find_carddav_principal(base_url: &str, username: &str, password: &str) -> Result<String> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorization(username, password).await?;
 
     let well_known = format!("{}/.well-known/carddav", base_url.trim_end_matches('/'));
     let context_url = match client.head(&well_known).header("Authorization", &auth).send().await {
@@ -257,7 +252,7 @@ async fn find_carddav_principal(base_url: &str, username: &str, password: &str) 
 
 async fn find_addressbook_home_set(principal_url: &str, username: &str, password: &str) -> Result<String> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorization(username, password).await?;
 
     let body = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav">
@@ -285,7 +280,7 @@ async fn find_addressbook_home_set(principal_url: &str, username: &str, password
 
 async fn list_addressbook_collections(home_url: &str, username: &str, password: &str) -> Result<Vec<AddressBookInfo>> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorization(username, password).await?;
 
     let propfind_body = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav" xmlns:cs="http://calendarserver.org/ns/">
@@ -470,7 +465,7 @@ pub async fn sync_address_book(
 
     log::info!("CardDAV: syncing address book {} (ctag {} -> {})", book_url, known_ctag, current_ctag);
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorization(username, password).await?;
 
     // REPORT to get all etags
     let report_body = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -555,7 +550,7 @@ async fn fetch_contacts_multiget(
     resource_urls: &[String],
 ) -> Result<Vec<ParsedContact>> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorization(username, password).await?;
 
     let hrefs: String = resource_urls
         .iter()
@@ -919,7 +914,7 @@ pub async fn put_contact(
     contact: &ParsedContact,
 ) -> Result<String> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorization(username, password).await?;
 
     let resource_url = if contact.resource_url.is_empty() {
         format!("{}/{}.vcf", book_url.trim_end_matches('/'), contact.uid)
@@ -964,7 +959,7 @@ pub async fn delete_contact(
     etag: &str,
 ) -> Result<()> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorization(username, password).await?;
 
     let mut req = client
         .delete(resource_url)
@@ -1241,7 +1236,7 @@ fn resolve_url(base_url: &str, href: &str) -> String {
 /// Test CardDAV connection.
 pub async fn test_connection(url: &str, username: &str, password: &str) -> Result<()> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorization(username, password).await?;
 
     let response = client
         .request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), url)

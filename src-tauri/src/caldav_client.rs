@@ -65,12 +65,6 @@ fn build_client() -> Result<Client> {
         .context("Failed to build HTTP client")
 }
 
-fn basic_auth(username: &str, password: &str) -> String {
-    use base64::Engine;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", username, password));
-    format!("Basic {}", encoded)
-}
-
 // ── Calendar discovery ──────────────────────────────────
 
 /// Deduplicate calendars that share the same display name.
@@ -169,7 +163,7 @@ pub async fn discover_calendars(
 /// Tries /.well-known/caldav (following redirects) then the base URL itself.
 async fn find_caldav_principal(base_url: &str, username: &str, password: &str) -> Result<String> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorization(username, password).await?;
 
     // HEAD /.well-known/caldav — reqwest follows 301/302 redirects and returns the final URL.
     let well_known = format!("{}/.well-known/caldav", base_url.trim_end_matches('/'));
@@ -215,7 +209,7 @@ async fn find_caldav_principal(base_url: &str, username: &str, password: &str) -
 /// Returns (calendar_home_set_url, Option<default_calendar_url>).
 async fn find_calendar_home_set(principal_url: &str, username: &str, password: &str) -> Result<(String, Option<String>)> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorization(username, password).await?;
 
     // Fetch both calendar-home-set and schedule-default-calendar-URL in one PROPFIND.
     // schedule-default-calendar-URL (RFC 6638) is the most reliable way to
@@ -260,7 +254,7 @@ async fn find_calendar_home_set(principal_url: &str, username: &str, password: &
 /// List all calendar collections under a home-set URL (Depth:1 PROPFIND).
 pub async fn list_calendar_collections(home_url: &str, username: &str, password: &str) -> Result<Vec<CalendarInfo>> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorization(username, password).await?;
 
     let propfind_body = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:cs="http://calendarserver.org/ns/" xmlns:ic="http://apple.com/ns/ical/">
@@ -427,7 +421,7 @@ pub async fn sync_calendar(
 
     log::info!("CalDAV: syncing calendar {} (ctag {} -> {})", calendar_url, known_ctag, current_ctag);
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorization(username, password).await?;
 
     // Step 1: REPORT to get all etags
     let report_body = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -517,7 +511,7 @@ async fn fetch_events_multiget(
     resource_urls: &[String],
 ) -> Result<Vec<ParsedEvent>> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorization(username, password).await?;
 
     // Build href list for multiget
     let hrefs: String = resource_urls
@@ -1125,7 +1119,7 @@ pub async fn put_event(
     event: &ParsedEvent,
 ) -> Result<String> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorization(username, password).await?;
 
     let resource_url = if event.resource_url.is_empty() {
         format!("{}{}.ics", calendar_url.trim_end_matches('/'), format!("/{}", event.uid))
@@ -1171,7 +1165,7 @@ pub async fn delete_event(
     _etag: &str,
 ) -> Result<()> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorization(username, password).await?;
 
     let req = client
         .delete(resource_url)
@@ -1456,7 +1450,7 @@ fn normalize_color(color: &str) -> String {
 /// Test CalDAV connection. Returns Ok(()) if authentication succeeds.
 pub async fn test_connection(url: &str, username: &str, password: &str) -> Result<()> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorization(username, password).await?;
 
     let response = client
         .request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), url)

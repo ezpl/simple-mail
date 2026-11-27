@@ -420,6 +420,8 @@
     "googleSignIn": "Iniciar sesión con Google",
     "googleSigningIn": "Esperando a Google en el navegador…",
     "googleSignedIn": "Sesión iniciada con Google. No se guarda ninguna contraseña.",
+    "googleImportCalendars": "Traer los calendarios de Google",
+    "googleImportContacts": "Traer los contactos de Google",
     "googleUseAppPassword": "Usar una contraseña de aplicación",
     "googleSignInAgain": "Volver a iniciar sesión en Google",
     "dateAndTime": "Fecha y hora",

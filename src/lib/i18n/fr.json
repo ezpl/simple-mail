@@ -420,6 +420,8 @@
     "googleSignIn": "Se connecter avec Google",
     "googleSigningIn": "En attente de Google dans le navigateur…",
     "googleSignedIn": "Connecté avec Google. Aucun mot de passe n'est enregistré.",
+    "googleImportCalendars": "Importer les agendas Google",
+    "googleImportContacts": "Importer les contacts Google",
     "googleUseAppPassword": "Utiliser plutôt un mot de passe d'application",
     "googleSignInAgain": "Se reconnecter à Google",
     "dateAndTime": "Date et heure",

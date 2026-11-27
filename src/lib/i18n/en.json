@@ -420,6 +420,8 @@
     "googleSignIn": "Sign in with Google",
     "googleSigningIn": "Waiting for Google in the browser…",
     "googleSignedIn": "Signed in with Google. No password is stored.",
+    "googleImportCalendars": "Bring in the Google calendars",
+    "googleImportContacts": "Bring in the Google contacts",
     "googleUseAppPassword": "Use an app password instead",
     "googleSignInAgain": "Sign in to Google again",
     "dateAndTime": "Date and time",

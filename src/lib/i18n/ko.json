@@ -420,6 +420,8 @@
     "googleSignIn": "Google로 로그인",
     "googleSigningIn": "브라우저에서 Google을 기다리는 중…",
     "googleSignedIn": "Google로 로그인했습니다. 비밀번호는 저장되지 않습니다.",
+    "googleImportCalendars": "Google 캘린더 가져오기",
+    "googleImportContacts": "Google 연락처 가져오기",
     "googleUseAppPassword": "대신 앱 비밀번호 사용",
     "googleSignInAgain": "Google에 다시 로그인",
     "dateAndTime": "날짜 및 시간",

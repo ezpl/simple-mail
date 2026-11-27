@@ -3212,6 +3212,8 @@
       await handleUpdateAccount({
         ...account,
         serverSettings: { ...ss, incomingPassword: renew(ss.incomingPassword), smtpPassword: renew(ss.smtpPassword) },
+        calDavSettings: account.calDavSettings && { ...account.calDavSettings, password: renew(account.calDavSettings.password) },
+        cardDavSettings: account.cardDavSettings && { ...account.cardDavSettings, password: renew(account.cardDavSettings.password) },
       });
       syncErrors = [];
     } catch (e) {

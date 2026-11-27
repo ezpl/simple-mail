@@ -420,6 +420,8 @@
     "googleSignIn": "Google でサインイン",
     "googleSigningIn": "ブラウザーで Google を待っています…",
     "googleSignedIn": "Google でサインインしました。パスワードは保存されません。",
+    "googleImportCalendars": "Google カレンダーを取り込む",
+    "googleImportContacts": "Google の連絡先を取り込む",
     "googleUseAppPassword": "代わりにアプリ パスワードを使用",
     "googleSignInAgain": "Google に再度サインイン",
     "dateAndTime": "日付と時刻",
