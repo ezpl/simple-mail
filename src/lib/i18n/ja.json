@@ -408,6 +408,8 @@
     "incomingServerProblem": "受信サーバー: {problem}",
     "outgoingServerProblem": "送信サーバー (SMTP): {problem}",
     "checkingServers": "メールサーバーへのサインインを確認しています…",
+    "gmailAppPassword": "Gmail ではここでアカウントのパスワードを使用できません。Google アカウントで 2 段階認証プロセスを有効にし、アプリ パスワードを作成して、両方のサーバーのパスワードとして入力してください。",
+    "gmailAppPasswordLink": "アプリ パスワードの作成方法",
     "dateAndTime": "日付と時刻",
     "dateFormat": "日付の形式",
     "timeFormat": "時刻の形式",

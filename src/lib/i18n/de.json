@@ -408,6 +408,8 @@
     "incomingServerProblem": "Posteingangsserver: {problem}",
     "outgoingServerProblem": "Postausgangsserver (SMTP): {problem}",
     "checkingServers": "Anmeldung an den Mailservern wird geprüft…",
+    "gmailAppPassword": "Gmail akzeptiert hier nicht das Kontopasswort. Aktivieren Sie die Bestätigung in zwei Schritten für das Google-Konto, erstellen Sie ein App-Passwort und geben Sie es als Passwort für beide Server ein.",
+    "gmailAppPasswordLink": "So erstellen Sie ein App-Passwort",
     "dateAndTime": "Datum und Uhrzeit",
     "dateFormat": "Datumsformat",
     "timeFormat": "Zeitformat",

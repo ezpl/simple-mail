@@ -408,6 +408,8 @@
     "incomingServerProblem": "Incoming server: {problem}",
     "outgoingServerProblem": "Outgoing server (SMTP): {problem}",
     "checkingServers": "Checking the sign-in on the mail servers…",
+    "gmailAppPassword": "Gmail does not accept the account password here. Turn on 2-Step Verification for the Google account, create an app password and enter it as the password for both servers.",
+    "gmailAppPasswordLink": "How to create an app password",
     "dateAndTime": "Date and time",
     "dateFormat": "Date format",
     "timeFormat": "Time format",

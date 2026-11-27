@@ -408,6 +408,8 @@
     "incomingServerProblem": "內送伺服器：{problem}",
     "outgoingServerProblem": "外寄伺服器 (SMTP)：{problem}",
     "checkingServers": "正在檢查郵件伺服器登入…",
+    "gmailAppPassword": "Gmail 在此處不接受帳戶密碼。請為 Google 帳戶開啟兩步驟驗證，建立應用程式密碼，並將其作為兩個伺服器的密碼輸入。",
+    "gmailAppPasswordLink": "如何建立應用程式密碼",
     "dateAndTime": "日期和時間",
     "dateFormat": "日期格式",
     "timeFormat": "時間格式",

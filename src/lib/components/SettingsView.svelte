@@ -3,6 +3,7 @@
   import { getVersion } from '@tauri-apps/api/app';
   import type { Account, MailServerSettings, CalDavSettings, CardDavSettings, Theme, AiConfigInput, AccountAiFeatures } from '$lib/types';
   import { discoverMailSettings, testImapConnection, testSmtpConnection } from '$lib/data/dataService';
+  import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { mailView, setThreaded, setConversationOrder, type ConversationOrder } from '$lib/mailView.svelte';
   import type { StorageInfo } from '$lib/data/dataService';
   import { ACCENT_PRESETS, accentPreset, accentSwatch } from '$lib/theme';
@@ -219,6 +220,8 @@
   let autodiscoverState = $state<'idle' | 'loading' | 'done' | 'error'>('idle');
   let autodiscoverMessage = $state('');
   let checkingServers = $state(false);
+  // Gmail refuses the account password over IMAP and SMTP; only an app password works with a password login.
+  const GMAIL_APP_PASSWORD_HELP = 'https://support.google.com/accounts/answer/185833';
   let addFormError = $state('');
   let accountFormError = $state('');
   let autodiscoverTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2407,6 +2410,12 @@
                   </button>
                 </div>
               </label>
+              {#if /(^|\.)gmail\.com$/i.test(accountForm.incomingServer.trim())}
+                <div class="autodiscover-note">
+                  {t('settings.gmailAppPassword')}
+                  <a href={GMAIL_APP_PASSWORD_HELP} onclick={(e) => { e.preventDefault(); shellOpen(GMAIL_APP_PASSWORD_HELP).catch(() => window.open(GMAIL_APP_PASSWORD_HELP, '_blank', 'noopener,noreferrer')); }}>{t('settings.gmailAppPasswordLink')}</a>
+                </div>
+              {/if}
               <label class="form-row">
                 <span class="form-label">{t('settings.syncInterval')}</span>
                 <div class="form-select">

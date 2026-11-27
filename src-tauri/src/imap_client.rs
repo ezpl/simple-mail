@@ -262,7 +262,7 @@ async fn connect_inner(settings: &MailServerSettings) -> Result<ImapSession> {
                     "IMAP server {}:{} rejected the credentials for '{}' ({}). \
                      The connection itself succeeded — TLS and the port are fine, so this is \
                      an authentication failure, not a connection failure. Check that the \
-                     password is correct, and note that some providers (mail.com, GMX, Yahoo, \
+                     password is correct, and note that some providers (Gmail, mail.com, GMX, Yahoo, \
                      Fastmail) refuse your normal web password: they require an app-specific \
                      password, and some also need IMAP access switched on in their web settings.",
                     host, port, settings.incoming_username, detail.trim()

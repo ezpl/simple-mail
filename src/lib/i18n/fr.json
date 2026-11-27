@@ -408,6 +408,8 @@
     "incomingServerProblem": "Serveur entrant : {problem}",
     "outgoingServerProblem": "Serveur sortant (SMTP) : {problem}",
     "checkingServers": "Vérification de la connexion aux serveurs de messagerie…",
+    "gmailAppPassword": "Gmail n'accepte pas ici le mot de passe du compte. Activez la validation en deux étapes du compte Google, créez un mot de passe d'application et saisissez-le comme mot de passe des deux serveurs.",
+    "gmailAppPasswordLink": "Créer un mot de passe d'application",
     "dateAndTime": "Date et heure",
     "dateFormat": "Format de date",
     "timeFormat": "Format d'heure",
