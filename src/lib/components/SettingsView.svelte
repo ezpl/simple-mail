@@ -1301,9 +1301,12 @@
     document.addEventListener('keydown', trapTab, true);
     return () => document.removeEventListener('keydown', trapTab, true);
   });
+  // A press inside the panel released over the backdrop still fires click on
+  // the backdrop; only a press that starts there closes the dialogue.
+  let backdropPressed = false;
 </script>
 
-<div class="settings-overlay" onclick={onClose} role="presentation">
+<div class="settings-overlay" onmousedown={(e) => { backdropPressed = e.target === e.currentTarget; }} onclick={(e) => { if (backdropPressed && e.target === e.currentTarget) onClose(); }} role="presentation">
   <div class="settings-panel" bind:this={settingsPanelEl} onclick={(e) => e.stopPropagation()} onkeydown={handleSettingsKeydown} role="dialog" tabindex="-1">
     <!-- Left navigation -->
     <nav class="settings-nav">
