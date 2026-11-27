@@ -151,6 +151,8 @@ export interface CalendarEvent {
   organizer?: EventAttendee;
   /** iCalendar UID, when known and different from `id`. */
   uid?: string;
+  /** The organiser's IANA time zone, which the times of a recurring meeting follow. */
+  sourceTzid?: string;
 }
 
 /**
@@ -186,6 +188,8 @@ export interface CalendarInvite {
   recurrenceId?: string | null;
   /** The invitation's SEQUENCE. */
   sequence?: number;
+  /** The invitation's DTSTAMP, which orders two copies of one SEQUENCE. */
+  dtstamp?: string | null;
 }
 
 export interface CalendarCategory {

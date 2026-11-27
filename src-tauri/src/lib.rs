@@ -274,6 +274,9 @@ pub struct CalendarEvent {
     /// The iCalendar UID, when it differs from `id` or is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uid: Option<String>,
+    /// The organiser's IANA time zone, which the times of a recurring meeting follow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_tzid: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -3350,6 +3353,8 @@ pub struct CalendarInvite {
     pub recurrence_id: Option<String>,
     /// The invitation's SEQUENCE, kept with the meeting so a later answer echoes it.
     pub sequence: u32,
+    /// The invitation's DTSTAMP, which orders two copies of one SEQUENCE.
+    pub dtstamp: Option<String>,
 }
 
 /// Read the iTIP `METHOD` property from raw iCalendar text.
@@ -3421,8 +3426,14 @@ fn build_calendar_invites(ical: &str, filename: &str) -> Result<Vec<CalendarInvi
 }
 
 fn invite_from_event(event: caldav_client::ParsedEvent, method: String, filename: String) -> CalendarInvite {
-    let start_ok = chrono::NaiveDateTime::parse_from_str(event.dtstart.trim_end_matches('Z'), "%Y-%m-%dT%H:%M:%S").is_ok();
-    let problem = if !start_ok { Some("No readable start time".to_string()) } else { None };
+    let readable = |t: &str| chrono::NaiveDateTime::parse_from_str(t.trim_end_matches('Z'), "%Y-%m-%dT%H:%M:%S").is_ok();
+    let problem = if !readable(&event.dtstart) {
+        Some("No readable start time".to_string())
+    } else if !readable(&event.dtend) {
+        Some("No readable end time".to_string())
+    } else {
+        None
+    };
 
     let mut recurrence = event.rrule.as_deref().and_then(parse_rrule_to_recurrence);
     if let (Some(rec), Some(exdates)) = (recurrence.as_mut(), event.exdates.clone()) {
@@ -3450,6 +3461,7 @@ fn invite_from_event(event: caldav_client::ParsedEvent, method: String, filename
         has_changed_occurrences: false,
         recurrence_id: event.recurrence_id,
         sequence: event.sequence,
+        dtstamp: event.dtstamp,
     }
 }
 
@@ -3576,6 +3588,7 @@ async fn respond_to_calendar_event(
         exdates: None,
         alert_minutes: None,
         source_tzid: None,
+        dtstamp: None,
         recurrence_id: None,
         sequence,
         resource_url: String::new(),
@@ -3774,6 +3787,8 @@ async fn flush_outbox(
             }
         }
     }
+
+    retry_invitations(&app, &state.db, &account_id, &settings).await;
 
     Ok(sent_count)
 }
@@ -4049,6 +4064,7 @@ async fn sync_calendars(
                     exdates: None,
                     alert_minutes: None,
                     source_tzid: None,
+                    dtstamp: None,
                     recurrence_id: None,
                     sequence: 0,
                     resource_url: String::new(), // new resource
@@ -4196,12 +4212,13 @@ async fn sync_calendars(
                 let (org_name, org_email) = evt.organizer.clone().unzip();
                 conn.execute(
                     "INSERT OR IGNORE INTO calendar_events
-                     (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, rrule, exdates, alert_minutes, organizer_name, organizer_email, sequence)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12,?13,?14,?15,?16)",
+                     (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, rrule, exdates, alert_minutes, organizer_name, organizer_email, sequence, source_tzid, dtstamp)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12,?13,?14,?15,?16,?17,?18)",
                     rusqlite::params![
                         event_id, account_id, evt.summary, evt.dtstart, evt.dtend,
                         cal.color, evt.location, evt.description, evt.is_all_day as i32, cal.url, evt.rrule,
                         exdates_csv, evt.alert_minutes, org_name, org_email, evt.sequence,
+                        iana_zone(evt.source_tzid.as_deref()), evt.dtstamp,
                     ],
                 ).ok();
 
@@ -4229,8 +4246,8 @@ async fn sync_calendars(
                     let exdates_csv = evt.exdates.as_ref().map(|v| v.join(","));
                     let (org_name, org_email) = evt.organizer.clone().unzip();
                     conn.execute(
-                        "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, rrule=?8, exdates=?9, alert_minutes=?10, organizer_name=?11, organizer_email=?12, sequence=MAX(sequence, ?13) WHERE id=?1",
-                        rusqlite::params![event_id, evt.summary, evt.dtstart, evt.dtend, evt.location, evt.description, evt.is_all_day as i32, evt.rrule, exdates_csv, evt.alert_minutes, org_name, org_email, evt.sequence],
+                        "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, rrule=?8, exdates=?9, alert_minutes=?10, organizer_name=?11, organizer_email=?12, sequence=MAX(sequence, ?13), source_tzid=?14, dtstamp=?15 WHERE id=?1",
+                        rusqlite::params![event_id, evt.summary, evt.dtstart, evt.dtend, evt.location, evt.description, evt.is_all_day as i32, evt.rrule, exdates_csv, evt.alert_minutes, org_name, org_email, evt.sequence, iana_zone(evt.source_tzid.as_deref()), evt.dtstamp],
                     ).ok();
 
                     conn.execute(
@@ -4805,6 +4822,9 @@ async fn save_calendar_event(
     notify: Option<bool>,
     // The SEQUENCE an invitation carried, kept for a meeting someone else organises.
     sequence: Option<u32>,
+    // The organiser's time zone and the invitation's DTSTAMP; absent keeps what the event has.
+    source_tzid: Option<String>,
+    dtstamp: Option<String>,
 ) -> Result<String, String> {
     let seq = state.next_seq();
     let event_requested_id = event_id.clone();
@@ -4823,6 +4843,10 @@ async fn save_calendar_event(
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         let login = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
         let settings = sync_state::load_caldav_settings(&conn, &login).map_err(|e| e.to_string())?;
+        // The account's credentials go only to its own calendars' server.
+        if !calendar_belongs(&conn, login.as_str(), &calendar_id) {
+            return Err("This calendar belongs to another account.".to_string());
+        }
         (settings, login.as_str().to_string())
     };
 
@@ -4908,6 +4932,21 @@ async fn save_calendar_event(
     let organizer_info = organizer_info.or_else(|| {
         if !attendees.is_empty() || prev_sent.is_some() { own_identity.clone() } else { None }
     });
+    // The stored version's DTSTAMP and organiser zone.
+    let (stored_stamp, stored_zone): (Option<String>, Option<String>) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.query_row("SELECT dtstamp, source_tzid FROM calendar_events WHERE id = ?1", rusqlite::params![event_id],
+            |r| Ok((r.get(0)?, r.get(1)?))).unwrap_or((None, None))
+    };
+    // A copy of someone else's invitation older than the stored version is never applied.
+    if let (true, false, Some(given)) = (is_invitation, is_new, sequence) {
+        if invitation_is_older(given, dtstamp.as_deref(), prev_sequence, stored_stamp.as_deref()) {
+            log::info!("save_calendar_event [{}]: older invitation copy ignored", event_id);
+            return Ok(event_id.clone());
+        }
+    }
+    let zone = iana_zone(source_tzid.as_deref()).or(stored_zone);
+    let stamp = dtstamp.clone().or(stored_stamp);
 
     let mut event_model = caldav_client::ParsedEvent {
         uid: uid.clone(),
@@ -4922,7 +4961,8 @@ async fn save_calendar_event(
         rrule: rrule_str.clone(),
         exdates: exdates_vec.clone(),
         alert_minutes,
-        source_tzid: None,
+        source_tzid: zone.clone(),
+        dtstamp: None,
         recurrence_id: None,
         sequence: prev_sequence,
         resource_url: String::new(),
@@ -4943,6 +4983,7 @@ async fn save_calendar_event(
 
     // Mail only for a meeting the user organises, and only what an attendee needs to know.
     let mut outgoing: Vec<invitations::Outgoing> = Vec::new();
+    let mut invalid: Vec<(String, String)> = Vec::new();
     let mut report: Option<invitations::Report> = None;
     if let (false, Some(org)) = (is_invitation || notify == Some(false), own_identity.clone()) {
         let now = invitations::Snapshot::of(&event_model, meeting_url.as_deref());
@@ -4957,8 +4998,9 @@ async fn save_calendar_event(
             let texts = texts.clone().unwrap_or_else(|| invitations::InvitationTexts::english(&ev));
             let everyone: Vec<_> = plan.invite.iter().chain(&plan.update).chain(&plan.cancel).cloned().collect();
             match invitations::prepare(&ev, meeting_url.as_deref(), &plan, &texts, &org) {
-                Ok(Ok(msgs)) => {
-                    outgoing = msgs;
+                Ok(Ok(prepared)) => {
+                    outgoing = prepared.msgs;
+                    invalid = prepared.invalid;
                     event_model.sequence = sequence;
                 }
                 Ok(Err(refusal)) => report = Some(invitations::Report::refused(&refusal, &everyone)),
@@ -5010,9 +5052,9 @@ async fn save_calendar_event(
 
             let (org_name, org_email) = organizer_info.clone().unzip();
             conn.execute(
-                "INSERT INTO calendar_events (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, meeting_url, rrule, exdates, alert_minutes, organizer_name, organizer_email, sequence)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
-                rusqlite::params![local_id, login_id, title, start, end, color, location, description, is_all_day as i32, calendar_id, is_online_meeting as i32, meeting_url, rrule_str, exdates_str, alert_minutes, org_name, org_email, sequence],
+                "INSERT INTO calendar_events (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, meeting_url, rrule, exdates, alert_minutes, organizer_name, organizer_email, sequence, source_tzid, dtstamp)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+                rusqlite::params![local_id, login_id, title, start, end, color, location, description, is_all_day as i32, calendar_id, is_online_meeting as i32, meeting_url, rrule_str, exdates_str, alert_minutes, org_name, org_email, sequence, zone, stamp],
             ).map_err(|e| e.to_string())?;
 
             insert_attendees(&conn, &local_id, &parsed_attendees);
@@ -5034,8 +5076,8 @@ async fn save_calendar_event(
         } else {
             let (org_name, org_email) = organizer_info.clone().unzip();
             conn.execute(
-                "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, calendar_id=?8, is_online_meeting=?9, meeting_url=?10, rrule=?11, exdates=?12, alert_minutes=?13, organizer_name=?14, organizer_email=?15, sequence=?16 WHERE id=?1",
-                rusqlite::params![event_id, title, start, end, location, description, is_all_day as i32, calendar_id, is_online_meeting as i32, meeting_url, rrule_str, exdates_str, alert_minutes, org_name, org_email, sequence],
+                "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, calendar_id=?8, is_online_meeting=?9, meeting_url=?10, rrule=?11, exdates=?12, alert_minutes=?13, organizer_name=?14, organizer_email=?15, sequence=?16, source_tzid=?17, dtstamp=?18 WHERE id=?1",
+                rusqlite::params![event_id, title, start, end, location, description, is_all_day as i32, calendar_id, is_online_meeting as i32, meeting_url, rrule_str, exdates_str, alert_minutes, org_name, org_email, sequence, zone, stamp],
             ).map_err(|e| e.to_string())?;
 
             // Refresh attendees
@@ -5052,9 +5094,11 @@ async fn save_calendar_event(
         }
     };
 
-    if !outgoing.is_empty() {
+    if !outgoing.is_empty() || !invalid.is_empty() {
         let from_email = own_identity.as_ref().map(|o| o.1.clone()).unwrap_or_default();
-        report = Some(deliver_and_copy(smtp_settings.as_ref(), &account_id, &from_email, outgoing).await);
+        let mut r = deliver_and_copy(&state.db, smtp_settings.as_ref(), &account_id, &local_id, &title, &from_email, outgoing).await;
+        r.add_invalid(&invalid);
+        report = Some(r);
     }
     if let Some(report) = report {
         events::emit_calendar_invitation_result(&app, events::CalendarInvitationResultEvent {
@@ -5151,7 +5195,11 @@ async fn delete_calendar_event(
 
     if let Some((title, from_email, settings, outcome)) = cancellation {
         let report = match outcome {
-            Ok(msgs) => deliver_and_copy(settings.as_ref(), &account_id, &from_email, msgs).await,
+            Ok(prepared) => {
+                let mut r = deliver_and_copy(&state.db, settings.as_ref(), &account_id, &event_id, &title, &from_email, prepared.msgs).await;
+                r.add_invalid(&prepared.invalid);
+                r
+            }
             Err(report) => report,
         };
         events::emit_calendar_invitation_result(&app, events::CalendarInvitationResultEvent {
@@ -5168,7 +5216,12 @@ async fn delete_calendar_event(
     result
 }
 
-type Cancellation = (String, String, Option<sync_state::MailServerSettings>, Result<Vec<invitations::Outgoing>, invitations::Report>);
+/// The zone name when it is an IANA zone; a Windows name or an unknown one is not kept.
+fn iana_zone(tzid: Option<&str>) -> Option<String> {
+    tzid.filter(|z| ical_zone::resolve(z).is_some()).map(str::to_string)
+}
+
+type Cancellation = (String, String, Option<sync_state::MailServerSettings>, Result<invitations::Prepared, invitations::Report>);
 
 /// The saved version of an event as attendees see it, and its SEQUENCE; (0, None) for a new event.
 fn saved_snapshot(conn: &Connection, event_id: &str) -> (u32, Option<invitations::Snapshot>) {
@@ -5194,6 +5247,7 @@ fn saved_snapshot(conn: &Connection, event_id: &str) -> (u32, Option<invitations
         exdates: exdates.map(|x| x.split(',').map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect()),
         alert_minutes: None,
         source_tzid: None,
+        dtstamp: None,
         recurrence_id: None,
         sequence: sequence.max(0) as u32,
         resource_url: String::new(),
@@ -5247,6 +5301,7 @@ fn cancellation_for(state: &AppState, account_id: &str, event_id: &str, texts: O
         exdates: exdates.map(|x| x.split(',').map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect()),
         alert_minutes: None,
         source_tzid: None,
+        dtstamp: None,
         recurrence_id: None,
         sequence: sequence.max(0) as u32 + 1,
         resource_url: String::new(),
@@ -5255,28 +5310,90 @@ fn cancellation_for(state: &AppState, account_id: &str, event_id: &str, texts: O
     let plan = invitations::Plan { cancel: attendees.clone(), bump: true, ..Default::default() };
     let texts = texts.unwrap_or_else(|| invitations::InvitationTexts::english(&event));
     let outcome = match invitations::prepare(&event, meeting_url.as_deref(), &plan, &texts, &organizer) {
-        Ok(Ok(msgs)) => Ok(msgs),
+        Ok(Ok(prepared)) => Ok(prepared),
         Ok(Err(refusal)) => Err(invitations::Report::refused(&refusal, &attendees)),
         Err(e) => Err(invitations::Report { error: Some(("failed".into(), e.to_string())), ..Default::default() }),
     };
     Ok(Some((title, own_email, settings, outcome)))
 }
 
-/// Send prepared invitation messages and put a copy of each one that went out in Sent.
+/// Send prepared invitation messages, put a copy of each one that reached anybody in Sent, and keep
+/// each one for the recipients it did not reach, so the outbox retry sends it to them.
+#[allow(clippy::too_many_arguments)]
 async fn deliver_and_copy(
+    db: &Arc<Mutex<Connection>>,
     settings: Option<&sync_state::MailServerSettings>,
     account_id: &str,
+    event_id: &str,
+    title: &str,
     from_email: &str,
     outgoing: Vec<invitations::Outgoing>,
 ) -> invitations::Report {
-    let (report, sent) = invitations::deliver(settings, from_email, outgoing).await;
-    if let Some(settings) = settings {
-        for msg in sent {
-            let (settings, account) = (settings.clone(), account_id.to_string());
-            tauri::async_runtime::spawn(async move { mail_service::save_to_sent(&settings, &account, &msg.raw).await });
+    if let Ok(conn) = db.lock() {
+        for msg in &outgoing {
+            if let Err(e) = invitations::supersede(&conn, account_id, event_id, &msg.to) {
+                log::warn!("Invitation record for {}: {:#}", event_id, e);
+            }
+        }
+    }
+    let (report, deliveries) = invitations::deliver(settings, from_email, outgoing).await;
+    for d in deliveries {
+        let copied = !d.delivered.is_empty();
+        if let Ok(conn) = db.lock() {
+            if let Err(e) = invitations::queue(&conn, account_id, event_id, title, from_email, d.msg.kind, &d.pending, &d.msg.raw, copied) {
+                log::warn!("Invitation record for {}: {:#}", event_id, e);
+            }
+        }
+        if let (true, Some(settings)) = (copied, settings) {
+            let (settings, account, raw) = (settings.clone(), account_id.to_string(), d.msg.raw);
+            tauri::async_runtime::spawn(async move { mail_service::save_to_sent(&settings, &account, &raw).await });
         }
     }
     report
+}
+
+/// Send every kept invitation message of the account to the recipients it has not reached, and
+/// report each meeting for which anything changed.
+async fn retry_invitations(app: &tauri::AppHandle, db: &Arc<Mutex<Connection>>, account_id: &str, settings: &sync_state::MailServerSettings) {
+    let kept = match db.lock() { Ok(conn) => invitations::queued(&conn, account_id), Err(_) => return };
+    for q in kept {
+        let msg = invitations::Outgoing { kind: q.kind, to: q.pending.clone(), raw: q.raw.clone() };
+        let (report, deliveries) = invitations::deliver(Some(settings), &q.from_email, vec![msg]).await;
+        let Some(d) = deliveries.into_iter().next() else { continue };
+        let copied = q.copied || !d.delivered.is_empty();
+        if let Ok(conn) = db.lock() {
+            if let Err(e) = invitations::set_pending(&conn, &q.id, &d.pending, copied) {
+                log::warn!("Invitation record {}: {:#}", q.id, e);
+            }
+        }
+        if copied && !q.copied {
+            mail_service::save_to_sent(settings, account_id, &q.raw).await;
+        }
+        // Still pending for everyone: nothing new to say.
+        if d.pending.len() < q.pending.len() {
+            events::emit_calendar_invitation_result(app, events::CalendarInvitationResultEvent {
+                account_id: account_id.to_string(), event_id: q.event_id.clone(), title: q.title.clone(), report,
+            });
+        }
+    }
+}
+
+/// An invitation copy is older than the stored version when its SEQUENCE is lower, or equal with an
+/// earlier DTSTAMP. Both stamps are UTC in one spelling, so they compare as text.
+fn invitation_is_older(sequence: u32, dtstamp: Option<&str>, stored_sequence: u32, stored_dtstamp: Option<&str>) -> bool {
+    sequence < stored_sequence
+        || (sequence == stored_sequence && matches!((dtstamp, stored_dtstamp), (Some(a), Some(b)) if a < b))
+}
+
+/// A server calendar is one of this login's collections; any other id is a local calendar.
+fn calendar_belongs(conn: &Connection, login_id: &str, calendar_id: &str) -> bool {
+    if !(calendar_id.starts_with("http://") || calendar_id.starts_with("https://")) {
+        return true;
+    }
+    conn.query_row(
+        "SELECT 1 FROM caldav_collection_state WHERE account_id = ?1 AND collection_url = ?2",
+        rusqlite::params![login_id, calendar_id], |_| Ok(()),
+    ).is_ok()
 }
 
 // ── CardDAV CRUD commands ───────────────────────────────
@@ -6682,7 +6799,8 @@ pub fn query_events(conn: &Connection, view: &login::View) -> Vec<CalendarEvent>
                 COALESCE(cs.display_name, e.calendar_id) AS calendar_name,
                 e.rrule, e.exdates, e.alert_minutes, e.meeting_url,
                 e.organizer_name, e.organizer_email,
-                (SELECT rs.uid FROM caldav_resource_state rs WHERE rs.account_id = e.account_id AND rs.event_id = e.id LIMIT 1) AS uid
+                (SELECT rs.uid FROM caldav_resource_state rs WHERE rs.account_id = e.account_id AND rs.event_id = e.id LIMIT 1) AS uid,
+                e.source_tzid
          FROM calendar_events e
          LEFT JOIN caldav_collection_state cs
            ON cs.account_id = e.account_id AND cs.collection_url = e.calendar_id
@@ -6696,12 +6814,12 @@ pub fn query_events(conn: &Connection, view: &login::View) -> Vec<CalendarEvent>
             row.get(5)?, row.get(6)?, row.get::<_, i32>(7)?, row.get(8)?,
             row.get::<_, i32>(9)?, row.get::<_, String>(10)?, row.get::<_, Option<String>>(11)?,
             row.get::<_, Option<String>>(12)?, row.get::<_, Option<i32>>(13)?, row.get::<_, Option<String>>(14)?,
-            (row.get::<_, Option<String>>(15)?, row.get::<_, Option<String>>(16)?, row.get::<_, Option<String>>(17)?)))
+            (row.get::<_, Option<String>>(15)?, row.get::<_, Option<String>>(16)?, row.get::<_, Option<String>>(17)?, row.get::<_, Option<String>>(18)?)))
     })
     .unwrap()
     .filter_map(|r| r.ok())
-    .map(|(id, title, start, end, color, location, description, all_day, cal_id, online, cal_name, rrule, exdates_raw, alert_mins, meeting_url, (org_name, org_email, uid)):
-         (String, String, String, String, String, Option<String>, Option<String>, i32, String, i32, String, Option<String>, Option<String>, Option<i32>, Option<String>, (Option<String>, Option<String>, Option<String>))| {
+    .map(|(id, title, start, end, color, location, description, all_day, cal_id, online, cal_name, rrule, exdates_raw, alert_mins, meeting_url, (org_name, org_email, uid, source_tzid)):
+         (String, String, String, String, String, Option<String>, Option<String>, i32, String, i32, String, Option<String>, Option<String>, Option<i32>, Option<String>, (Option<String>, Option<String>, Option<String>, Option<String>))| {
         let attendees_list = query_event_attendees(conn, &id);
         let attendees = if attendees_list.is_empty() { None } else { Some(attendees_list) };
         let is_online = if online != 0 { Some(true) } else { None };
@@ -6731,6 +6849,7 @@ pub fn query_events(conn: &Connection, view: &login::View) -> Vec<CalendarEvent>
             organizer: org_email.filter(|e| !e.is_empty())
                 .map(|email| invite_attendee(org_name.as_deref().unwrap_or(""), &email, "required", None)),
             uid: uid.filter(|u| !u.is_empty()),
+            source_tzid,
         }
     })
     .collect()
@@ -7619,5 +7738,79 @@ SUMMARY:Planning Review\r\n",
         assert_eq!(answers_after(snap("2026-12-01T08:30:00Z", "Room 1", "Agenda")), "NEEDS-ACTION");
         assert_eq!(answers_after(invitations::Snapshot { rrule: Some("FREQ=WEEKLY".into()), ..prev.clone() }), "NEEDS-ACTION");
         assert_eq!(answers_after(snap("2026-12-01T09:00:00Z", "Room 2", "New agenda")), "ACCEPTED");
+    }
+
+    fn calendar_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+        sync_state::init_sync_tables(&conn).unwrap();
+        db::run_migrations(&conn).unwrap();
+        conn
+    }
+
+    #[test]
+    fn a_calendar_of_another_login_gets_no_credentials() {
+        let conn = calendar_db();
+        for (id, login) in [("first", "first"), ("second", "second")] {
+            conn.execute("INSERT INTO accounts (id, name, email, initials, color, login_id) VALUES (?1, ?1, ?1, 'A', '#000', ?2)",
+                rusqlite::params![id, login]).unwrap();
+        }
+        conn.execute("INSERT INTO caldav_collection_state (account_id, collection_url) VALUES ('first', 'https://dav.first.example/cal/')", []).unwrap();
+        assert!(calendar_belongs(&conn, "first", "https://dav.first.example/cal/"));
+        assert!(!calendar_belongs(&conn, "second", "https://dav.first.example/cal/"));
+        assert!(calendar_belongs(&conn, "second", "personal"));
+    }
+
+    #[test]
+    fn an_older_invitation_copy_is_never_applied() {
+        assert!(invitation_is_older(1, None, 2, None));
+        assert!(invitation_is_older(2, Some("2026-11-01T10:00:00Z"), 2, Some("2026-11-02T10:00:00Z")));
+        assert!(!invitation_is_older(2, Some("2026-11-03T10:00:00Z"), 2, Some("2026-11-02T10:00:00Z")));
+        assert!(!invitation_is_older(2, None, 2, Some("2026-11-02T10:00:00Z")));
+        assert!(!invitation_is_older(3, Some("2026-11-01T10:00:00Z"), 2, Some("2026-11-02T10:00:00Z")));
+    }
+
+    #[test]
+    fn a_cancellation_with_one_bad_address_reaches_the_others() {
+        let event = caldav_client::ParsedEvent {
+            uid: "u1".into(), summary: "Review".into(), dtstart: "2026-12-01T09:00:00Z".into(), dtend: "2026-12-01T10:00:00Z".into(),
+            location: None, description: None, is_all_day: false, organizer: Some(("Org".into(), "org@example.org".into())),
+            attendees: vec![], rrule: None, exdates: None, alert_minutes: None, source_tzid: None, dtstamp: None,
+            recurrence_id: None, sequence: 1, resource_url: String::new(), etag: String::new(),
+        };
+        let plan = invitations::Plan {
+            cancel: vec![("Ann".into(), "ann@example.org".into()), ("Bad".into(), "not an address".into())],
+            bump: true, ..Default::default()
+        };
+        let organizer = ("Org".to_string(), "org@example.org".to_string());
+        let texts = invitations::InvitationTexts::english(&event);
+        let prepared = invitations::prepare(&event, None, &plan, &texts, &organizer).unwrap().unwrap();
+        assert_eq!(prepared.msgs.len(), 1);
+        assert_eq!(prepared.msgs[0].to, vec![("Ann".to_string(), "ann@example.org".to_string())]);
+        assert_eq!(prepared.invalid, vec![("Bad".to_string(), "not an address".to_string())]);
+    }
+
+    #[test]
+    fn the_delivery_record_keeps_only_undelivered_recipients() {
+        use invitations::Kind;
+        let conn = calendar_db();
+        let ann = ("Ann".to_string(), "ann@example.org".to_string());
+        let bob = ("Bob".to_string(), "bob@example.org".to_string());
+        invitations::queue(&conn, "acct", "ev1", "Review", "org@example.org", Kind::Invitation, &[ann.clone(), bob.clone()], b"raw", false).unwrap();
+        invitations::queue(&conn, "acct", "ev1", "Review", "org@example.org", Kind::Update, &[], b"raw", true).unwrap();
+        let kept = invitations::queued(&conn, "acct");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].pending, vec![ann.clone(), bob.clone()]);
+        assert!(invitations::queued(&conn, "other").is_empty());
+
+        // A newer message to Ann takes her off the older one; another meeting's message changes nothing.
+        invitations::supersede(&conn, "acct", "ev2", &[bob.clone()]).unwrap();
+        invitations::supersede(&conn, "acct", "ev1", &[("ANN".into(), "ANN@example.org".into())]).unwrap();
+        assert_eq!(invitations::queued(&conn, "acct")[0].pending, vec![bob.clone()]);
+
+        // Delivered to everyone left: the record is gone.
+        let id = invitations::queued(&conn, "acct")[0].id.clone();
+        invitations::set_pending(&conn, &id, &[], true).unwrap();
+        assert!(invitations::queued(&conn, "acct").is_empty());
     }
 }

@@ -60,3 +60,29 @@ export function draggedStartMinutes(startMinutes: number, deltaPx: number, hourH
 export function nextLocalMidnight(now: Date): Date {
   return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
 }
+
+const zoneFormats = new Map<string, Intl.DateTimeFormat | null>();
+
+/** Minutes the zone is ahead of UTC at `instant`, or null for a name Intl does not know (a Windows zone). */
+function zoneOffset(instant: Date, tz: string): number | null {
+  let f = zoneFormats.get(tz);
+  if (f === undefined) {
+    try {
+      f = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
+    } catch { f = null; }
+    zoneFormats.set(tz, f);
+  }
+  if (!f) return null;
+  const n = (type: string) => Number(f!.formatToParts(instant).find((p) => p.type === type)?.value);
+  return Math.round((Date.UTC(n('year'), n('month') - 1, n('day'), n('hour'), n('minute'), n('second')) - instant.getTime() + instant.getMilliseconds()) / 60000);
+}
+
+/** An occurrence placed at the series' local wall-clock time, moved so it keeps the organiser's wall-clock time
+ *  instead; a clock change the two zones do not share moves it by the difference. */
+export function occurrenceInZone(local: Date, seriesStart: Date, tz: string | undefined): Date {
+  if (!tz) return local;
+  const now = zoneOffset(local, tz), then = zoneOffset(seriesStart, tz);
+  if (now === null || then === null) return local;
+  const localShift = seriesStart.getTimezoneOffset() - local.getTimezoneOffset();
+  return new Date(local.getTime() + (localShift - (now - then)) * 60000);
+}

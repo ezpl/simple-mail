@@ -507,6 +507,30 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     // The SEQUENCE of a meeting the user organises, raised on each change attendees must hear about (idempotent)
     conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN sequence INTEGER NOT NULL DEFAULT 0").ok();
 
+    // The organiser's time zone, and the DTSTAMP that orders two copies of one SEQUENCE (idempotent)
+    conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN source_tzid TEXT").ok();
+    conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN dtstamp TEXT").ok();
+
+    // query_events looks up each event's resource and attendees; without these it is quadratic.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_caldav_resource_event ON caldav_resource_state(account_id, event_id)", []).ok();
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_event_attendees_event ON event_attendees(event_id)", []).ok();
+
+    // Invitation messages not yet delivered to some attendees, retried with the outbox.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS invitation_outbox (
+            id         TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            event_id   TEXT NOT NULL,
+            title      TEXT NOT NULL DEFAULT '',
+            kind       TEXT NOT NULL,
+            from_email TEXT NOT NULL,
+            pending    TEXT NOT NULL,
+            raw        BLOB NOT NULL,
+            copied     INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )",
+    ).ok();
+
     // Meetings stored before these columns are read again from the server once (one-time, flagged)
     migrate_calendar_refetch(conn);
 

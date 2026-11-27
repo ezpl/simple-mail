@@ -49,6 +49,8 @@ pub struct ParsedEvent {
     pub recurrence_id: Option<String>,
     /// SEQUENCE: the version of the meeting, raised by the organiser on each significant change.
     pub sequence: u32,
+    /// DTSTAMP in UTC, which orders two copies of one SEQUENCE.
+    pub dtstamp: Option<String>,
     pub resource_url: String,
     pub etag: String,
 }
@@ -638,6 +640,8 @@ pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec
             let mut source_tzid: Option<String> = None;
             let mut recurrence_id: Option<String> = None;
             let mut sequence: u32 = 0;
+            let mut dtstamp: Option<String> = None;
+            let mut duration: Option<i32> = None;
 
             // Parse VALARM from alarms sub-components
             for alarm in &event.alarms {
@@ -669,6 +673,9 @@ pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec
                         source_tzid = tzid_param(prop);
                         dtstart = normalize_ical_datetime(&val, source_tzid.as_deref(), &zones);
                     }
+                    "DTSTAMP" => dtstamp = prop.value.as_deref().map(|v| normalize_ical_date(v)).filter(|v| !v.is_empty()),
+                    // Minutes; read with the trigger parser, which returns a duration negated.
+                    "DURATION" => duration = prop.value.as_deref().and_then(parse_trigger_to_minutes).map(|m| -m),
                     "DTEND" => {
                         let val = prop.value.clone().unwrap_or_default();
                         dtend = normalize_ical_datetime(&val, tzid_param(prop).as_deref(), &zones);
@@ -693,8 +700,7 @@ pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec
                         }
                     }
                     "ORGANIZER" => {
-                        let org_email = prop.value.clone().unwrap_or_default()
-                            .replace("mailto:", "");
+                        let org_email = strip_mailto(prop.value.as_deref().unwrap_or_default());
                         let org_name = prop.params.as_ref()
                             .and_then(|p| p.iter().find(|(k, _)| k == "CN"))
                             .map(|(_, v)| v.join(","))
@@ -702,8 +708,7 @@ pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec
                         organizer = Some((org_name, org_email));
                     }
                     "ATTENDEE" => {
-                        let email = prop.value.clone().unwrap_or_default()
-                            .replace("mailto:", "");
+                        let email = strip_mailto(prop.value.as_deref().unwrap_or_default());
                         let name = prop.params.as_ref()
                             .and_then(|p| p.iter().find(|(k, _)| k == "CN"))
                             .map(|(_, v)| v.join(","))
@@ -729,6 +734,12 @@ pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec
                 }
             }
 
+            // No DTEND: the end follows from DURATION, else one day for a date and none for a time (RFC 5545 §3.6.1).
+            if dtend.is_empty() && !dtstart.is_empty() {
+                let minutes = duration.unwrap_or(if is_all_day { 1440 } else { 0 });
+                dtend = add_minutes(&dtstart, minutes).unwrap_or_default();
+            }
+
             if !uid.is_empty() {
                 out.push(ParsedEvent {
                     uid,
@@ -746,6 +757,7 @@ pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec
                     source_tzid,
                     recurrence_id,
                     sequence,
+                    dtstamp,
                     resource_url: resource_url.to_string(),
                     etag: etag.to_string(),
                 });
@@ -972,6 +984,23 @@ fn unquote_param(val: &str) -> String {
 }
 
 /// The TZID parameter of a property, unquoted.
+/// An ISO time as parsed here ("…T10:00:00", with or without "Z") moved by `minutes`, in the same form.
+fn add_minutes(iso: &str, minutes: i32) -> Option<String> {
+    let utc = iso.ends_with('Z');
+    let t = chrono::NaiveDateTime::parse_from_str(iso.trim_end_matches('Z'), "%Y-%m-%dT%H:%M:%S").ok()?;
+    let moved = t + chrono::Duration::minutes(minutes as i64);
+    Some(format!("{}{}", moved.format("%Y-%m-%dT%H:%M:%S"), if utc { "Z" } else { "" }))
+}
+
+/// A cal-address without its scheme; URI schemes are case-insensitive (RFC 3986 §3.1).
+fn strip_mailto(v: &str) -> String {
+    let v = v.trim();
+    match v.get(..7) {
+        Some(p) if p.eq_ignore_ascii_case("mailto:") => v[7..].trim().to_string(),
+        _ => v.to_string(),
+    }
+}
+
 fn tzid_param(prop: &ical::property::Property) -> Option<String> {
     prop.params.as_ref()?
         .iter()
@@ -1589,7 +1618,7 @@ mod tests {
         let mut e = ParsedEvent {
             uid: "u".into(), summary: "s".into(), location: None, description: None, organizer: None,
             dtstart: "2026-12-03T23:00:00.000Z".into(), dtend: "2026-12-04T22:59:00.000Z".into(), is_all_day: true,
-            attendees: vec![], rrule: None, exdates: None, alert_minutes: None, source_tzid: Some("Europe/Oslo".into()),
+            attendees: vec![], rrule: None, exdates: None, alert_minutes: None, source_tzid: Some("Europe/Oslo".into()), dtstamp: None,
             recurrence_id: None, sequence: 0, resource_url: String::new(), etag: String::new(),
         };
         assert!(build_imip(&e, "REQUEST").contains("DTSTART;VALUE=DATE:20261204\r\nDTEND;VALUE=DATE:20261205\r\n"));

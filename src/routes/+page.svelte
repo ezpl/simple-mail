@@ -155,6 +155,7 @@
   import { startBenchIfConfigured, installBenchConsole } from '$lib/bench';
   import { ensureReadableTextColors } from '$lib/readableColors';
   import { sanitizeComposeHtml } from '$lib/sanitizeHtml';
+  import { cancellationApplies } from '$lib/meetingCancel';
   import { applyAccent, DEFAULT_ACCENT_ID } from '$lib/theme';
   import { setLocale, detectLocale, locale, LANGUAGE_NAMES, t } from '$lib/i18n/index.svelte';
 
@@ -2027,11 +2028,13 @@
   // Mail goes to an organiser only from a button press on the card.
 
   type Invite = import('$lib/types').CalendarInvite;
-  let inlineInvite = $state<{ emailId: string; attachmentIndex: number; invite: Invite } | null>(null);
+  let inlineInvite = $state<{ emailId: string; attachmentIndex: number; invite: Invite; from: string } | null>(null);
 
-  let ownAddresses = $derived(
-    [activeAccount?.email, activeAccount?.alias].filter((a): a is string => !!a).map((a) => a.toLowerCase()),
-  );
+  function addressesOf(accountId: string | null | undefined): string[] {
+    const a = accounts.find((x) => x.id === accountId);
+    return [a?.email, a?.alias].filter((x): x is string => !!x).map((x) => x.toLowerCase());
+  }
+  let ownAddresses = $derived(addressesOf(activeAccountId));
 
   // Conversations span folders, Archive included; Trash, Junk and drafts never join one, and an
   // ignored sender's mail stays out as it does from the folder list.
@@ -2074,8 +2077,10 @@
     if (!threadedList) return targets;
     const out = new Map<string, Email>();
     for (const target of targets) {
-      for (const m of threadRowIds.has(target.id) ? conversationOf(target) : [target]) {
-        if (removing && activeFolder !== 'sent' && m.folder === 'sent') continue;
+      // Sent copies are spared only when reached through a conversation row, never when chosen themselves.
+      const whole = threadRowIds.has(target.id);
+      for (const m of whole ? conversationOf(target) : [target]) {
+        if (whole && removing && activeFolder !== 'sent' && m.folder === 'sent') continue;
         out.set(m.id, m);
       }
     }
@@ -2083,12 +2088,12 @@
   }
 
   /** The organiser when someone else organised the meeting. */
-  function foreignOrganizer(o: EventAttendee | undefined): EventAttendee | undefined {
-    return o && !ownAddresses.includes(o.email.toLowerCase()) ? o : undefined;
+  function foreignOrganizer(o: EventAttendee | undefined, own = ownAddresses): EventAttendee | undefined {
+    return o && !own.includes(o.email.toLowerCase()) ? o : undefined;
   }
 
-  function eventWithUid(uid: string, calendarId?: string): CalendarEvent | undefined {
-    return activeAccount?.calendarEvents.find((e) => (e.uid ?? e.id) === uid && (!calendarId || e.calendarId === calendarId));
+  function eventWithUid(uid: string, calendarId?: string, accountId = activeAccountId): CalendarEvent | undefined {
+    return accounts.find((a) => a.id === accountId)?.calendarEvents.find((e) => (e.uid ?? e.id) === uid && (!calendarId || e.calendarId === calendarId));
   }
 
   function myStatus(attendees: EventAttendee[] | undefined): string | undefined {
@@ -2105,7 +2110,7 @@
     inlineInvite = null;
     previewCalendarAttachment(accountId, email.id, idx).then((invite) => {
       if (invite && ['REQUEST', 'CANCEL', 'REPLY'].includes(invite.method) && selectedEmailId === email.id) {
-        inlineInvite = { emailId: email.id, attachmentIndex: idx, invite };
+        inlineInvite = { emailId: email.id, attachmentIndex: idx, invite, from: email.from.email };
       }
     }).catch((err) => console.error('Failed to read calendar attachment:', err));
   });
@@ -2117,12 +2122,14 @@
    *  is filed only when the meeting is already in the calendar. */
   async function handleRespondInvite(response: 'accepted' | 'declined' | 'tentative', calendarId: string) {
     const card = inlineInvite;
-    if (!card || !activeAccountId) return;
+    // The account the card was answered in, which a switch during the reply must not change.
+    const accountId = activeAccountId;
+    if (!card || !accountId) return;
     sendingRsvp = true;
     try {
-      const organizer = await respondToCalendarInvite(activeAccountId, card.emailId, card.attachmentIndex, response);
-      const existing = eventWithUid(card.invite.uid);
-      if (existing || response !== 'declined') saveInvitation(card.invite, existing?.calendarId ?? calendarId, existing, response);
+      const organizer = await respondToCalendarInvite(accountId, card.emailId, card.attachmentIndex, response);
+      const existing = eventWithUid(card.invite.uid, undefined, accountId);
+      if (existing || response !== 'declined') saveInvitation(card.invite, existing?.calendarId ?? calendarId, existing, response, accountId);
       showToast(t(`invite.replySent.${response}`, { organizer: organizer ?? card.invite.organizer?.email ?? '' }));
     } catch (err) {
       console.error('Failed to send invitation reply:', err);
@@ -2133,13 +2140,14 @@
   }
 
   /** File an invitation or imported event without mailing anyone; `response` sets the user's own answer. */
-  function saveInvitation(invite: Invite, calendarId: string, existing: CalendarEvent | undefined, response?: string) {
+  function saveInvitation(invite: Invite, calendarId: string, existing: CalendarEvent | undefined, response?: string, accountId = activeAccountId) {
     // A change to one occurrence of a stored series is not filed: it would replace the whole series.
     if (invite.recurrenceId && existing?.recurrence) return;
-    const category = calendarCategories.find((c) => c.id === calendarId);
+    const category = accounts.find((a) => a.id === accountId)?.calendarCategories.find((c) => c.id === calendarId);
     const partstat = response?.toUpperCase();
+    const own = addressesOf(accountId);
     const attendees = invite.attendees.map((a) =>
-      partstat && ownAddresses.includes(a.email.toLowerCase()) ? { ...a, status: partstat } : a,
+      partstat && own.includes(a.email.toLowerCase()) ? { ...a, status: partstat } : a,
     );
     handleSaveEvent({
       id: existing?.id ?? invite.uid,
@@ -2158,13 +2166,14 @@
       recurrence: invite.recurrence,
       isOnlineMeeting: false,
       alertMinutes: invite.alertMinutes,
-    }, { notify: false, sequence: invite.sequence });
+      sourceTzid: invite.sourceTzid,
+    }, { notify: false, sequence: invite.sequence, dtstamp: invite.dtstamp, accountId });
   }
 
   function handleRemoveCancelled() {
     const card = inlineInvite;
     const existing = card && eventWithUid(card.invite.uid);
-    if (!card || !existing) return;
+    if (!card || !existing || !cancellationApplies(card.invite, existing, card.from, ownAddresses)) return;
     // A cancelled occurrence of a stored series removes that occurrence only.
     const rid = card.invite.recurrenceId;
     if (rid && existing.recurrence) {
@@ -2177,16 +2186,18 @@
 
   /** Change the answer to a meeting in the calendar: reply to the organiser, then save the answer. */
   async function handleRespondEvent(event: CalendarEvent, response: 'accepted' | 'declined' | 'tentative') {
-    if (!activeAccountId) return;
+    const accountId = activeAccountId;
+    if (!accountId) return;
     try {
-      const organizer = await respondToCalendarEvent(activeAccountId, event.id, response);
+      const organizer = await respondToCalendarEvent(accountId, event.id, response);
       const partstat = response.toUpperCase();
+      const own = addressesOf(accountId);
       // The card may show one occurrence; the answer is saved on the stored series.
-      const stored = activeAccount?.calendarEvents.find((e) => e.id === event.id) ?? event;
+      const stored = accounts.find((a) => a.id === accountId)?.calendarEvents.find((e) => e.id === event.id) ?? event;
       handleSaveEvent({
         ...stored,
-        attendees: stored.attendees?.map((a) => (ownAddresses.includes(a.email.toLowerCase()) ? { ...a, status: partstat } : a)),
-      }, { notify: false });
+        attendees: stored.attendees?.map((a) => (own.includes(a.email.toLowerCase()) ? { ...a, status: partstat } : a)),
+      }, { notify: false, accountId });
       showToast(t(`invite.replySent.${response}`, { organizer: organizer ?? event.organizer?.email ?? '' }));
     } catch (err) {
       console.error('Failed to send invitation reply:', err);
@@ -2538,19 +2549,26 @@
     fireToggleStar(activeAccountId, email.id, newVal);
   }
 
+  // Pin and focus set one value on every message of a conversation row, as star does.
   function handleTogglePin(email: Email) {
-    pushUndo({ view: 'mail', action: 'togglePin', emailId: email.id, prevIsPinned: email.isPinned }, `${email.isPinned ? 'Unpinned' : 'Pinned'} — Ctrl+Z to undo`);
+    const members = expandThreads([email]);
+    const newVal = !members.some((e) => e.isPinned);
+    const entries: MailSingleUndo[] = members.map((e) => ({ view: 'mail', action: 'togglePin', emailId: e.id, prevIsPinned: e.isPinned }));
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, `${newVal ? 'Pinned' : 'Unpinned'} — Ctrl+Z to undo`);
     // Local-only: optimistic update is appropriate; the echo will redundantly confirm.
-    const newVal = !email.isPinned;
-    emails = emails.map((e) => (e.id === email.id ? { ...e, isPinned: newVal } : e));
-    fireTogglePinned(email.id, newVal);
+    const ids = new Set(members.map((e) => e.id));
+    emails = emails.map((e) => (ids.has(e.id) ? { ...e, isPinned: newVal } : e));
+    members.forEach((e) => fireTogglePinned(e.id, newVal));
   }
 
   function handleToggleFocused(email: Email) {
-    pushUndo({ view: 'mail', action: 'toggleFocused', emailId: email.id, prevIsFocused: email.isFocused ?? true }, 'Focus toggled — Ctrl+Z to undo');
+    const members = expandThreads([email]);
     const newVal = !(email.isFocused ?? true);
-    emails = emails.map((e) => (e.id === email.id ? { ...e, isFocused: newVal } : e));
-    fireToggleFocused(email.id, newVal);
+    const entries: MailSingleUndo[] = members.map((e) => ({ view: 'mail', action: 'toggleFocused', emailId: e.id, prevIsFocused: e.isFocused ?? true }));
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, 'Focus toggled — Ctrl+Z to undo');
+    const ids = new Set(members.map((e) => e.id));
+    emails = emails.map((e) => (ids.has(e.id) ? { ...e, isFocused: newVal } : e));
+    members.forEach((e) => fireToggleFocused(e.id, newVal));
   }
 
   /** Strip HTML tags to produce a plain-text preview. Parsed into an inert
@@ -3340,7 +3358,8 @@
     if (ev.error) {
       const [code, detail] = ev.error;
       const cause = t(`invitation.cause.${code}`, { detail, address: detail });
-      const failedText = ev.failed.length > 0 ? t('invitation.notSent', { names: ev.failed.join(', '), cause }) : cause;
+      const notSent = ev.failed.length > 0 ? t('invitation.notSent', { names: ev.failed.join(', '), cause }) : cause;
+      const failedText = ev.retrying?.length ? `${notSent} ${t('invitation.retrying')}` : notSent;
       invitationNotice = { text: [`${ev.title}: ${failedText}`, sent].filter(Boolean).join(' · '), failed: true };
     } else if (sent) {
       invitationNotice = { text: sent, failed: false };
@@ -3348,8 +3367,8 @@
   }
 
   /** `notify: false` files the event without mailing its attendees; `sequence` is a filed invitation's own. */
-  function handleSaveEvent(event: CalendarEvent, opts: { notify?: boolean; sequence?: number } = {}) {
-    const acct = accounts.find((a) => a.id === activeAccountId);
+  function handleSaveEvent(event: CalendarEvent, opts: { notify?: boolean; sequence?: number; dtstamp?: string | null; accountId?: string | null } = {}) {
+    const acct = accounts.find((a) => a.id === (opts.accountId ?? activeAccountId));
     if (!acct) return;
 
     const existing = acct.calendarEvents.findIndex((e) => e.id === event.id);
@@ -3367,8 +3386,8 @@
       attendees: event.attendees ?? [], recurrence: event.recurrence,
       isOnlineMeeting: event.isOnlineMeeting ?? false,
       meetingUrl: event.meetingUrl, alertMinutes: event.alertMinutes,
-      organizer: foreignOrganizer(event.organizer), uid: event.uid,
-      notify: opts.notify, sequence: opts.sequence,
+      organizer: foreignOrganizer(event.organizer, addressesOf(acct.id)), uid: event.uid,
+      notify: opts.notify, sequence: opts.sequence, sourceTzid: event.sourceTzid, dtstamp: opts.dtstamp,
     });
   }
 
@@ -3875,6 +3894,7 @@
       invite={card.invite}
       categories={writableCategories}
       inCalendar={!!existing}
+      canRemove={!!existing && cancellationApplies(card.invite, existing, card.from, ownAddresses)}
       savedStatus={myStatus(existing?.attendees)}
       onRespond={handleRespondInvite}
       onRemove={handleRemoveCancelled}

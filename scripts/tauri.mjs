@@ -33,10 +33,7 @@ function collectInstallers(bundleDir, home = homedir(), platform = process.platf
   const { version } = JSON.parse(readFileSync("package.json", "utf8"));
   const target = join(projects, "Installers");
   mkdirSync(target, { recursive: true });
-  const files = [
-    join("nsis", `simple-mail_${version}_x64-setup.exe`),
-    join("msi", `simple-mail_${version}_x64_en-US.msi`),
-  ];
+  const files = [join("nsis", `simple-mail_${version}_x64-setup.exe`)];
   const names = files.map((f) => f.split(/[\\/]/).pop());
   for (const old of readdirSync(target)) {
     if (/^simple-mail_.+\.(exe|msi)$/i.test(old) && !names.includes(old)) {

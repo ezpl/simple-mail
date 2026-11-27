@@ -133,7 +133,10 @@ function deferImageLoading(html: string): string {
 
 // A meta refresh navigates the pane to a page the mail's CSP does not cover.
 function stripNavigation(html: string): string {
-  return html.replace(/<meta\b[^>]*>/gi, '');
+  // Repeated until nothing changes: removing one tag can splice another together.
+  let prev: string;
+  do { prev = html; html = html.replace(/<meta\b[^>]*>/gi, ''); } while (html !== prev);
+  return html;
 }
 
 /** Does the mail reference images or other resources on a remote server? */

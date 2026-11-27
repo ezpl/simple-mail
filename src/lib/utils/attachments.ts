@@ -102,7 +102,11 @@ const ARCHIVE_MIME_TYPES: ReadonlySet<string> = new Set([
 export function getExtension(filename: string): string {
   // Same normalisation as the Rust side: Windows drops trailing dots and
   // spaces, and `:` starts an alternate data stream.
-  const name = (filename.split(/[\\/]/).pop() ?? '').split(':')[0].replace(/[.\s]+$/, '');
+  const base = (filename.split(/[\\/]/).pop() ?? '').split(':')[0];
+  // A walk back rather than a regex trim, which is quadratic on a long run of spaces or dots.
+  let end = base.length;
+  while (end > 0 && (base[end - 1] === '.' || /\s/.test(base[end - 1]))) end--;
+  const name = base.slice(0, end);
   const idx = name.lastIndexOf('.');
   if (idx < 0) return '';
   return name.slice(idx + 1).toLowerCase().trim();

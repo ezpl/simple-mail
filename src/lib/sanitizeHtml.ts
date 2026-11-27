@@ -12,10 +12,12 @@ export interface SanitizeOptions {
 
 const INERT_PREFIX = 'data-remote-';
 
-// Elements whose whole content is dropped, not just the tags.
-const RE_DROP_BLOCK_G = /<(script|style|title|head|iframe|object|embed|noscript|template|textarea|select|xmp|noembed|noframes|svg|math)(?=[\s/>])[\s\S]*?(?:<\/\1\s*>|$)/gi;
-const RE_COMMENT_G = /<!--[\s\S]*?(?:-->|$)|<![^>]*>|<\?[^>]*>/g;
-const RE_TAG_G = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+// Elements whose whole content is dropped, not just the tags. Not head (its end tag is optional)
+// nor embed (void): either would swallow the rest of the mail.
+const RE_DROP_BLOCK_G = /<(script|style|title|iframe|object|noscript|template|textarea|select|xmp|noembed|noframes|svg|math)(?=[\s/>])[\s\S]*?(?:<\/\1\s*>|$)/gi;
+// `<` is excluded inside tags and bogus comments, so an unclosed one fails at once instead of rescanning.
+const RE_COMMENT_G = /<!--[\s\S]*?(?:-->|$)|<![^<>]*>|<\?[^<>]*>/g;
+const RE_TAG_G = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:[^>"'<]|"[^"]*"|'[^']*')*)>/g;
 const RE_ATTR_G = /([^\s"'>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'=<>`]+))?/g;
 
 const ALLOWED_TAGS = new Set((

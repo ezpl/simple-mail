@@ -13,7 +13,7 @@
     weekdayNames,
     weekNumber,
   } from '$lib/utils';
-  import { draggedStartMinutes, endAfterStartChange, minutesAtY, oneHourFrom } from '$lib/calendarTime';
+  import { draggedStartMinutes, endAfterStartChange, minutesAtY, oneHourFrom, occurrenceInZone } from '$lib/calendarTime';
   import { clockNow, clockToday } from '$lib/clock.svelte';
   import { flushSync, untrack } from 'svelte';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
@@ -348,8 +348,9 @@
     }
 
     const duration = event.end.getTime() - event.start.getTime();
-    const instStart = new Date(targetDate);
-    instStart.setHours(base.getHours(), base.getMinutes(), base.getSeconds(), 0);
+    const local = new Date(targetDate);
+    local.setHours(base.getHours(), base.getMinutes(), base.getSeconds(), 0);
+    const instStart = event.isAllDay ? local : occurrenceInZone(local, base, event.sourceTzid);
     const instEnd = new Date(instStart.getTime() + duration);
 
     return { ...event, start: instStart, end: instEnd };
@@ -700,12 +701,14 @@
   }
 
   // Auto-scroll Day/Week view to earliest event or 6 AM (minus 15 min gap)
+  let lastAutoScroll = '';
   $effect(() => {
     if (!timeGridScrollEl || viewMode === 'month') return;
 
-    // Access reactive deps
+    // Track the view, the dates and the stored events only: a drag's state must not scroll the grid.
     const days = viewMode === 'day' ? [currentDate] : weekDays;
-    const dayEvents = days.flatMap((d) => getEventsForDay(d));
+    void events; void visibleCategories;
+    const dayEvents = untrack(() => days.flatMap((d) => getEventsForDay(d)));
 
     // Earliest event start in minutes from midnight
     let earliestMinutes = 6 * 60; // default 6:00 AM
@@ -717,6 +720,10 @@
     // Subtract 15 min gap, clamp to 0
     const scrollMinutes = Math.max(0, earliestMinutes - 15);
     const scrollPx = (scrollMinutes / 60) * HOUR_HEIGHT;
+    // A save that leaves the target unchanged keeps the user's own scroll position.
+    const key = `${viewMode}|${days[0]?.toDateString()}|${scrollPx}`;
+    if (key === lastAutoScroll) return;
+    lastAutoScroll = key;
 
     // Use tick-like delay so DOM is ready
     requestAnimationFrame(() => {
@@ -746,6 +753,13 @@
     evStartTime = v;
     evEndDays = Math.floor(end / 1440);
     evEndTime = fromMinutes(end % 1440);
+  }
+
+  /** Within a span under a day, an end time before the start falls on the next day, any other on the start day. */
+  function setEndTime(v: string) {
+    const start = toMinutes(evStartTime);
+    if (evEndDays * 1440 + toMinutes(evEndTime) - start < 1440) evEndDays = toMinutes(v) < start ? 1 : 0;
+    evEndTime = v;
   }
 
   let evEndDate = $derived.by(() => {
@@ -1045,7 +1059,10 @@
     const [sh, sm] = evStartTime.split(':').map(Number);
     const [eh, em] = evEndTime.split(':').map(Number);
     const start = new Date(y, m - 1, d, evIsAllDay ? 0 : sh, evIsAllDay ? 0 : sm);
-    const end = new Date(y, m - 1, d + evEndDays, evIsAllDay ? 23 : eh, evIsAllDay ? 59 : em);
+    // An all-day event whose timed end was midnight ends on the day before.
+    const endDays = evIsAllDay && evEndDays > 0 && eh === 0 && em === 0 ? evEndDays - 1 : evEndDays;
+    const end = new Date(y, m - 1, d + endDays, evIsAllDay ? 23 : eh, evIsAllDay ? 59 : em);
+    if (end < start) { document.getElementById('ev-end')?.focus(); return; }
     const cat = categories.find((c) => c.id === evCalendarId);
 
     // Auto-set yearly recurrence for birthday/anniversary calendars
@@ -1751,6 +1768,9 @@
                 {t('calendar.allDay')} — {formatRegional(selectedEvent.start, { weekday: 'long', month: 'long', day: 'numeric' })}
               {:else}
                 {formatRegional(selectedEvent.start, { weekday: 'short', month: 'short', day: 'numeric' })}, {formatTimeRange(selectedEvent.start, selectedEvent.end)}
+                {#if selectedEvent.sourceTzid && selectedEvent.sourceTzid !== Intl.DateTimeFormat().resolvedOptions().timeZone}
+                  <br />{t('invite.zoneNote', { zone: selectedEvent.sourceTzid })}
+                {/if}
               {/if}
             </span>
           </div>
@@ -1870,7 +1890,7 @@
             </div>
             <div class="ev-field ev-field-half">
               <label class="ev-label" for="ev-end">{t('calendar.end')}{#if evEndDays > 0 && evEndDate}{` · ${formatShortDate(evEndDate)}`}{/if}</label>
-              <TimePicker id="ev-end" bind:value={evEndTime} durationFrom={evEndDays === 0 ? toMinutes(evStartTime) : undefined} />
+              <TimePicker id="ev-end" bind:value={() => evEndTime, setEndTime} durationFrom={evEndDays === 0 ? toMinutes(evStartTime) : undefined} />
             </div>
           </div>
         {/if}

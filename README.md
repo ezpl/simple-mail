@@ -136,7 +136,7 @@ npm run tauri dev
 npm run tauri build
 ```
 
-The production binary and installer are output to `src-tauri/target/release/bundle/`. Build output installers are copied to `Nextcloud\Projects\Installers\simple-mail`. The Windows setup program is built from `src-tauri/windows/installer.nsi`, a copy of the tauri-cli 2.11.4 NSIS template with one edit, marked `simple-mail:`, that skips the uninstall choice; after a Tauri tool upgrade the copy is compared with the stock template.
+The production binary and installer are output to `src-tauri/target/release/bundle/`. After `npm run tauri build`, only the NSIS setup is copied to `Nextcloud\Projects\Installers\`, and every older simple-mail installer there, MSI included, is deleted. The Windows setup program is built from `src-tauri/windows/installer.nsi`, a copy of the tauri-cli 2.11.4 NSIS template with edits marked `simple-mail:`: an MSI copy is removed without asking, an NSIS installation is upgraded without the uninstall choice, and an MSI removal is judged by its exit code; after a Tauri tool upgrade the copy is compared with the stock template.
 
 ## Credential Storage
 

@@ -8,6 +8,7 @@
 
 import type { CalendarEvent } from '$lib/types';
 import { formatTime } from '$lib/utils';
+import { occurrenceInZone } from '$lib/calendarTime';
 
 interface AlertEntry {
   eventId: string;       // base event id
@@ -167,8 +168,9 @@ function expandRecurringInstances(event: CalendarEvent, startMs: number, endMs: 
       const excluded = rec.exdates?.includes(dateStr);
 
       if (!excluded) {
-        const instStart = new Date(curDate);
-        instStart.setHours(base.getHours(), base.getMinutes(), base.getSeconds(), 0);
+        const local = new Date(curDate);
+        local.setHours(base.getHours(), base.getMinutes(), base.getSeconds(), 0);
+        const instStart = event.isAllDay ? local : occurrenceInZone(local, base, event.sourceTzid);
         const alertTime = instStart.getTime() - alertLead;
 
         if (alertTime > startMs && instStart.getTime() <= recEnd) {

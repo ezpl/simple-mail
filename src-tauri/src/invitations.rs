@@ -168,19 +168,22 @@ fn has_break(s: &str) -> bool {
     s.contains('\r') || s.contains('\n')
 }
 
-/// Every recipient must be a valid address, and no name, address or title may carry a line break
-/// (a header injection). One bad entry refuses the whole send.
-pub fn check(title: &str, organizer: &(String, String), recipients: &[(String, String)]) -> Result<(), Refusal> {
+/// No name, address or title may carry a line break (a header injection), and the organiser must be
+/// a valid address; either refuses the whole send. Returns the recipients whose address is invalid,
+/// who are left out while the others are sent to.
+pub fn check(title: &str, organizer: &(String, String), recipients: &[(String, String)]) -> Result<Vec<(String, String)>, Refusal> {
     if has_break(title) { return Err(Refusal::LineBreak(title.replace(['\r', '\n'], " "))); }
     for (name, email) in std::iter::once(organizer).chain(recipients) {
         if has_break(name) || has_break(email) {
             return Err(Refusal::LineBreak(format!("{} {}", name, email).replace(['\r', '\n'], " ")));
         }
-        if email.trim().parse::<lettre::Address>().is_err() {
-            return Err(Refusal::InvalidAddress(email.trim().to_string()));
-        }
     }
-    Ok(())
+    if !valid(&organizer.1) { return Err(Refusal::InvalidAddress(organizer.1.trim().to_string())); }
+    Ok(recipients.iter().filter(|a| !valid(&a.1)).cloned().collect())
+}
+
+fn valid(email: &str) -> bool {
+    email.trim().parse::<lettre::Address>().is_ok()
 }
 
 pub fn html_escape(s: &str) -> String {
@@ -254,13 +257,24 @@ pub fn compose(kind: Kind, event: &ParsedEvent, meeting_url: Option<&str>, texts
     Ok(Outgoing { kind, to: to.to_vec(), raw: message.formatted() })
 }
 
-/// Every message a plan needs, or the refusal that stops all of them.
+/// The messages a plan needs, and the recipients left out for an invalid address.
+#[derive(Debug)]
+pub struct Prepared {
+    pub msgs: Vec<Outgoing>,
+    pub invalid: Vec<(String, String)>,
+}
+
+/// Every message a plan needs, or the refusal that stops all of them. An invalid recipient address
+/// leaves out that recipient only.
 pub fn prepare(event: &ParsedEvent, meeting_url: Option<&str>, plan: &Plan, texts: &InvitationTexts,
-               organizer: &(String, String)) -> Result<Result<Vec<Outgoing>, Refusal>> {
+               organizer: &(String, String)) -> Result<Result<Prepared, Refusal>> {
     let everyone: Vec<_> = plan.invite.iter().chain(&plan.update).chain(&plan.cancel).cloned().collect();
-    if let Err(r) = check(&event.summary, organizer, &everyone) {
-        return Ok(Err(r));
-    }
+    let invalid = match check(&event.summary, organizer, &everyone) {
+        Ok(invalid) => invalid,
+        Err(r) => return Ok(Err(r)),
+    };
+    let keep = |list: &[(String, String)]| list.iter().filter(|a| valid(&a.1)).cloned().collect::<Vec<_>>();
+    let plan = Plan { invite: keep(&plan.invite), update: keep(&plan.update), cancel: keep(&plan.cancel), bump: plan.bump, moved: plan.moved };
     let mut out = Vec::new();
     if !plan.invite.is_empty() {
         out.push(compose(Kind::Invitation, event, meeting_url, texts, organizer, &plan.invite)?);
@@ -277,7 +291,7 @@ pub fn prepare(event: &ParsedEvent, meeting_url: Option<&str>, plan: &Plan, text
         }
         out.push(compose(Kind::Cancel, &cancelled, meeting_url, texts, organizer, &plan.cancel)?);
     }
-    Ok(Ok(out))
+    Ok(Ok(Prepared { msgs: out, invalid }))
 }
 
 /// The cause of a failed send, as a code the app translates and the server's own words.
@@ -304,6 +318,8 @@ pub struct Report {
     pub cancelled: Vec<String>,
     /// Names (or addresses) of the attendees who were not reached.
     pub failed: Vec<String>,
+    /// Those of `failed` whose message is kept and sent again with the outbox.
+    pub retrying: Vec<String>,
     /// (code, detail): invalidAddress, lineBreak, notConfigured, unreachable, rejected, failed.
     pub error: Option<(String, String)>,
 }
@@ -321,37 +337,143 @@ impl Report {
         Report { failed: everyone.iter().map(label).collect(), error: Some(error), ..Report::default() }
     }
 
+    /// The recipients left out for an invalid address, added to this report.
+    pub fn add_invalid(&mut self, invalid: &[(String, String)]) {
+        if let Some(first) = invalid.first() {
+            self.failed.extend(invalid.iter().map(label));
+            self.error = Some(("invalidAddress".into(), first.1.trim().to_string()));
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.invited.is_empty() && self.updated.is_empty() && self.cancelled.is_empty() && self.failed.is_empty() && self.error.is_none()
     }
 }
 
-/// Send each message; returns the report and the messages that went out.
-pub async fn deliver(settings: Option<&MailServerSettings>, from_email: &str, outgoing: Vec<Outgoing>) -> (Report, Vec<Outgoing>) {
+/// What one delivery did with one message: who got it, and who is to be tried again.
+#[derive(Debug)]
+pub struct Delivery {
+    pub msg: Outgoing,
+    pub delivered: Vec<(String, String)>,
+    pub pending: Vec<(String, String)>,
+}
+
+fn permanent(e: &anyhow::Error) -> bool {
+    e.chain().find_map(|c| c.downcast_ref::<lettre::transport::smtp::Error>()).is_some_and(|s| s.is_permanent())
+}
+
+/// Send each message to each recipient on an envelope of its own, so one refused address keeps
+/// nobody else from getting it. A recipient refused for good is reported; any other failure is pending.
+pub async fn deliver(settings: Option<&MailServerSettings>, from_email: &str, outgoing: Vec<Outgoing>) -> (Report, Vec<Delivery>) {
     let mut report = Report::default();
-    let mut sent = Vec::new();
+    let mut out = Vec::new();
     for msg in outgoing {
-        let to: Vec<String> = msg.to.iter().map(|a| a.1.trim().to_string()).collect();
-        let result = match settings {
-            Some(s) => crate::smtp_client::send_raw(s, from_email, &to, &msg.raw).await,
-            None => Err(anyhow::anyhow!("no outgoing mail server")),
-        };
-        match result {
-            Ok(()) => {
-                let names = msg.to.iter().map(label);
-                match msg.kind {
-                    Kind::Invitation => report.invited.extend(names),
-                    Kind::Update => report.updated.extend(names),
-                    Kind::Cancel => report.cancelled.extend(names),
+        let mut delivered = Vec::new();
+        let mut pending = Vec::new();
+        for a in &msg.to {
+            let result = match settings {
+                Some(s) => crate::smtp_client::send_raw(s, from_email, &[a.1.trim().to_string()], &msg.raw).await,
+                None => Err(anyhow::anyhow!("no outgoing mail server")),
+            };
+            match result {
+                Ok(()) => {
+                    match msg.kind {
+                        Kind::Invitation => report.invited.push(label(a)),
+                        Kind::Update => report.updated.push(label(a)),
+                        Kind::Cancel => report.cancelled.push(label(a)),
+                    }
+                    delivered.push(a.clone());
                 }
-                sent.push(msg);
-            }
-            Err(e) => {
-                log::warn!("Meeting {:?} not sent to {} recipient(s): {:#}", msg.kind, to.len(), e);
-                report.failed.extend(msg.to.iter().map(label));
-                report.error = Some(if settings.is_none() { ("notConfigured".into(), String::new()) } else { classify(&e) });
+                Err(e) => {
+                    log::warn!("Meeting {:?} not sent to one recipient: {:#}", msg.kind, e);
+                    report.failed.push(label(a));
+                    if !permanent(&e) {
+                        report.retrying.push(label(a));
+                        pending.push(a.clone());
+                    }
+                    report.error = Some(if settings.is_none() { ("notConfigured".into(), String::new()) } else { classify(&e) });
+                }
             }
         }
+        out.push(Delivery { msg, delivered, pending });
     }
-    (report, sent)
+    (report, out)
+}
+
+// Delivery record: undelivered recipients are kept in `invitation_outbox` and retried with the outbox;
+// a later message about the same meeting replaces it for its recipients, so nobody gets an outdated one.
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self { Kind::Invitation => "invitation", Kind::Update => "update", Kind::Cancel => "cancel" }
+    }
+    pub fn parse(s: &str) -> Option<Kind> {
+        match s { "invitation" => Some(Kind::Invitation), "update" => Some(Kind::Update), "cancel" => Some(Kind::Cancel), _ => None }
+    }
+}
+
+/// One kept message and the recipients it has not reached.
+#[derive(Debug, Clone)]
+pub struct Queued {
+    pub id: String,
+    pub event_id: String,
+    pub title: String,
+    pub kind: Kind,
+    pub from_email: String,
+    pub pending: Vec<(String, String)>,
+    pub raw: Vec<u8>,
+    /// A copy is already in Sent.
+    pub copied: bool,
+}
+
+/// Keep `raw` for the recipients in `pending`; nothing is kept when there are none.
+#[allow(clippy::too_many_arguments)]
+pub fn queue(conn: &rusqlite::Connection, account_id: &str, event_id: &str, title: &str, from_email: &str,
+             kind: Kind, pending: &[(String, String)], raw: &[u8], copied: bool) -> Result<()> {
+    if pending.is_empty() { return Ok(()); }
+    conn.execute(
+        "INSERT INTO invitation_outbox (id, account_id, event_id, title, kind, from_email, pending, raw, copied)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        rusqlite::params![uuid::Uuid::new_v4().to_string(), account_id, event_id, title, kind.as_str(), from_email,
+                          serde_json::to_string(pending)?, raw, copied as i32],
+    )?;
+    Ok(())
+}
+
+/// Every kept message of the account, oldest first.
+pub fn queued(conn: &rusqlite::Connection, account_id: &str) -> Vec<Queued> {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT id, event_id, title, kind, from_email, pending, raw, copied FROM invitation_outbox
+         WHERE account_id = ?1 ORDER BY created_at, rowid",
+    ) else { return Vec::new() };
+    let rows = stmt.query_map(rusqlite::params![account_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, Vec<u8>>(6)?, r.get::<_, i32>(7)?))
+    });
+    let Ok(rows) = rows else { return Vec::new() };
+    rows.filter_map(|r| r.ok()).filter_map(|(id, event_id, title, kind, from_email, pending, raw, copied)| {
+        Some(Queued { id, event_id, title, kind: Kind::parse(&kind)?, from_email,
+                      pending: serde_json::from_str(&pending).ok()?, raw, copied: copied != 0 })
+    }).collect()
+}
+
+/// Record who a kept message still has to reach; one with nobody left is removed.
+pub fn set_pending(conn: &rusqlite::Connection, id: &str, pending: &[(String, String)], copied: bool) -> Result<()> {
+    if pending.is_empty() {
+        conn.execute("DELETE FROM invitation_outbox WHERE id = ?1", rusqlite::params![id])?;
+    } else {
+        conn.execute("UPDATE invitation_outbox SET pending = ?2, copied = ?3 WHERE id = ?1",
+                     rusqlite::params![id, serde_json::to_string(pending)?, copied as i32])?;
+    }
+    Ok(())
+}
+
+/// A newer message about `event_id` goes to `recipients`: they are taken off every older kept one.
+pub fn supersede(conn: &rusqlite::Connection, account_id: &str, event_id: &str, recipients: &[(String, String)]) -> Result<()> {
+    let newer: HashSet<String> = recipients.iter().map(|a| a.1.trim().to_lowercase()).collect();
+    for q in queued(conn, account_id).into_iter().filter(|q| q.event_id == event_id) {
+        let left: Vec<_> = q.pending.iter().filter(|a| !newer.contains(&a.1.trim().to_lowercase())).cloned().collect();
+        if left.len() != q.pending.len() { set_pending(conn, &q.id, &left, q.copied)?; }
+    }
+    Ok(())
 }

@@ -368,8 +368,14 @@ Function PageLeaveReinstall
 
     ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|} ; ExecWait failed, set fake exit code
 
-    ${If} $0 <> 0
-    ${OrIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    ; simple-mail: an MSI removal is judged by its exit code alone, since $INSTDIR may be an NSIS copy's folder.
+    StrCpy $R5 0
+    ${IfThen} $0 <> 0 ${|} StrCpy $R5 1 ${|}
+    ${If} $WixMode <> 1
+    ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+      StrCpy $R5 1
+    ${EndIf}
+    ${If} $R5 = 1
       ; User cancelled wix uninstaller? return to select un/reinstall page
       ${If} $WixMode = 1
       ${AndIf} $0 = 1602

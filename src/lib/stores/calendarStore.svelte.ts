@@ -34,6 +34,8 @@ export interface CalendarInvitationResultEvent {
   updated: string[];
   cancelled: string[];
   failed: string[];
+  /** Those of `failed` whose message is sent again with the outbox. */
+  retrying?: string[];
   /** [code, detail]: invalidAddress, lineBreak, notConfigured, unreachable, rejected, failed. */
   error: [string, string] | null;
 }
@@ -134,6 +136,9 @@ export interface SaveCalendarEventArgs {
   notify?: boolean;
   /** The SEQUENCE a filed invitation carried. */
   sequence?: number;
+  /** The organiser's time zone and a filed invitation's DTSTAMP; absent keeps the stored ones. */
+  sourceTzid?: string;
+  dtstamp?: string | null;
 }
 
 export function fireSaveCalendarEvent(args: SaveCalendarEventArgs): void {
@@ -158,6 +163,8 @@ export function fireSaveCalendarEvent(args: SaveCalendarEventArgs): void {
     uid: args.uid ?? null,
     notify: args.notify ?? null,
     sequence: args.sequence ?? null,
+    sourceTzid: args.sourceTzid ?? null,
+    dtstamp: args.dtstamp ?? null,
     texts: invitationTexts({ start: new Date(args.start), end: new Date(args.end), isAllDay: args.isAllDay, recurrence: args.recurrence as CalendarEvent['recurrence'] }),
   }).catch((err) => {
     console.error('save_calendar_event rejected:', err);

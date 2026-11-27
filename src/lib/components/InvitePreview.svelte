@@ -19,6 +19,8 @@
     savedStatus?: string;
     /** The meeting is in the calendar (matched by UID). */
     inCalendar?: boolean;
+    /** The cancellation comes from the stored meeting's organiser and names its occurrence. */
+    canRemove?: boolean;
     onRespond: (response: 'accepted' | 'declined' | 'tentative', calendarId: string) => void;
     /** Take a cancelled meeting out of the calendar. */
     onRemove: () => void;
@@ -27,7 +29,7 @@
     sending?: boolean;
   }
 
-  let { invite, categories, savedStatus, inCalendar = false, onRespond, onRemove, onSaveAs, sending = false }: Props = $props();
+  let { invite, categories, savedStatus, inCalendar = false, canRemove = false, onRespond, onRemove, onSaveAs, sending = false }: Props = $props();
 
   // An RSVP needs a meeting request and someone to send the answer to.
   let canRespond = $derived(invite.method === 'REQUEST' && !!invite.organizer);
@@ -110,10 +112,10 @@
   {/if}
 
   {#if invite.method === 'CANCEL'}
-    <p class="invite-note">{inCalendar ? t('invite.cancelledNote') : t('invite.notInCalendar')}</p>
+    <p class="invite-note">{!inCalendar ? t('invite.notInCalendar') : canRemove ? t('invite.cancelledNote') : t('invite.cancelNotMatching')}</p>
     <div class="invite-actions">
       <button class="invite-btn" onclick={onSaveAs}>{t('readingPane.attachSaveAs')}</button>
-      {#if inCalendar}
+      {#if inCalendar && canRemove}
         <button class="invite-btn invite-btn-primary" onclick={onRemove}>{t('invite.removeFromCalendar')}</button>
       {/if}
     </div>
