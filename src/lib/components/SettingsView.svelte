@@ -893,7 +893,9 @@
   });
 
   $effect(() => {
-    if (requireAccount && accounts.length === 0 && !showAddForm) {
+    // An added account is selected before it arrives back from the backend;
+    // reopening the add form then would wipe the setup's second step.
+    if (requireAccount && accounts.length === 0 && !showAddForm && !selectedAccountId) {
       openAddForm();
     }
   });

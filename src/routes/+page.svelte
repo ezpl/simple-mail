@@ -1930,7 +1930,8 @@
       const next = [...accounts, merged];
       accounts = next;
       applyAccountState(merged.id, next);
-      requireAccountSetup = false;
+      // A new account still needs its servers; setup ends when they are saved.
+      if (isAccountFullyConfigured(merged)) requireAccountSetup = false;
     }
   }
 
@@ -3287,10 +3288,9 @@
   }
 
   async function handleCompleteRequiredSetup() {
-    const active = accounts.find((account) => account.id === activeAccountId);
-    if (!active || !isAccountFullyConfigured(active)) {
-      return;
-    }
+    // Settings calls this only after complete server details were saved; the
+    // saved echo can arrive after the save returns, so it is not waited for.
+    if (!accounts.some((account) => account.id === activeAccountId)) return;
     requireAccountSetup = false;
     showSettings = false;
   }
