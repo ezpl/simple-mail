@@ -603,15 +603,20 @@
     return 'none';
   }
 
-  // Propagate a username value downward to fields that are empty or were previously
+  // Propagate a value downward to fields that are empty or were previously
   // auto-filled (i.e. still hold the same value — user hasn't customised them yet).
-  type UsernameField = 'smtpUsername' | 'calDavUsername' | 'cardDavUsername';
+  type FollowingField = 'smtpServer' | 'smtpPassword' | 'smtpUsername' | 'calDavUsername' | 'cardDavUsername';
+
+  /** SMTP server still empty or still following the typed IMAP server, so discovery may replace it. */
+  function smtpServerUnset(): boolean {
+    return !accountForm.smtpServer.trim() || accountForm.smtpServer === (lastPropagated.incomingServer ?? '');
+  }
 
   // Track the last value we propagated from each source so we can detect
   // whether a downstream field was manually edited or is still "following".
   let lastPropagated: Record<string, string> = {};
 
-  function propagateUsername(newVal: string, sourceKey: string, ...fields: UsernameField[]) {
+  function propagateField(newVal: string, sourceKey: string, ...fields: FollowingField[]) {
     const prev = lastPropagated[sourceKey] ?? '';
     for (const f of fields) {
       const cur = accountForm[f];
@@ -661,7 +666,7 @@
     }
     accountForm.incomingSecurity = hit.incomingSecurity;
 
-    if (!accountForm.smtpServer.trim()) {
+    if (smtpServerUnset()) {
       accountForm.smtpServer = hit.smtpHost;
     }
     if (!hasValidPort(accountForm.smtpPort)) {
@@ -722,7 +727,7 @@
     }
 
     if (smtp) {
-      if (!accountForm.smtpServer.trim()) {
+      if (smtpServerUnset()) {
         accountForm.smtpServer = smtp.hostname;
         changed = true;
       }
@@ -2298,7 +2303,7 @@
               </label>
               <label class="form-row">
                 <span class="form-label">{t('settings.server')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.incomingServer} oninput={queueAutoDiscover} placeholder={accountForm.protocol === 'imap' ? 'imap.example.com' : 'pop.example.com'} />
+                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.incomingServer} oninput={() => { propagateField(accountForm.incomingServer, 'incomingServer', 'smtpServer'); queueAutoDiscover(); }} placeholder={accountForm.protocol === 'imap' ? 'imap.example.com' : 'pop.example.com'} />
               </label>
               <div class="form-row-inline">
                 <label class="form-row" style="flex:1">
@@ -2317,7 +2322,7 @@
               {/if}
               <label class="form-row">
                 <span class="form-label">{t('settings.username')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.incomingUsername} oninput={() => { queueAutoDiscover(); propagateUsername(accountForm.incomingUsername, 'imap', 'smtpUsername', 'calDavUsername', 'cardDavUsername'); }} />
+                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.incomingUsername} oninput={() => { queueAutoDiscover(); propagateField(accountForm.incomingUsername, 'imap', 'smtpUsername', 'calDavUsername', 'cardDavUsername'); }} />
               </label>
               {#if autodiscoverState !== 'idle'}
                 <div class="autodiscover-note" class:error={autodiscoverState === 'error'}>
@@ -2328,9 +2333,9 @@
                 <span class="form-label">{t('settings.password')}</span>
                 <div class="password-wrapper">
                   {#if showIncomingPassword}
-                    <input autocomplete="off" class="form-input password-input" type="text" bind:value={accountForm.incomingPassword} />
+                    <input autocomplete="off" class="form-input password-input" type="text" bind:value={accountForm.incomingPassword} oninput={() => propagateField(accountForm.incomingPassword, 'incomingPassword', 'smtpPassword')} />
                   {:else}
-                    <input autocomplete="off" class="form-input password-input" type="password" bind:value={accountForm.incomingPassword} />
+                    <input autocomplete="off" class="form-input password-input" type="password" bind:value={accountForm.incomingPassword} oninput={() => propagateField(accountForm.incomingPassword, 'incomingPassword', 'smtpPassword')} />
                   {/if}
                   <button 
                     class="password-toggle" 
@@ -2409,7 +2414,7 @@
               {/if}
               <label class="form-row">
                 <span class="form-label">{t('settings.username')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.smtpUsername} oninput={() => propagateUsername(accountForm.smtpUsername, 'smtp', 'calDavUsername', 'cardDavUsername')} />
+                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.smtpUsername} oninput={() => propagateField(accountForm.smtpUsername, 'smtp', 'calDavUsername', 'cardDavUsername')} />
               </label>
               <label class="form-row">
                 <span class="form-label">{t('settings.password')}</span>
@@ -2446,7 +2451,7 @@
               </label>
               <label class="form-row">
                 <span class="form-label">{t('settings.username')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.calDavUsername} placeholder={accountForm.email || 'username'} oninput={() => propagateUsername(accountForm.calDavUsername, 'caldav', 'cardDavUsername')} />
+                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.calDavUsername} placeholder={accountForm.email || 'username'} oninput={() => propagateField(accountForm.calDavUsername, 'caldav', 'cardDavUsername')} />
               </label>
               <label class="form-row">
                 <span class="form-label">{t('settings.password')}</span>
