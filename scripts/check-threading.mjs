@@ -46,13 +46,25 @@ check('replies to a message that is not stored still join', [
   msg('c', { subject: 'Other', from: 'carol@example.org', references: '<gone@example.org>' }),
 ], [['b', 'c']]);
 
-check('subject fallback strips Re: and Sv: only', [
+check('subject fallback strips reply prefixes, not forward prefixes', [
   msg('a', { subject: 'Plan', day: 1 }),
   msg('b', { subject: 'Re: Plan', from: ME, to: ['bob@example.org'], day: 3 }),
   msg('c', { subject: 'SV: RE: plan', day: 5 }),
+  msg('f', { subject: 'AW: Antw: R: Plan', day: 7 }),
+  msg('g', { subject: 'VS: 回复：答复: 返信: 회신: Plan', day: 8 }),
   msg('d', { subject: 'Fwd: Plan', day: 6 }),
   msg('e', { subject: 'Vs: Plan', day: 6 }),
-], [['a', 'b', 'c'], ['d'], ['e']]);
+  msg('h', { subject: 'WG: Plan', day: 6 }),
+], [['a', 'b', 'c', 'f', 'g'], ['d'], ['e'], ['h']]);
+
+// A header-less message joins every earlier one it shares a participant with, even ones not joined to each other.
+check('a header-less message joins two separate earlier conversations', [
+  msg('a', { subject: 'Plan', from: 'bob@example.org', day: 1 }),
+  msg('b', { subject: 'Re: Plan', from: 'bob@example.org', day: 2, references: '<x@example.org>' }),
+  msg('c', { subject: 'Re: Plan', from: 'bob@example.org', day: 3 }),
+  msg('d', { subject: 'Re: Plan', from: 'bob@example.org', day: 4 }),
+  msg('e', { subject: 'Re: Plan', from: 'eve@example.org', day: 5, references: '<y@example.org>' }),
+], [['a', 'b', 'c', 'd'], ['e']]);
 
 check('subject fallback needs a shared participant, at any age', [
   msg('a', { subject: 'Weekly report', from: 'bob@example.org', day: 1 }),
