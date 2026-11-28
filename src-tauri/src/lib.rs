@@ -2042,34 +2042,17 @@ async fn sync_mail(
     // fire-and-forget and reacts to the event.
     let result: Result<MailSyncResult, String> = async {
     // Load settings from DB (need to clone out because we can't hold the lock across await)
-    let (settings, folders_to_sync) = {
+    let settings = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-        let settings = sync_state::load_mail_settings(&conn, &login::resolve(&conn, &account_id).map_err(|e| e.to_string())?)
+        sync_state::load_mail_settings(&conn, &login::resolve(&conn, &account_id).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| "No mail server settings configured for this account".to_string())?;
-
-        // Determine which IMAP folders to sync
-        let folders: Vec<(String, String)> = conn
-            .prepare("SELECT id, name FROM folders WHERE account_id = ?1")
-            .map_err(|e| e.to_string())?
-            .query_map(rusqlite::params![account_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
-
-        (settings, folders)
+            .ok_or_else(|| "No mail server settings configured for this account".to_string())?
     };
 
     log::info!(
-        "sync_mail [{}]: incoming={}:{} security={}, local folders={}",
-        account_id, settings.incoming_server, settings.incoming_port,
-        settings.incoming_security, folders_to_sync.len()
+        "sync_mail [{}]: incoming={}:{} security={}",
+        account_id, settings.incoming_server, settings.incoming_port, settings.incoming_security
     );
-    for (fid, fname) in &folders_to_sync {
-        log::info!("  local folder: id={} name={}", fid, fname);
-    }
 
     // Connect to IMAP
     let mut session = imap_client::connect(&settings)

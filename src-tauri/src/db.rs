@@ -667,9 +667,9 @@ pub fn insert_local_calendar(conn: &Connection, login_id: &str) -> rusqlite::Res
     )
 }
 
-/// One-time: remove the four placeholder calendars every account used to be
-/// given, keeping any that hold events, then give each login left with no
-/// calendar and no CalDAV its one local calendar.
+/// One-time: remove the four placeholder calendars an older database holds
+/// for each account, keeping any that hold events, then give each login left
+/// with no calendar and no CalDAV its one local calendar.
 fn migrate_drop_placeholder_calendars(conn: &Connection) {
     let already = conn
         .query_row("SELECT value FROM settings WHERE key = 'placeholder_calendars_dropped'", [], |row| row.get::<_, String>(0))

@@ -114,7 +114,6 @@ export interface Folder {
   name: string;
   icon: string;
   isFavorite: boolean;
-  isSystem?: boolean;
   /** Parent folder id for a server subfolder. */
   parentId?: string;
   /** False for a tree node that holds no mail (IMAP \Noselect). */

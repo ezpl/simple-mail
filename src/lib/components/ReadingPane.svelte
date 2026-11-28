@@ -596,7 +596,7 @@
           <button type="button" class="bubble" class:sent={own} class:collapsed={m.isRead} onclick={() => onSelectMessage?.(m)}>
             {#if m.isRead}
               <span class="bubble-line">
-                {#if !continued}<span class="conversation-from">{own ? t('readingPane.you') : senderName(m)}</span>{/if}
+                {#if !continued}<span class="conversation-from">{own ? t('readingPane.sent') : senderName(m)}</span>{/if}
                 <span class="conversation-date">{formatFullDate(m.date)}</span>
                 <span class="conversation-preview">{m.preview}</span>
               </span>

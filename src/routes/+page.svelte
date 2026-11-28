@@ -1283,7 +1283,7 @@
   let activeFolders = $derived.by(() => {
     const list = (activeAccount?.folders ?? []).map((f) => ({ ...f, colour: folderColour(activeAccountId, f.id) }));
     // The Outbox is local to this PC; the server has no such folder.
-    const outbox = { id: 'outbox', name: t('folders.outbox'), icon: 'outbox', isFavorite: false, isSystem: true };
+    const outbox = { id: 'outbox', name: t('folders.outbox'), icon: 'outbox', isFavorite: false };
     const after = list.findIndex((f) => f.id === 'drafts');
     return after < 0 ? [...list, outbox] : [...list.slice(0, after + 1), outbox, ...list.slice(after + 1)];
   });
@@ -3504,12 +3504,12 @@
       color: data.color,
       avatarUrl: data.avatarUrl,
       folders: [
-        { id: 'inbox', name: 'Inbox', icon: 'inbox', isFavorite: true, isSystem: true },
-        { id: 'sent', name: 'Sent Items', icon: 'sent', isFavorite: true, isSystem: true },
-        { id: 'drafts', name: 'Drafts', icon: 'drafts', isFavorite: false, isSystem: true },
-        { id: 'archive', name: 'Archive', icon: 'archive', isFavorite: false, isSystem: true },
-        { id: 'deleted', name: 'Deleted Items', icon: 'trash', isFavorite: false, isSystem: true },
-        { id: 'junk', name: 'Junk Email', icon: 'junk', isFavorite: false, isSystem: true },
+        { id: 'inbox', name: 'Inbox', icon: 'inbox', isFavorite: true },
+        { id: 'sent', name: 'Sent Items', icon: 'sent', isFavorite: true },
+        { id: 'drafts', name: 'Drafts', icon: 'drafts', isFavorite: false },
+        { id: 'archive', name: 'Archive', icon: 'archive', isFavorite: false },
+        { id: 'deleted', name: 'Deleted Items', icon: 'trash', isFavorite: false },
+        { id: 'junk', name: 'Junk Email', icon: 'junk', isFavorite: false },
       ],
       emails: [],
       calendarEvents: [],
@@ -3549,41 +3549,6 @@
       accounts = accounts.map((a) => (a.id === accountId ? { ...a, folders } : a));
     } catch (err) {
       syncErrors = [...syncErrors, t('folders.createFailed', { name, error: String(err) })];
-    }
-  }
-
-  function handleRenameFolder(folderId: string) {
-    const acct = accounts.find((a) => a.id === activeAccountId);
-    const folder = acct?.folders.find((f) => f.id === folderId);
-    if (!folder || folder.isSystem !== false) return;
-
-    folderModal = { kind: 'rename', folderId, currentName: folder.name };
-  }
-
-  function commitRenameFolder(folderId: string, nextName: string) {
-    folderModal = null;
-
-    updateActiveAccountFolders((folders) =>
-      folders.map((f) => (f.id === folderId ? { ...f, name: nextName } : f))
-    );
-  }
-
-  function handleDeleteFolder(folderId: string) {
-    const acct = accounts.find((a) => a.id === activeAccountId);
-    const folder = acct?.folders.find((f) => f.id === folderId);
-    if (!folder || folder.isSystem !== false) return;
-
-    folderModal = { kind: 'delete', folderId, folderName: folder.name };
-  }
-
-  function commitDeleteFolder(folderId: string) {
-    folderModal = null;
-
-    updateActiveAccountFolders((folders) => folders.filter((f) => f.id !== folderId));
-    emails = emails.map((e) => (e.folder === folderId ? { ...e, folder: 'inbox' } : e));
-
-    if (activeFolder === folderId) {
-      handleSelectFolder('inbox');
     }
   }
 
@@ -3840,8 +3805,6 @@
   // Folder modal state
   type FolderModalState =
     | { kind: 'create'; parent: string }
-    | { kind: 'rename'; folderId: string; currentName: string }
-    | { kind: 'delete'; folderId: string; folderName: string }
     | { kind: 'empty'; folderId: string; folderName: string }
     | null;
   let folderModal = $state<FolderModalState>(null);
@@ -3963,8 +3926,6 @@
                 onSelectFolder={handleSelectFolder}
                 {unreadCounts}
                 onCreateFolder={handleCreateFolder}
-                onRenameFolder={handleRenameFolder}
-                onDeleteFolder={handleDeleteFolder}
                 onToggleFolderFavorite={handleToggleFolderFavorite}
                 onEmptyFolder={handleEmptyFolder}
                 onSetFolderColour={(id: string, colour: FolderColour | null) => setFolderColour(activeAccountId, id, colour)}
@@ -4189,29 +4150,6 @@
     placeholder={t('folders.folderName')}
     confirmLabel={t('folders.create')}
     onSubmit={(name) => commitCreateFolder(parent, name)}
-    onCancel={() => (folderModal = null)}
-  />
-{:else if folderModal?.kind === 'rename'}
-  {@const renameId = folderModal.folderId}
-  <FolderModal
-    kind="prompt"
-    title="Rename folder"
-    placeholder="Folder name"
-    initialValue={folderModal.currentName}
-    confirmLabel="Rename"
-    onSubmit={(name) => commitRenameFolder(renameId, name)}
-    onCancel={() => (folderModal = null)}
-  />
-{:else if folderModal?.kind === 'delete'}
-  {@const deleteId = folderModal.folderId}
-  {@const deleteName = folderModal.folderName}
-  <FolderModal
-    kind="confirm"
-    title="Delete folder"
-    message={`Are you sure you want to delete "${deleteName}"? Emails in this folder will be moved to Inbox.`}
-    confirmLabel="Delete"
-    dangerConfirm={true}
-    onSubmit={() => commitDeleteFolder(deleteId)}
     onCancel={() => (folderModal = null)}
   />
 {:else if folderModal?.kind === 'empty'}

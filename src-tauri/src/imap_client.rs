@@ -463,11 +463,7 @@ pub async fn sync_folder(
         // The delivery headers ride along on this existing FETCH — no extra
         // round trip. See `parse_delivered_to` for why PEEK and why these
         // three fields specifically.
-        let query = if is_gmail {
-            "(UID FLAGS X-GM-LABELS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES THREAD-INDEX DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
-        } else {
-            "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES THREAD-INDEX DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
-        };
+        let query = envelope_query(is_gmail);
 
         log::info!("sync_folder {}/{}: uid_fetch range='{}' query='{}'", account_id, local_folder, range, query);
         let fetches: Vec<Fetch> = session.uid_fetch(&range, query).await?.try_collect().await?;
@@ -476,34 +472,7 @@ pub async fn sync_folder(
 
         for fetch in &fetches {
             if let Some(uid) = fetch.uid {
-                let envelope = parse_envelope(fetch);
-                let thread = parse_thread_headers(fetch);
-                let env = EnvelopeInfo {
-                    uid,
-                    from_name: envelope.0,
-                    from_email: envelope.1,
-                    delivered_to: parse_delivered_to(fetch),
-                    to_list: envelope.2,
-                    cc_list: envelope.3,
-                    reply_to: envelope.4,
-                    message_id: envelope.5,
-                    in_reply_to: thread.0,
-                    references: thread.1,
-                    thread_index: thread.2,
-                    subject: envelope.6,
-                    date: envelope.7,
-                    is_read: has_flag(fetch, Flag::Seen),
-                    is_starred: has_flag(fetch, Flag::Flagged),
-                    is_replied: has_flag(fetch, Flag::Answered),
-                    has_attachment: envelope.8,
-                    preview: String::new(),
-                    body: String::new(),
-                    auth_results: String::new(),
-                    raw_headers: String::new(),
-                    labels: extract_gmail_labels(fetch),
-                    attachments: Vec::new(),
-                };
-                result.new_emails.push(env);
+                result.new_emails.push(envelope_info(uid, fetch));
                 page_count += 1;
 
                 // Log progress for large syncs
@@ -635,11 +604,7 @@ pub async fn sync_folder(
                 }
 
                 // Batch envelope fetch for the missing UIDs.
-                let query = if is_gmail {
-                    "(UID FLAGS X-GM-LABELS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES THREAD-INDEX DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
-                } else {
-                    "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES THREAD-INDEX DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
-                };
+                let query = envelope_query(is_gmail);
                 for (i, chunk) in missing.chunks(100).enumerate() {
                     progress(i * 100, missing.len());
                     let range: Vec<String> = chunk.iter().map(|u| u.to_string()).collect();
@@ -649,33 +614,7 @@ pub async fn sync_folder(
                             let chunk_fetches: Vec<Fetch> = stream.try_collect().await.unwrap_or_default();
                             for fetch in &chunk_fetches {
                                 if let Some(uid) = fetch.uid {
-                                    let envelope = parse_envelope(fetch);
-                                    let thread = parse_thread_headers(fetch);
-                                    result.new_emails.push(EnvelopeInfo {
-                                        uid,
-                                        from_name: envelope.0,
-                                        from_email: envelope.1,
-                                        delivered_to: parse_delivered_to(fetch),
-                                        to_list: envelope.2,
-                                        cc_list: envelope.3,
-                                        reply_to: envelope.4,
-                                        message_id: envelope.5,
-                                        in_reply_to: thread.0,
-                                        references: thread.1,
-                                        thread_index: thread.2,
-                                        subject: envelope.6,
-                                        date: envelope.7,
-                                        is_read: has_flag(fetch, Flag::Seen),
-                                        is_starred: has_flag(fetch, Flag::Flagged),
-                                        is_replied: has_flag(fetch, Flag::Answered),
-                                        has_attachment: envelope.8,
-                                        preview: String::new(),
-                                        body: String::new(),
-                                        auth_results: String::new(),
-                                        raw_headers: String::new(),
-                                        labels: extract_gmail_labels(fetch),
-                                        attachments: Vec::new(),
-                                    });
+                                    result.new_emails.push(envelope_info(uid, fetch));
                                 }
                             }
                         }
@@ -1471,6 +1410,46 @@ fn flag_to_str(flag: &Flag<'_>) -> String {
         Flag::Recent => "\\Recent".to_string(),
         Flag::MayCreate => "\\*".to_string(),
         Flag::Custom(s) => s.to_string(),
+    }
+}
+
+/// The FETCH items for a message's list entry; Gmail adds its labels.
+fn envelope_query(is_gmail: bool) -> &'static str {
+    if is_gmail {
+        "(UID FLAGS X-GM-LABELS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES THREAD-INDEX DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
+    } else {
+        "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES THREAD-INDEX DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
+    }
+}
+
+/// A message's list entry from an `envelope_query` response; body and preview are fetched on demand.
+fn envelope_info(uid: u32, fetch: &Fetch) -> EnvelopeInfo {
+    let envelope = parse_envelope(fetch);
+    let thread = parse_thread_headers(fetch);
+    EnvelopeInfo {
+        uid,
+        from_name: envelope.0,
+        from_email: envelope.1,
+        delivered_to: parse_delivered_to(fetch),
+        to_list: envelope.2,
+        cc_list: envelope.3,
+        reply_to: envelope.4,
+        message_id: envelope.5,
+        in_reply_to: thread.0,
+        references: thread.1,
+        thread_index: thread.2,
+        subject: envelope.6,
+        date: envelope.7,
+        is_read: has_flag(fetch, Flag::Seen),
+        is_starred: has_flag(fetch, Flag::Flagged),
+        is_replied: has_flag(fetch, Flag::Answered),
+        has_attachment: envelope.8,
+        preview: String::new(),
+        body: String::new(),
+        auth_results: String::new(),
+        raw_headers: String::new(),
+        labels: extract_gmail_labels(fetch),
+        attachments: Vec::new(),
     }
 }
 

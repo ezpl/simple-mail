@@ -81,7 +81,7 @@ pub fn detect() -> Regional {
     }
 }
 
-/// The signed-in user's display name, for example `Espen Laget`. Empty when
+/// The signed-in user's display name, for example `Ada Lovelace`. Empty when
 /// Windows has none (a local account without a full name).
 #[cfg(windows)]
 pub fn user_display_name() -> String {

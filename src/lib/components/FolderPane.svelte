@@ -14,8 +14,6 @@
     /** Create a server folder under `parent` ("" for the top level). */
     onCreateFolder?: (parent: string) => void;
     onSetFolderColour?: (id: string, colour: FolderColour | null) => void;
-    onRenameFolder?: (id: string) => void;
-    onDeleteFolder?: (id: string) => void;
     onToggleFolderFavorite?: (id: string) => void;
     onEmptyFolder?: (id: string) => void;
     folderEmailCounts?: Record<string, number>;
@@ -29,8 +27,6 @@
     unreadCounts,
     onCreateFolder,
     onSetFolderColour,
-    onRenameFolder,
-    onDeleteFolder,
     onToggleFolderFavorite,
     onEmptyFolder,
     folderEmailCounts = {},
@@ -122,16 +118,6 @@
 
   function doCreateFolder(parent: string) {
     onCreateFolder?.(parent);
-    closeMenu();
-  }
-
-  function doRenameFolder(folderId: string) {
-    onRenameFolder?.(folderId);
-    closeMenu();
-  }
-
-  function doDeleteFolder(folderId: string) {
-    onDeleteFolder?.(folderId);
     closeMenu();
   }
 
@@ -299,10 +285,6 @@
       {:else if menuFolder}
         {#if isOwn(menuFolder.id)}
           <button class="menu-item" onclick={() => doCreateFolder(menuFolder.id)}>{t('folders.newFolder')}</button>
-        {/if}
-        {#if menuFolder.isSystem === false}
-          <button class="menu-item" onclick={() => doRenameFolder(menuFolder.id)}>{t('folders.rename')}</button>
-          <button class="menu-item" onclick={() => doDeleteFolder(menuFolder.id)}>{t('common.delete')}</button>
         {/if}
         {#if (menuFolder.id === 'deleted' || menuFolder.id === 'junk') && (folderEmailCounts[menuFolder.id] ?? 0) > 0}
           <button class="menu-item" onclick={() => doEmptyFolder(menuFolder.id)}>{t('folders.emptyFolder')}</button>
