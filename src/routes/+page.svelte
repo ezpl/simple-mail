@@ -976,11 +976,8 @@
               return;
             }
             if (focusedPane === 'folders' && folderPaneVisible) {
-              const folders = activeAccount?.folders ?? [];
-              if (folders.length === 0) return;
-              const curIdx = folders.findIndex(f => f.id === activeFolder);
-              const nextIdx = down ? Math.min(curIdx + 1, folders.length - 1) : Math.max(curIdx - 1, 0);
-              if (curIdx !== nextIdx) handleSelectFolder(folders[nextIdx].id);
+              const next = folderPaneRef?.neighbour(down);
+              if (next && next !== activeFolder) handleSelectFolder(next);
             } else if (focusedPane === 'messages') {
               const next = messageListRef?.neighbour(down);
               if (next && next.id !== selectedEmailId) selectedEmailId = next.id;
@@ -3789,6 +3786,7 @@
   let contactsViewRef = $state<{ navigateArrow: (key: string) => void; emailSelected: () => void; meetSelected: () => void; callSelected: () => void; toggleSelectedFavorite: () => void; toggleShowMuted: () => void } | null>(null);
   let calendarViewRef = $state<{ navigateCalList: (key: string) => 'at-top' | 'at-bottom' | 'moved'; navigateMiniCal: (key: string) => void; navigateMainCal: (key: string, shift?: boolean) => void; clearSelection: () => boolean; goToToday: () => void; focusSearchResults: () => void; navigateSearchResults: (key: string) => boolean; toggleFocusedCalListItem: () => boolean; editSearchSelectedEvent: () => void; deleteSearchSelectedEvent: () => void; joinMeeting: () => boolean; hasDetailModal: () => boolean } | null>(null);
   let messageListRef = $state<{ cycleInboxTab: () => boolean; neighbour: (down: boolean) => Email | null } | null>(null);
+  let folderPaneRef = $state<{ neighbour: (down: boolean) => string | null } | null>(null);
   let readingPaneRef = $state<{ focus: () => void; scroll: (delta: number) => void; toggleHeaders: () => void } | null>(null);
   let composePaneRef = $state<{ focus: () => void; insertAiDraft: (html: string) => void } | null>(null);
   let titleBarRef = $state<{ focusSearch: () => void } | null>(null);
@@ -3949,7 +3947,8 @@
             <div style="display:contents" onmousedown={() => (focusedPane = 'folders')}>
             {#if folderPaneVisible}
                 <!-- svelte-ignore a11y_click_events_have_key_events -->
-                <FolderPane folders={activeFolders}
+                <FolderPane bind:this={folderPaneRef}
+                folders={activeFolders}
                 {activeFolder}
                 onSelectFolder={handleSelectFolder}
                 {unreadCounts}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { Folder } from '$lib/types';
   import { t } from '$lib/i18n/index.svelte';
   import { flattenFolders } from '$lib/folderTree';
@@ -51,15 +52,28 @@
     });
   });
 
-  // Keep the open folder visible by expanding its ancestors.
+  // Keep the open folder visible by expanding its ancestors; runs only when the open folder
+  // changes, so collapsing an ancestor afterwards sticks.
   $effect(() => {
-    const parentOf = new Map(sortedFolders.map((r) => [r.folder.id, r.parent]));
-    const missing: string[] = [];
-    for (let p = parentOf.get(selectedFolder) ?? ''; p; p = parentOf.get(p) ?? '') {
-      if (!expanded.has(p)) missing.push(p);
-    }
-    if (missing.length) expanded = new Set([...expanded, ...missing]);
+    const open = selectedFolder;
+    untrack(() => {
+      const parentOf = new Map(sortedFolders.map((r) => [r.folder.id, r.parent]));
+      const missing: string[] = [];
+      for (let p = parentOf.get(open) ?? ''; p; p = parentOf.get(p) ?? '') {
+        if (!expanded.has(p)) missing.push(p);
+      }
+      if (missing.length) expanded = new Set([...expanded, ...missing]);
+    });
   });
+
+  /** The folder above or below the open one among the rows shown, skipping containers that hold no mail. */
+  export function neighbour(down: boolean): string | null {
+    const ids = visibleRows.filter((r) => r.folder.selectable !== false).map((r) => r.folder.id);
+    if (ids.length === 0) return null;
+    const i = ids.indexOf(selectedFolder);
+    if (i < 0) return ids[0];
+    return ids[Math.max(0, Math.min(ids.length - 1, i + (down ? 1 : -1)))];
+  }
 
   function toggleExpanded(ev: Event, id: string) {
     ev.stopPropagation();
