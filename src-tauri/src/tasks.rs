@@ -128,13 +128,19 @@ fn fold(line: &str) -> String {
     out
 }
 
-fn task_props(t: &Task, with_due: bool, now: &str) -> Vec<String> {
+/// `kept_due` is the DUE line left in place; a repeat takes its DTSTART from it, from the new DUE otherwise.
+fn task_props(t: &Task, with_due: bool, kept_due: Option<&str>, now: &str) -> Vec<String> {
     let mut v = vec![format!("DTSTAMP:{now}"), format!("LAST-MODIFIED:{now}"), format!("SUMMARY:{}", ical_text(&t.title))];
     if !t.description.is_empty() {
         v.push(format!("DESCRIPTION:{}", ical_text(&t.description)));
     }
     if with_due && t.due.len() == 10 {
         v.push(format!("DUE;VALUE=DATE:{}", t.due.replace('-', "")));
+        if !t.rrule.is_empty() {
+            v.push(format!("DTSTART;VALUE=DATE:{}", t.due.replace('-', "")));
+        }
+    } else if let (Some(due), false) = (kept_due, t.rrule.is_empty()) {
+        v.push(format!("DTSTART{}", &due[3..]));
     }
     if t.priority > 0 {
         v.push(format!("PRIORITY:{}", t.priority.min(9)));
@@ -159,11 +165,12 @@ fn task_props(t: &Task, with_due: bool, now: &str) -> Vec<String> {
 pub fn build_todo(raw: &str, uid: &str, t: &Task, now: &str) -> String {
     if raw.trim().is_empty() {
         let mut lines = vec!["BEGIN:VCALENDAR".to_string(), "VERSION:2.0".into(), "PRODID:-//Simple Mail//Tasks//EN".into(), "BEGIN:VTODO".into(), format!("UID:{}", ical_text(uid))];
-        lines.extend(task_props(t, true, now));
+        lines.extend(task_props(t, true, None, now));
         lines.extend(["END:VTODO".to_string(), "END:VCALENDAR".into()]);
         return lines.iter().map(|l| fold(l)).collect::<Vec<_>>().join("\r\n") + "\r\n";
     }
     let keep_due = parse_todo(raw).is_some_and(|(_, old)| old.due == t.due && !t.due.is_empty());
+    let writes_dtstart = !t.rrule.is_empty() && !t.due.is_empty();
     let mut unfolded: Vec<String> = Vec::new();
     for line in raw.split('\n').map(|l| l.trim_end_matches('\r')) {
         match (line.starts_with([' ', '\t']), unfolded.last_mut()) {
@@ -171,6 +178,7 @@ pub fn build_todo(raw: &str, uid: &str, t: &Task, now: &str) -> String {
             _ => unfolded.push(line.to_string()),
         }
     }
+    let kept_due = keep_due.then(|| unfolded.iter().find(|l| l.to_ascii_uppercase().starts_with("DUE")).cloned()).flatten();
     let mut out = Vec::new();
     let (mut in_todo, mut depth, mut done) = (false, 0, false);
     for line in unfolded {
@@ -182,12 +190,12 @@ pub fn build_todo(raw: &str, uid: &str, t: &Task, now: &str) -> String {
         } else if in_todo && depth > 0 && upper.starts_with("END:") {
             depth -= 1;
         } else if in_todo && upper == "END:VTODO" {
-            out.extend(task_props(t, !keep_due, now));
+            out.extend(task_props(t, !keep_due, kept_due.as_deref(), now));
             in_todo = false;
             done = true;
         } else if in_todo && depth == 0 {
             let name = upper.split([':', ';']).next().unwrap_or("");
-            if MANAGED.contains(&name) && !(name == "DUE" && keep_due) {
+            if (MANAGED.contains(&name) || (name == "DTSTART" && writes_dtstart)) && !(name == "DUE" && keep_due) {
                 continue;
             }
         }
@@ -385,5 +393,14 @@ mod tests {
         assert!(out.contains("SUMMARY:New") && !out.contains("SUMMARY:Old"));
         let (uid, back) = parse_todo(&out).unwrap();
         assert_eq!((uid.as_str(), back.status.as_str(), back.title.as_str()), ("abc", "COMPLETED", "New"));
+        assert!(!out.contains("DTSTART"), "no repeat, no DTSTART: {out}");
+        t.rrule = "FREQ=WEEKLY".into();
+        let out = build_todo(raw, "abc", &t, "20261128T010000Z");
+        assert!(out.contains("RRULE:FREQ=WEEKLY") && out.contains("DTSTART;TZID=Europe/Oslo:20261201T170000"), "a repeat takes DTSTART in the kept DUE form: {out}");
+        t.due = "2026-12-05".into();
+        let out = build_todo(raw, "abc", &t, "20261128T010000Z");
+        assert!(out.contains("DTSTART;VALUE=DATE:20261205") && out.contains("DUE;VALUE=DATE:20261205"), "{out}");
+        let out = build_todo("", "abc", &t, "20261128T010000Z");
+        assert!(out.contains("RRULE:FREQ=WEEKLY") && out.contains("DTSTART;VALUE=DATE:20261205"), "{out}");
     }
 }
