@@ -9,6 +9,8 @@
   import CalendarView from '$lib/components/CalendarView.svelte';
   import InvitationNotice from '$lib/components/InvitationNotice.svelte';
   import ContactsView from '$lib/components/ContactsView.svelte';
+  import TasksView from '$lib/components/TasksView.svelte';
+  import { getTasks, syncTasks, saveTask, deleteTask, setTaskListVisible, loadShowInCalendar, saveShowInCalendar, type TaskData, type Task, type TaskList } from '$lib/tasks';
   import SettingsView from '$lib/components/SettingsView.svelte';
   import FolderModal from '$lib/components/FolderModal.svelte';
   import InvitePreview from '$lib/components/InvitePreview.svelte';
@@ -60,6 +62,7 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { save as dialogSave, open as dialogOpen } from '@tauri-apps/plugin-dialog';
   import { listen } from '$lib/stores/safeListen';
+  import { runSettingsSync } from '$lib/settingsSync';
   import {
     fireToggleStar,
     fireMarkRead,
@@ -199,6 +202,55 @@
     | { view: 'contacts'; action: 'createContact'; contactId: string };
 
   let activeNav = $state<NavItem>('mail');
+  let taskData = $state<TaskData>({ lists: [], tasks: [] });
+  let tasksError = $state('');
+  let tasksInCalendar = $state(false);
+  let newTaskTrigger = $state(0);
+  void loadShowInCalendar().then((on) => { tasksInCalendar = on; }).catch(() => {});
+
+  async function refreshTasks(sync: boolean) {
+    const id = activeAccountId;
+    if (!id) return;
+    try {
+      const data = sync ? await syncTasks(id) : await getTasks(id);
+      if (id === activeAccountId) { taskData = data; tasksError = ''; }
+    } catch (e) {
+      if (id === activeAccountId) tasksError = t('tasks.syncFailed', { error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  $effect(() => {
+    if (activeAccountId && (activeNav === 'tasks' || (activeNav === 'calendar' && tasksInCalendar))) void refreshTasks(activeNav === 'tasks');
+  });
+
+  async function handleSaveTask(task: Task): Promise<Task> {
+    const saved = await saveTask(activeAccountId, task);
+    taskData = { ...taskData, tasks: [...taskData.tasks.filter((x) => x.id !== saved.id), saved] };
+    return saved;
+  }
+
+  async function handleDeleteTask(task: Task) {
+    await deleteTask(activeAccountId, task.id);
+    taskData = { ...taskData, tasks: taskData.tasks.filter((x) => x.id !== task.id) };
+  }
+
+  function handleToggleTaskList(list: TaskList) {
+    const visible = !list.visible;
+    taskData = { ...taskData, lists: taskData.lists.map((l) => (l.url === list.url ? { ...l, visible } : l)) };
+    void setTaskListVisible(activeAccountId, list.url, visible).catch(() => {});
+  }
+
+  // Open tasks with a due date, as all-day entries the calendar shows but does not edit.
+  const taskEvents = $derived.by((): CalendarEvent[] => {
+    if (!tasksInCalendar) return [];
+    const shown = new Map(taskData.lists.filter((l) => l.visible).map((l) => [l.url, l]));
+    return taskData.tasks
+      .filter((x) => x.due && x.status !== 'COMPLETED' && shown.has(x.listUrl))
+      .map((x) => {
+        const [y, m, d] = x.due.split('-').map(Number);
+        return { id: `task:${x.id}`, title: x.title, start: new Date(y, m - 1, d), end: new Date(y, m - 1, d + 1), color: shown.get(x.listUrl)!.color, isAllDay: true, calendarId: 'tasks', calendarName: t('tasks.title'), description: x.description || undefined };
+      });
+  });
   let activeAccountId = $state('');
   let activeFolder = $state('inbox');
   let searchQuery = $state('');
@@ -859,7 +911,7 @@
         if (focusedPane === 'rail') {
           e.preventDefault();
           e.stopPropagation();
-          const navItems: NavItem[] = ['mail', 'calendar', 'contacts'];
+          const navItems: NavItem[] = ['mail', 'calendar', 'contacts', 'tasks'];
           if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
             const down = e.key === 'ArrowDown';
             const curIdx = navItems.indexOf(activeNav);
@@ -1092,6 +1144,7 @@
         void startBenchIfConfigured(benchHost);
         // Trigger initial sync for configured accounts (non-blocking)
         handleSyncAll();
+        void runSettingsSync().then((changed) => { if (changed) location.reload(); });
         // Set up periodic per-account sync check (every 60s)
         syncTimerId = setInterval(() => handlePerAccountSync(), 60_000);
         // Listen for backend push after a message is sent (sync Sent folder + \Answered flag).
@@ -1630,6 +1683,7 @@
         }
         if (acct.calDavSettings?.url) {
           try { await syncCalendars(acct.id); } catch { /* best-effort */ }
+          try { const data = await syncTasks(acct.id); if (acct.id === activeAccountId) taskData = data; } catch { /* best-effort */ }
         }
         if (acct.cardDavSettings?.url) {
           try { await syncContacts(acct.id); } catch { /* best-effort */ }
@@ -1640,6 +1694,9 @@
       try { await flushOutbox(acct.id); } catch { /* best-effort */ }
       void refreshOutbox();
     }
+
+    // Another PC's settings replace what every view has loaded, so the window starts again.
+    if (await runSettingsSync()) { location.reload(); return; }
 
     // Reload all accounts to pick up changes
     try {
@@ -3823,6 +3880,7 @@
         onNewEvent={() => (newEventTrigger++)}
         onOpenCalendarFile={pickCalendarFile}
         onNewContact={() => { if (activeNav === 'contacts' && contactsInListMode) newContactListTrigger++; else newContactTrigger++; }}
+        onNewTask={() => (newTaskTrigger++)}
         onEditContact={() => (editContactTrigger++)}
         onDeleteContact={() => (deleteContactTrigger++)}
         contactReadOnly={activeNav === 'contacts' && selectedContactReadOnly}
@@ -3971,7 +4029,7 @@
         {:else if activeNav === 'calendar'}
           <CalendarView
             bind:this={calendarViewRef}
-            events={activeAccount.calendarEvents}
+            events={taskEvents.length ? [...activeAccount.calendarEvents, ...taskEvents] : activeAccount.calendarEvents}
             categories={calendarCategories}
             viewMode={calendarViewMode}
             contacts={activeAccount.contacts}
@@ -4047,6 +4105,18 @@
             selectedListId={selectedListId}
             onSelectedListIdChange={(id) => (selectedListId = id)}
           /></div>
+        {:else if activeNav === 'tasks'}
+          <TasksView
+            lists={taskData.lists}
+            tasks={taskData.tasks}
+            showInCalendar={tasksInCalendar}
+            error={tasksError}
+            requestNewTask={newTaskTrigger}
+            onSave={handleSaveTask}
+            onDelete={handleDeleteTask}
+            onToggleList={handleToggleTaskList}
+            onShowInCalendarChange={(on) => { tasksInCalendar = on; void saveShowInCalendar(on); }}
+          />
         {/if}
       </div>
     </div>

@@ -898,6 +898,8 @@ pub async fn list_mailboxes(session: &mut ImapSession) -> Result<Vec<Mailbox>> {
         // INBOX is always "INBOX" per RFC 3501, but handle case-insensitive
         let role = if name.eq_ignore_ascii_case("INBOX") {
             Some("inbox")
+        } else if name == crate::settings_sync_local::FOLDER {
+            Some("")
         } else {
             // Fallback: English name matching for servers without attributes
             from_attr.or_else(|| map_folder_name(&name))

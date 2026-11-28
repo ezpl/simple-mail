@@ -36,10 +36,12 @@
     type AgentKeyInfo,
   } from '$lib/stores/settingsStore.svelte';
   import { t } from '$lib/i18n/index.svelte';
-  import { isLikelyEmail, formatShortDate, weekdayNames } from '$lib/utils';
+  import { isLikelyEmail, formatShortDate, formatTime, weekdayNames } from '$lib/utils';
   import { computerRegional, regionalOverrides, setRegionalOverride, formatLocale, type RegionalOverrides } from '$lib/regional.svelte';
   import type { DiscoveredConfig, ServerConfig } from '$lib/data/dataService';
   import Select from './Select.svelte';
+  import { shrinkAvatar, listSyncProfiles, createSyncProfile, addAccountToSyncProfile, setSyncCarrier, forgetSyncProfile, exportSyncProfile, importSyncFile, discoverSyncProfiles, runSettingsSync, type SyncProfile } from '$lib/settingsSync';
+  import { save as dialogSave, open as dialogOpen } from '@tauri-apps/plugin-dialog';
 
   // 'computer' stands for no override in the regional dropdowns.
   const COMPUTER = 'computer';
@@ -129,7 +131,7 @@
     onReorderAccounts?.(reordered.map(a => a.id));
   }
 
-  let selectedTab = $state<'general' | 'accounts' | 'sync-server' | 'ai'>('general');
+  let selectedTab = $state<'general' | 'accounts' | 'sync-server' | 'ai' | 'settings-sync'>('general');
   let didInitTab = false;
 
   // ── Account selection & form ──
@@ -664,7 +666,7 @@
     const file = input.files?.[0];
     if (!file || !file.type.startsWith('image/')) return;
     const reader = new FileReader();
-    reader.onload = () => { addForm.avatarUrl = reader.result as string; };
+    reader.onload = async () => { addForm.avatarUrl = await shrinkAvatar(reader.result as string); };
     reader.readAsDataURL(file);
     input.value = '';
   }
@@ -674,7 +676,7 @@
     const file = input.files?.[0];
     if (!file || !file.type.startsWith('image/')) return;
     const reader = new FileReader();
-    reader.onload = () => { accountForm.avatarUrl = reader.result as string; };
+    reader.onload = async () => { accountForm.avatarUrl = await shrinkAvatar(reader.result as string); };
     reader.readAsDataURL(file);
     input.value = '';
   }
@@ -1509,6 +1511,85 @@
     document.addEventListener('keydown', trapTab, true);
     return () => document.removeEventListener('keydown', trapTab, true);
   });
+  // ── Settings sync across PCs ──
+  let syncProfiles = $state<SyncProfile[]>([]);
+  let syncBusy = $state(false);
+  let syncError = $state('');
+  let syncNote = $state('');
+  let syncNew = $state({ name: '', passphrase: '', repeat: '', accountIds: [] as string[], carrier: '' });
+  let syncOpenPass = $state('');
+  let syncLookIn = $state('');
+  const syncFree = $derived(accounts.filter((a) => !syncProfiles.some((p) => p.accountIds.includes(a.id))));
+  const syncFileFilter = $derived([{ name: t('settingsSync.fileType'), extensions: ['smsync'] }]);
+
+  $effect(() => {
+    if (selectedTab === 'settings-sync') void listSyncProfiles().then((p) => { syncProfiles = p; }).catch(() => {});
+  });
+
+  function syncCarrierOptions(ids: string[]) {
+    return [{ value: '', label: t('settingsSync.filesOnly') }, ...accounts.filter((a) => ids.includes(a.id)).map((a) => ({ value: a.id, label: a.email }))];
+  }
+
+  function syncStatus(p: SyncProfile): string {
+    if (p.lastError) return p.lastError;
+    if (!p.carrierAccountId) return t('settingsSync.filesOnly');
+    if (!p.lastSync) return t('settingsSync.neverSynced');
+    const at = new Date(p.lastSync.replace(' ', 'T') + 'Z');
+    return t('settingsSync.lastSync', { time: `${formatShortDate(at)} ${formatTime(at)}` });
+  }
+
+  async function syncAction(work: () => Promise<void>) {
+    syncBusy = true;
+    syncError = '';
+    syncNote = '';
+    try {
+      await work();
+      syncProfiles = await listSyncProfiles();
+    } catch (e) {
+      syncError = e instanceof Error ? e.message : String(e);
+    } finally {
+      syncBusy = false;
+    }
+  }
+
+  function handleCreateSyncProfile() {
+    if (syncNew.passphrase !== syncNew.repeat) { syncError = t('settingsSync.passphraseMismatch'); return; }
+    void syncAction(async () => {
+      await createSyncProfile(syncNew.name, syncNew.passphrase, syncNew.accountIds, syncNew.carrier);
+      syncNew = { name: '', passphrase: '', repeat: '', accountIds: [], carrier: '' };
+      await runSettingsSync();
+    });
+  }
+
+  function handleExportSyncProfile(p: SyncProfile) {
+    void syncAction(async () => {
+      const path = await dialogSave({ defaultPath: `${p.name || 'settings'}.smsync`, filters: syncFileFilter });
+      if (path) await exportSyncProfile(p.id, path);
+    });
+  }
+
+  // Another PC's settings replace what every view has loaded, so the window starts again.
+  function handleImportSyncFile() {
+    void syncAction(async () => {
+      const path = await dialogOpen({ multiple: false, directory: false, filters: syncFileFilter });
+      if (typeof path !== 'string') return;
+      await importSyncFile(path, syncOpenPass);
+      location.reload();
+    });
+  }
+
+  function handleDiscoverSyncProfiles() {
+    void syncAction(async () => {
+      const names = await discoverSyncProfiles(syncLookIn, syncOpenPass);
+      if (names.length === 0) { syncNote = t('settingsSync.noneOpened'); return; }
+      location.reload();
+    });
+  }
+
+  function handleSyncNow() {
+    void syncAction(async () => { if (await runSettingsSync()) location.reload(); });
+  }
+
   // A press inside the panel released over the backdrop still fires click on
   // the backdrop; only a press that starts there closes the dialogue.
   let backdropPressed = false;
@@ -1635,6 +1716,19 @@
           {t('settings.ai')}
         </button>
       {/if}
+      {#if !requireAccount}
+        <button
+          class="settings-nav-item"
+          class:selected={selectedTab === 'settings-sync'}
+          tabindex="-1"
+          onclick={() => { selectedTab = 'settings-sync'; }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9"/><polyline points="19 3 19 7.5 14.5 7.5"/><polyline points="5 21 5 16.5 9.5 16.5"/>
+          </svg>
+          {t('settingsSync.title')}
+        </button>
+      {/if}
     </nav>
 
     <!-- Right content -->
@@ -1647,6 +1741,8 @@
             {t('settings.localSyncServer')}
           {:else if selectedTab === 'ai'}
             {t('settings.ai')}
+          {:else if selectedTab === 'settings-sync'}
+            {t('settingsSync.title')}
           {:else if showAddForm}
             {t('settings.addAccount')}
           {:else if selectedAccount}
@@ -2147,6 +2243,109 @@
               </div>
             </div>
           </section>
+
+        {:else if selectedTab === 'settings-sync'}
+          <section class="settings-section">
+            <h4 class="section-title">{t('settingsSync.profiles')}</h4>
+            <p class="dav-description">{t('settingsSync.description')}</p>
+            <div class="detail-form">
+              {#if syncProfiles.length === 0}
+                <p class="dav-no-users">{t('settingsSync.noProfiles')}</p>
+              {/if}
+              {#each syncProfiles as p (p.id)}
+                <div class="sync-profile">
+                  <div class="dav-user-row">
+                    <span class="dav-user-email">{p.name}</span>
+                    <span class="dav-user-account">{syncStatus(p)}</span>
+                    <button class="btn btn-secondary btn-sm" disabled={syncBusy} onclick={() => handleExportSyncProfile(p)}>{t('settingsSync.export')}</button>
+                    <button class="btn btn-danger btn-sm" disabled={syncBusy} onclick={() => syncAction(() => forgetSyncProfile(p.id))}>{t('settingsSync.forget')}</button>
+                  </div>
+                  <span class="dav-description">{accounts.filter((a) => p.accountIds.includes(a.id)).map((a) => a.email).join(', ')}</span>
+                  <label class="form-row">
+                    <span class="form-label">{t('settingsSync.carrier')}</span>
+                    <div class="form-select">
+                      <Select value={p.carrierAccountId} options={syncCarrierOptions(p.accountIds)} onchange={(v) => syncAction(() => setSyncCarrier(p.id, String(v)))} />
+                    </div>
+                  </label>
+                  {#if syncFree.length > 0}
+                    <label class="form-row">
+                      <span class="form-label">{t('settingsSync.addAccount')}</span>
+                      <div class="form-select">
+                        <Select value="" placeholder={t('settingsSync.addAccount')} options={syncFree.map((a) => ({ value: a.id, label: a.email }))} onchange={(v) => { if (v) void syncAction(() => addAccountToSyncProfile(p.id, String(v))); }} />
+                      </div>
+                    </label>
+                  {/if}
+                </div>
+              {/each}
+              {#if syncProfiles.some((p) => p.carrierAccountId)}
+                <div><button class="btn btn-secondary btn-sm" disabled={syncBusy} onclick={handleSyncNow}>{t('settingsSync.syncNow')}</button></div>
+              {/if}
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h4 class="section-title">{t('settingsSync.newProfile')}</h4>
+            <div class="detail-form">
+              <label class="form-row">
+                <span class="form-label">{t('settingsSync.name')}</span>
+                <input autocomplete="off" class="form-input" type="text" bind:value={syncNew.name} placeholder={t('settingsSync.namePlaceholder')} />
+              </label>
+              <label class="form-row">
+                <span class="form-label">{t('settingsSync.passphrase')}</span>
+                <input autocomplete="new-password" class="form-input" type="password" bind:value={syncNew.passphrase} />
+              </label>
+              <label class="form-row">
+                <span class="form-label">{t('settingsSync.passphraseRepeat')}</span>
+                <input autocomplete="new-password" class="form-input" type="password" bind:value={syncNew.repeat} />
+              </label>
+              <p class="dav-description">{t('settingsSync.passphraseHint')}</p>
+              <span class="form-label">{t('settingsSync.accounts')}</span>
+              {#each syncFree as a (a.id)}
+                <div class="form-row toggle-row">
+                  <button type="button" class="toggle-switch" class:on={syncNew.accountIds.includes(a.id)} aria-pressed={syncNew.accountIds.includes(a.id)} aria-label={a.email}
+                    onclick={() => { syncNew.accountIds = syncNew.accountIds.includes(a.id) ? syncNew.accountIds.filter((x) => x !== a.id) : [...syncNew.accountIds, a.id]; }}>
+                    <span class="toggle-knob"></span>
+                  </button>
+                  <span class="form-label toggle-label">{a.email}</span>
+                </div>
+              {/each}
+              <label class="form-row">
+                <span class="form-label">{t('settingsSync.carrier')}</span>
+                <div class="form-select">
+                  <Select bind:value={syncNew.carrier} options={syncCarrierOptions(syncNew.accountIds)} />
+                </div>
+              </label>
+              <p class="dav-description">{t('settingsSync.carrierHint')}</p>
+              <div>
+                <button class="btn btn-primary btn-sm" onclick={handleCreateSyncProfile}
+                  disabled={syncBusy || !syncNew.name.trim() || !syncNew.passphrase || syncNew.accountIds.length === 0}>{t('settingsSync.create')}</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h4 class="section-title">{t('settingsSync.open')}</h4>
+            <p class="dav-description">{t('settingsSync.openHint')}</p>
+            <div class="detail-form">
+              <label class="form-row">
+                <span class="form-label">{t('settingsSync.passphrase')}</span>
+                <input autocomplete="off" class="form-input" type="password" bind:value={syncOpenPass} />
+              </label>
+              <label class="form-row">
+                <span class="form-label">{t('settingsSync.lookIn')}</span>
+                <div class="form-select">
+                  <Select bind:value={syncLookIn} placeholder={t('settingsSync.lookIn')} options={accounts.map((a) => ({ value: a.id, label: a.email }))} />
+                </div>
+              </label>
+              <div class="form-row-inline">
+                <button class="btn btn-primary btn-sm" disabled={syncBusy || !syncOpenPass || !syncLookIn} onclick={handleDiscoverSyncProfiles}>{t('settingsSync.look')}</button>
+                <button class="btn btn-secondary btn-sm" disabled={syncBusy} onclick={handleImportSyncFile}>{t('settingsSync.importFile')}</button>
+              </div>
+            </div>
+          </section>
+          {#if syncBusy}<div class="autodiscover-note">{t('settingsSync.working')}</div>{/if}
+          {#if syncNote}<div class="autodiscover-note">{syncNote}</div>{/if}
+          {#if syncError}<div class="autodiscover-note error" role="alert">{syncError}</div>{/if}
 
         {:else if selectedTab === 'ai'}
           <!-- ── AI / Agent ── -->
@@ -3915,6 +4114,12 @@
   .btn-sm {
     padding: 4px 10px;
     font-size: 11px;
+  }
+  .sync-profile {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-bottom: 12px;
   }
   .dav-users-list {
     display: flex;

@@ -23,6 +23,15 @@ pub struct CalendarInfo {
     pub display_name: String,
     pub color: String,
     pub ctag: String,
+    /// supported-calendar-component-set, such as VEVENT and VTODO; empty when the server does not say.
+    pub components: Vec<String>,
+}
+
+impl CalendarInfo {
+    /// A collection that names no component set is taken to hold anything.
+    pub fn holds(&self, component: &str) -> bool {
+        self.components.is_empty() || self.components.iter().any(|c| c.eq_ignore_ascii_case(component))
+    }
 }
 
 /// A parsed calendar event from an iCalendar resource.
@@ -263,6 +272,7 @@ pub async fn list_calendar_collections(home_url: &str, username: &str, password:
     <d:displayname/>
     <cs:getctag/>
     <ic:calendar-color/>
+    <c:supported-calendar-component-set/>
   </d:prop>
 </d:propfind>"#;
 
@@ -330,6 +340,7 @@ fn parse_calendar_propfind(xml: &str, base_url: &str) -> Result<Vec<CalendarInfo
     let mut current_name = String::new();
     let mut current_ctag = String::new();
     let mut current_color = String::new();
+    let mut current_components: Vec<String> = Vec::new();
     let mut is_calendar = false;
     let mut current_tag = String::new();
     let mut buf = Vec::new();
@@ -347,10 +358,16 @@ fn parse_calendar_propfind(xml: &str, base_url: &str) -> Result<Vec<CalendarInfo
                         current_name.clear();
                         current_ctag.clear();
                         current_color.clear();
+                        current_components.clear();
                         is_calendar = false;
                     }
                     "prop" => in_prop = true,
                     "calendar" if in_prop => is_calendar = true,
+                    "comp" if in_prop => {
+                        if let Some(name) = e.try_get_attribute("name").ok().flatten() {
+                            current_components.push(String::from_utf8_lossy(&name.value).to_string());
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -376,6 +393,7 @@ fn parse_calendar_propfind(xml: &str, base_url: &str) -> Result<Vec<CalendarInfo
                                 display_name: if current_name.is_empty() { "Calendar".to_string() } else { current_name.clone() },
                                 color,
                                 ctag: current_ctag.clone(),
+                                components: current_components.clone(),
                             });
                         }
                         in_response = false;
@@ -1063,6 +1081,14 @@ fn parse_etag_report(xml: &str, base_url: &str) -> Result<Vec<(String, String)>>
 }
 
 fn parse_multiget_response(xml: &str, base_url: &str) -> Result<Vec<ParsedEvent>> {
+    Ok(parse_multiget_raw(xml, base_url)?
+        .into_iter()
+        .filter_map(|(url, etag, data)| parse_ical_event(&data, &url, &etag))
+        .collect())
+}
+
+/// Each resource in a multiget reply as (url, etag, calendar data).
+fn parse_multiget_raw(xml: &str, base_url: &str) -> Result<Vec<(String, String, String)>> {
     let mut events = Vec::new();
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
@@ -1099,9 +1125,7 @@ fn parse_multiget_response(xml: &str, base_url: &str) -> Result<Vec<ParsedEvent>
                 if local_name(e.name().as_ref()) == "response" && in_response {
                     if !current_cal_data.is_empty() {
                         let url = resolve_url(base_url, &current_href);
-                        if let Some(evt) = parse_ical_event(&current_cal_data, &url, &current_etag) {
-                            events.push(evt);
-                        }
+                        events.push((url, current_etag.clone(), current_cal_data.clone()));
                     }
                     in_response = false;
                 }
@@ -1125,19 +1149,21 @@ pub async fn put_event(
     password: &str,
     event: &ParsedEvent,
 ) -> Result<String> {
-    let client = build_client()?;
-
     let resource_url = if event.resource_url.is_empty() {
         format!("{}{}.ics", calendar_url.trim_end_matches('/'), format!("/{}", event.uid))
     } else {
         event.resource_url.clone()
     };
-    let auth = crate::google_oauth::dav_authorisation(&resource_url, username, password).await?;
+    put_ical(&resource_url, username, password, build_ical_event(event)).await
+}
 
-    let ical = build_ical_event(event);
+/// PUT one iCalendar resource; returns the server's new etag.
+pub async fn put_ical(resource_url: &str, username: &str, password: &str, ical: String) -> Result<String> {
+    let client = build_client()?;
+    let auth = crate::google_oauth::dav_authorisation(resource_url, username, password).await?;
 
     let req = client
-        .put(&resource_url)
+        .put(resource_url)
         .header("Authorization", &auth)
         .header("Content-Type", "text/calendar; charset=utf-8")
         .body(ical);
@@ -1162,6 +1188,69 @@ pub async fn put_event(
         .to_string();
 
     Ok(new_etag)
+}
+
+/// Every resource holding `component` (VEVENT, VTODO) in a collection, as (url, etag).
+pub async fn report_etags(collection_url: &str, username: &str, password: &str, component: &str) -> Result<Vec<(String, String)>> {
+    let client = build_client()?;
+    let auth = crate::google_oauth::dav_authorisation(collection_url, username, password).await?;
+    let body = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:prop>
+    <d:getetag/>
+  </d:prop>
+  <c:filter>
+    <c:comp-filter name="VCALENDAR">
+      <c:comp-filter name="{component}"/>
+    </c:comp-filter>
+  </c:filter>
+</c:calendar-query>"#
+    );
+    let response = client
+        .request(reqwest::Method::from_bytes(b"REPORT").unwrap(), collection_url)
+        .header("Authorization", &auth)
+        .header("Depth", "1")
+        .header("Content-Type", "application/xml; charset=utf-8")
+        .body(body)
+        .send()
+        .await
+        .context("CalDAV REPORT failed")?;
+    // An error reply lists nothing; read as the collection's contents it would delete everything.
+    if !response.status().is_success() {
+        bail!("CalDAV REPORT returned status {}", response.status());
+    }
+    parse_etag_report(&response.text().await?, collection_url)
+}
+
+/// Fetch resources by URL, as (url, etag, calendar data).
+pub async fn multiget_raw(collection_url: &str, username: &str, password: &str, resource_urls: &[String]) -> Result<Vec<(String, String, String)>> {
+    let client = build_client()?;
+    let auth = crate::google_oauth::dav_authorisation(collection_url, username, password).await?;
+    let hrefs: String = resource_urls.iter().map(|u| format!("<d:href>{}</d:href>", u)).collect::<Vec<_>>().join("\n    ");
+    let body = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:prop>
+    <d:getetag/>
+    <c:calendar-data/>
+  </d:prop>
+  {hrefs}
+</c:calendar-multiget>"#
+    );
+    let response = client
+        .request(reqwest::Method::from_bytes(b"REPORT").unwrap(), collection_url)
+        .header("Authorization", &auth)
+        .header("Depth", "1")
+        .header("Content-Type", "application/xml; charset=utf-8")
+        .body(body)
+        .send()
+        .await
+        .context("CalDAV multiget failed")?;
+    if !response.status().is_success() {
+        bail!("CalDAV multiget returned status {}", response.status());
+    }
+    parse_multiget_raw(&response.text().await?, collection_url)
 }
 
 /// Delete a calendar event on the server via DELETE.
@@ -1190,7 +1279,7 @@ pub async fn delete_event(
 }
 
 /// RFC 5545 §3.3.11 TEXT escaping, so a value cannot end its line or add properties.
-fn ical_text(s: &str) -> String {
+pub(crate) fn ical_text(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace(';', "\\;")
         .replace(',', "\\,")
@@ -1199,7 +1288,7 @@ fn ical_text(s: &str) -> String {
 }
 
 /// Reverse of `ical_text`; the ical crate hands TEXT values over still escaped.
-fn ical_unescape(s: &str) -> String {
+pub(crate) fn ical_unescape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
     while let Some(c) = chars.next() {

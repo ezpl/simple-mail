@@ -27,6 +27,9 @@ mod ical_zone;
 pub mod invitations;
 mod tnef;
 mod mail_window;
+mod settings_sync;
+mod settings_sync_local;
+mod tasks;
 
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1407,24 +1410,7 @@ fn add_account(
     )
     .map_err(|e| e.to_string())?;
 
-    let default_folders = vec![
-        ("inbox", "Inbox", "inbox", 1),
-        ("sent", "Sent Items", "sent", 1),
-        ("drafts", "Drafts", "drafts", 0),
-        ("archive", "Archive", "archive", 0),
-        ("deleted", "Deleted Items", "trash", 0),
-        ("junk", "Junk Email", "junk", 0),
-    ];
-    for (fid, fname, ficon, ffav) in default_folders {
-        conn.execute(
-            "INSERT INTO folders (id, account_id, name, icon, is_favorite) VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![fid, id, fname, ficon, ffav],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-
-    // One local calendar until CalDAV supplies the server's own.
-    db::insert_local_calendar(&conn, &id).map_err(|e| e.to_string())?;
+    insert_login_defaults(&conn, &id)?;
 
     let account = load_account(&conn, &id);
     drop(conn);
@@ -1439,6 +1425,29 @@ fn add_account(
     Ok(())
 }
 
+/// The default folders and the one local calendar a new login starts with.
+pub(crate) fn insert_login_defaults(conn: &Connection, login_id: &str) -> Result<(), String> {
+    let default_folders = vec![
+        ("inbox", "Inbox", "inbox", 1),
+        ("sent", "Sent Items", "sent", 1),
+        ("drafts", "Drafts", "drafts", 0),
+        ("archive", "Archive", "archive", 0),
+        ("deleted", "Deleted Items", "trash", 0),
+        ("junk", "Junk Email", "junk", 0),
+    ];
+    for (fid, fname, ficon, ffav) in default_folders {
+        conn.execute(
+            "INSERT INTO folders (id, account_id, name, icon, is_favorite) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![fid, login_id, fname, ficon, ffav],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    // One local calendar until CalDAV supplies the server's own.
+    db::insert_local_calendar(conn, login_id).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Remove an account (a *view*). Its login's data only goes with it when no
 /// other account is still a view onto that login — otherwise the siblings
 /// would lose the mail they share.
@@ -1450,6 +1459,15 @@ fn delete_account(
 ) -> Result<(), String> {
     {
         let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+        remove_account_rows(&mut conn, &id)?;
+    }
+    let seq = state.next_seq();
+    events::emit_settings_account_removed(&app, &id, seq);
+    Ok(())
+}
+
+pub(crate) fn remove_account_rows(conn: &mut Connection, id: &str) -> Result<(), String> {
+    {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
 
         let lg = login::resolve(&tx, &id).map_err(|e| e.to_string())?;
@@ -1484,8 +1502,6 @@ fn delete_account(
         }
         tx.commit().map_err(|e| e.to_string())?;
     }
-    let seq = state.next_seq();
-    events::emit_settings_account_removed(&app, &id, seq);
     Ok(())
 }
 
@@ -4046,7 +4062,7 @@ async fn google_sign_in(app: tauri::AppHandle, login_hint: String) -> Result<Str
 async fn list_caldav_calendars(url: String, username: String, password: String) -> Result<Vec<caldav_client::CalendarInfo>, String> {
     caldav_client::discover_calendars(&normalize_url(&url), &username, &password)
         .await
-        .map(|(_, calendars, _)| calendars)
+        .map(|(_, calendars, _)| calendars.into_iter().filter(|c| c.holds("VEVENT")).collect())
         .map_err(|e| {
             log::error!("CalDAV calendar discovery failed for {}: {:#}", url, e);
             format!("CalDAV discovery failed: {:#}", e)
@@ -4168,6 +4184,8 @@ async fn sync_calendars(
         log::error!("CalDAV discovery failed for account {}: {}", account_id, e);
         format!("CalDAV discovery failed: {:#}", e)
     })?;
+    // A task list that holds no events belongs to the Tasks view, not the calendar.
+    let calendars: Vec<_> = calendars.into_iter().filter(|c| c.holds("VEVENT")).collect();
 
     // ── Clean up phantom collection rows ──────────────────────────────────
     // These are http-URL rows with empty ctag that were created by a previous MKCALENDAR
@@ -7435,6 +7453,8 @@ pub fn run() {
             sync_state::init_sync_tables(&conn).expect("failed to initialize sync tables");
             ai_config::init_ai_tables(&conn).expect("failed to initialize AI tables");
             db::run_migrations(&conn).expect("failed to run database migrations");
+            settings_sync_local::init_tables(&conn).expect("failed to initialize settings sync tables");
+            tasks::init_tables(&conn).expect("failed to initialize task tables");
 
             // Only seed mock data in debug builds (tauri dev).
             // Release builds (tauri build) start with an empty database.
@@ -7572,6 +7592,20 @@ pub fn run() {
             set_account_ai_features,
             classify_inbox,
             ai_draft_reply,
+            settings_sync_local::settings_sync_profiles,
+            settings_sync_local::settings_sync_create_profile,
+            settings_sync_local::settings_sync_add_account,
+            settings_sync_local::settings_sync_set_carrier,
+            settings_sync_local::settings_sync_forget,
+            settings_sync_local::settings_sync_export,
+            settings_sync_local::settings_sync_import,
+            settings_sync_local::settings_sync_discover,
+            settings_sync_local::settings_sync_run,
+            tasks::get_tasks,
+            tasks::sync_tasks,
+            tasks::save_task,
+            tasks::delete_task,
+            tasks::set_task_list_visible,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

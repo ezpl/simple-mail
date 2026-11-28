@@ -151,3 +151,33 @@ pub fn encrypt_if_plaintext(value: &str) -> Result<String, String> {
     }
     encrypt_password(value)
 }
+
+fn named_entry(name: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(SERVICE_NAME, name).map_err(|e| keyring_unavailable(&e))
+}
+
+/// Keep a 256-bit key in the OS credential store under its own entry.
+pub fn store_named_key(name: &str, key: &[u8; 32]) -> Result<(), String> {
+    named_entry(name)?
+        .set_password(&base64::engine::general_purpose::STANDARD.encode(key))
+        .map_err(|e| keyring_unavailable(&e))
+}
+
+pub fn load_named_key(name: &str) -> Result<Option<[u8; 32]>, String> {
+    match named_entry(name)?.get_password() {
+        Ok(b64) => {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(&b64)
+                .map_err(|e| format!("failed to decode stored key: {e}"))?;
+            Ok(Some(bytes.try_into().map_err(|_| "stored key has wrong length".to_string())?))
+        }
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(keyring_unavailable(&e)),
+    }
+}
+
+pub fn delete_named_key(name: &str) {
+    if let Ok(entry) = named_entry(name) {
+        entry.delete_credential().ok();
+    }
+}
