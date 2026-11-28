@@ -65,7 +65,8 @@
     "colourTeal": "Verde acqua",
     "colourBlue": "Blu",
     "colourPurple": "Viola",
-    "colourPink": "Rosa"
+    "colourPink": "Rosa",
+    "outbox": "Posta in uscita"
   },
   "messageList": {
     "priority": "Priorità",
@@ -727,5 +728,23 @@
     "cause.rejected": "il server di posta ha rifiutato il messaggio ({detail}).",
     "cause.failed": "non è stato possibile inviare il messaggio ({detail}).",
     "dismiss": "Chiudi"
+  },
+  "outbox": {
+    "waiting": "In attesa di invio",
+    "waitingAfterError": "In attesa di un nuovo invio; l'ultimo tentativo non è riuscito: {reason}",
+    "sending": "Invio in corso…",
+    "failed": "Invio non riuscito: {reason}",
+    "retry": "Riprova"
+  },
+  "sendDelay": {
+    "sending": "Invio… {seconds}",
+    "cancel": "Annulla invio",
+    "sendNow": "Invia ora",
+    "delay": "Invio ritardato",
+    "off": "Disattivato",
+    "seconds": "{seconds} secondi",
+    "askTitle": "Usare l'invio ritardato?",
+    "askText": "Un messaggio inviato può attendere alcuni secondi nella posta in uscita per poter essere ritirato. Il ritardo si può cambiare in seguito nelle impostazioni.",
+    "alreadySending": "Il messaggio è già in fase di invio."
   }
 }

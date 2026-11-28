@@ -603,6 +603,52 @@ export async function flushOutbox(accountId: string): Promise<number> {
   return (await inv('flush_outbox', { accountId })) as number;
 }
 
+/** A message in the local Outbox, not yet accepted by the server. */
+export interface OutboxEntry {
+  id: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  bodyHtml: string;
+  attachments: { name: string; path: string }[];
+  status: 'pending' | 'sending' | 'failed';
+  error: string | null;
+  createdAt: string;
+  replyToEmailId: string | null;
+}
+
+export async function listOutbox(accountId: string): Promise<OutboxEntry[]> {
+  if (!isTauri()) return [];
+  const inv = await getInvoke();
+  if (!inv) return [];
+  return (await inv('list_outbox', { accountId })) as OutboxEntry[];
+}
+
+export async function retryOutboxMessage(id: string): Promise<void> {
+  const inv = await getInvoke();
+  if (inv) await inv('retry_outbox_message', { id });
+}
+
+/** Queue a message to be sent after `delaySecs`; returns its Outbox id. */
+export async function queueDelayedEmail(accountId: string, email: OutboundEmail, delaySecs: number): Promise<string> {
+  const inv = await getInvoke();
+  if (!inv) throw new Error('No backend');
+  return (await inv('queue_delayed_email', { accountId, email, delaySecs })) as string;
+}
+
+/** Make a delayed message due `delaySecs` from now; 0 lets the next flush send it. */
+export async function rescheduleOutboxMessage(id: string, delaySecs: number): Promise<void> {
+  const inv = await getInvoke();
+  if (inv) await inv('reschedule_outbox_message', { id, delaySecs });
+}
+
+/** `keepFiles` keeps the attachment copies for a composer reopening the message. */
+export async function deleteOutboxMessage(id: string, keepFiles: boolean): Promise<void> {
+  const inv = await getInvoke();
+  if (inv) await inv('delete_outbox_message', { id, keepFiles });
+}
+
 // ── Fetch email body on demand ──────────────────────────
 
 /** Fetch the full HTML body of an email (lazy-loaded from IMAP). */

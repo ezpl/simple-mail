@@ -65,7 +65,8 @@
     "colourTeal": "ティール",
     "colourBlue": "青",
     "colourPurple": "紫",
-    "colourPink": "ピンク"
+    "colourPink": "ピンク",
+    "outbox": "送信トレイ"
   },
   "messageList": {
     "priority": "優先",
@@ -727,5 +728,23 @@
     "cause.rejected": "メールサーバーがメッセージを拒否しました（{detail}）。",
     "cause.failed": "メッセージを送信できませんでした（{detail}）。",
     "dismiss": "閉じる"
+  },
+  "outbox": {
+    "waiting": "送信待ち",
+    "waitingAfterError": "再送信待ち。前回の送信に失敗しました: {reason}",
+    "sending": "送信中…",
+    "failed": "送信に失敗しました: {reason}",
+    "retry": "再試行"
+  },
+  "sendDelay": {
+    "sending": "送信中… {seconds}",
+    "cancel": "送信を取り消す",
+    "sendNow": "今すぐ送信",
+    "delay": "遅延送信",
+    "off": "オフ",
+    "seconds": "{seconds} 秒",
+    "askTitle": "遅延送信を使用しますか?",
+    "askText": "送信したメッセージを送信トレイで数秒間待機させ、取り消せるようにします。遅延時間は後で設定で変更できます。",
+    "alreadySending": "このメッセージはすでに送信中です。"
   }
 }

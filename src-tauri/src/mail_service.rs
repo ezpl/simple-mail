@@ -16,8 +16,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{events, imap_client, smtp_client, sync_state};
 
-/// How long a message keeps retrying after its FIRST failure before it is given
-/// up on and returned to Drafts. Measured from the first failure, not from
+/// How long a message keeps retrying after its FIRST failure before it is
+/// marked failed in the Outbox. Measured from the first failure, not from
 /// queue time: a laptop closed with the mail still queued must get a genuine
 /// attempt on wake. One hour absorbs a Bridge restart, a wifi drop, or one of
 /// this box's silent resets, while still surfacing a real misconfiguration
@@ -28,9 +28,9 @@ const RETRY_WINDOW_SECS: i64 = 3600;
 pub enum FailureOutcome {
     /// Still within the retry window; row left 'pending' for the next flush.
     Retrying,
-    /// Retry window elapsed; message rendered back to the Drafts folder and the
-    /// outbox row removed. The user resends from Drafts once the cause is fixed.
-    MovedToDrafts,
+    /// Retry window elapsed; the row stays in the Outbox as 'failed' until it
+    /// is retried, edited or deleted.
+    Failed,
 }
 
 /// Set the \Answered flag on the message this send was replying to — locally and
@@ -94,14 +94,9 @@ pub async fn mark_original_replied(
 }
 
 /// Record a failed attempt against an outbox row and decide its fate: keep
-/// retrying inside the window, or give up and hand the message back to Drafts.
-///
-/// Never loses the message. If returning to Drafts fails (e.g. IMAP is also
-/// down), the row is left 'pending' so a later flush tries again.
+/// retrying inside the window, or mark it failed. Either way it stays in the Outbox.
 pub async fn note_send_failure(
     db: &Arc<Mutex<Connection>>,
-    storage_dir: &std::path::Path,
-    account_id: &str,
     outbox_id: &str,
     err: &str,
 ) -> FailureOutcome {
@@ -133,86 +128,14 @@ pub async fn note_send_failure(
         return FailureOutcome::Retrying;
     }
 
-    // Window elapsed: render the message and APPEND it to Drafts, then drop the
-    // outbox row so it stops retrying. If any of this fails, leave the row as it
-    // was (pending) — the message is never dropped on the floor.
-    match move_outbox_row_to_drafts(db, account_id, outbox_id).await {
-        Ok(()) => {
-            if let Ok(conn) = db.lock() {
-                let _ = conn.execute("DELETE FROM outbox_queue WHERE id = ?1",
-                                     rusqlite::params![outbox_id]);
-            }
-            smtp_client::remove_spool(storage_dir, outbox_id);
-            FailureOutcome::MovedToDrafts
-        }
-        Err(e) => {
-            log::error!("outbox {}: give-up reached but Drafts move failed ({}); \
-                         keeping queued", outbox_id, e);
-            if let Ok(conn) = db.lock() {
-                let _ = conn.execute(
-                    "UPDATE outbox_queue SET status = 'pending', error = ?2 WHERE id = ?1",
-                    rusqlite::params![outbox_id, format!("{} (Drafts move failed: {})", err, e)],
-                );
-            }
-            FailureOutcome::Retrying
-        }
+    // Window elapsed: keep the message in the Outbox, marked failed with its reason.
+    if let Ok(conn) = db.lock() {
+        let _ = conn.execute(
+            "UPDATE outbox_queue SET status = 'failed', error = ?2 WHERE id = ?1",
+            rusqlite::params![outbox_id, err],
+        );
     }
-}
-
-/// Build the outbox row's message and APPEND it to the account's Drafts folder
-/// with the \Draft flag and its attachments embedded.
-async fn move_outbox_row_to_drafts(
-    db: &Arc<Mutex<Connection>>,
-    account_id: &str,
-    outbox_id: &str,
-) -> Result<(), String> {
-    let (settings, from_email, from_name, email, message_id) = {
-        let conn = db.lock().map_err(|e| e.to_string())?;
-        let login = crate::login::resolve(&conn, account_id).map_err(|e| e.to_string())?;
-        let settings = sync_state::load_mail_settings(&conn, &login)
-            .map_err(|e| e.to_string())?
-            .ok_or("No mail settings configured")?;
-        let (from_name, from_email): (String, String) = conn.query_row(
-            "SELECT name, email FROM accounts WHERE id = ?1",
-            rusqlite::params![account_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).map_err(|e| e.to_string())?;
-        let (to, cc, bcc, subject, body_html, atts, mid): (String, String, String, String, String, String, String) =
-            conn.query_row(
-                "SELECT to_addrs, cc_addrs, bcc_addrs, subject, body_html, attachments, message_id \
-                 FROM outbox_queue WHERE id = ?1",
-                rusqlite::params![outbox_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
-            ).map_err(|e| e.to_string())?;
-        let email = smtp_client::OutboundEmail {
-            to: serde_json::from_str(&to).unwrap_or_default(),
-            cc: serde_json::from_str(&cc).unwrap_or_default(),
-            bcc: serde_json::from_str(&bcc).unwrap_or_default(),
-            subject,
-            body_html,
-            attachments: serde_json::from_str(&atts).unwrap_or_default(),
-            reply_to_email_id: None,
-            in_reply_to: String::new(),
-            references: String::new(),
-        };
-        (settings, from_email, from_name, email, mid)
-    };
-
-    let mid = if message_id.is_empty() { None } else { Some(message_id.as_str()) };
-    let raw = smtp_client::render_message(&from_email, &from_name, &email, mid)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let mut session = imap_client::connect(&settings).await.map_err(|e| e.to_string())?;
-    let result = async {
-        let remote = imap_client::list_folders(&mut session).await.unwrap_or_default();
-        let drafts = remote.iter().find(|(_, m)| m == "drafts").map(|(n, _)| n.clone())
-            .unwrap_or_else(|| "Drafts".to_string());
-        imap_client::append_to_mailbox(&mut session, &drafts, &raw, "(\\Seen \\Draft)")
-            .await.map_err(|e| e.to_string())
-    }.await;
-    let _ = session.logout().await;
-    result
+    FailureOutcome::Failed
 }
 
 /// Move an email to `target_folder`. Applies the local DB change up front, then
@@ -602,12 +525,12 @@ pub async fn send_email(
             // outer context, so the log and the toast name the real cause.
             let detail = format!("{:#}", e);
             log::error!("SMTP send failed for account {}: {}", account_id, detail);
-            let outcome = note_send_failure(db, &storage_dir, account_id, &outbox_id, &detail).await;
+            let outcome = note_send_failure(db, &outbox_id, &detail).await;
             let (transient, err_msg) = match outcome {
                 FailureOutcome::Retrying =>
                     (true, format!("Sending delayed, will keep trying: {}", detail)),
-                FailureOutcome::MovedToDrafts =>
-                    (false, format!("Couldn't send — moved to Drafts: {}", detail)),
+                FailureOutcome::Failed =>
+                    (false, format!("Couldn't send — kept in the Outbox: {}", detail)),
             };
             events::emit_mail_send_failed(app, account_id, &err_msg, transient, &email.subject, seq);
             return Err(err_msg);

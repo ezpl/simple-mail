@@ -3,6 +3,8 @@
   import { formatFullDate, isLikelyEmail } from '$lib/utils';
   import { open } from '@tauri-apps/plugin-dialog';
   import { invoke } from '@tauri-apps/api/core';
+  import { getCurrentWebview } from '@tauri-apps/api/webview';
+  import { isOverCompose } from '$lib/composeDrop';
   import { getContactLists } from '$lib/data/dataService';
   import { untrack } from 'svelte';
   import { t } from '$lib/i18n/index.svelte';
@@ -29,15 +31,19 @@
      * the Drafts folder) pass false so the message list keeps its focus. */
     autoFocus?: boolean;
     onDiscard: () => void;
+    /** Deletes a saved draft; Escape still only discards the edits. */
+    onDelete?: () => void;
     onSaveDraft: () => void;
     /** Show the AI Draft button — AI is on and this is a reply to a known email.
      * The generated text arrives later through `insertAiDraft`. */
     aiDraftEnabled?: boolean;
     aiDraftLoading?: boolean;
     onAiDraft?: () => void;
+    /** Lowercased addresses and aliases of the account the message reached. */
+    ownAddresses?: string[];
   }
 
-  let { mode, replyTo = null, draft = null, accountId = '', signature = '', onDraftChange, onSend, onDiscard, onSaveDraft, isSavedDraft = false, autoFocus = true, aiDraftEnabled = false, aiDraftLoading = false, onAiDraft }: Props = $props();
+  let { ownAddresses = [], mode, replyTo = null, draft = null, accountId = '', signature = '', onDraftChange, onSend, onDiscard, onDelete, onSaveDraft, isSavedDraft = false, autoFocus = true, aiDraftEnabled = false, aiDraftLoading = false, onAiDraft }: Props = $props();
 
   // Pre-fill fields based on compose mode
   let toField = $state('');
@@ -308,10 +314,15 @@
         subjectField = `Re: ${replyTo.subject.replace(/^(Re|Fwd): /i, '')}`;
         bodyHtml = `<br>${sig}${buildQuotedBody(replyTo)}`;
       } else if (mode === 'replyAll' && replyTo) {
-        toChips = [replyRecipient(replyTo)];
-        ccChips = replyTo.to
-          .filter((c) => c.email !== 'you@company.com')
-          .map((c) => ({ name: c.name, email: c.email, display: `${c.name} <${c.email}>` }));
+        // The receiving account's own addresses never go back to it.
+        const isOwn = (address: string) => ownAddresses.includes(address.toLowerCase());
+        const chip = (c: Contact): RecipientChip => ({ name: c.name, email: c.email, display: c.name ? `${c.name} <${c.email}>` : c.email });
+        const sender = replyRecipient(replyTo);
+        toChips = isOwn(sender.email) ? replyTo.to.filter((c) => !isOwn(c.email)).map(chip) : [sender];
+        const seen = new Set(toChips.map((c) => c.email.toLowerCase()));
+        ccChips = [...(isOwn(sender.email) ? [] : replyTo.to), ...(replyTo.cc ?? [])]
+          .filter((c) => !isOwn(c.email) && !seen.has(c.email.toLowerCase()) && !!seen.add(c.email.toLowerCase()))
+          .map(chip);
         if (ccChips.length > 0) showCc = true;
         subjectField = `Re: ${replyTo.subject.replace(/^(Re|Fwd): /i, '')}`;
         bodyHtml = `<br>${sig}${buildQuotedBody(replyTo)}`;
@@ -449,6 +460,18 @@
 
   function handleEditorPaste(e: ClipboardEvent) {
     const html = e.clipboardData?.getData('text/html');
+    const image = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith('image/'));
+    if (!html && image) {
+      // A copied picture (a screenshot, say) goes into the text where it was pasted.
+      e.preventDefault();
+      const reader = new FileReader();
+      reader.onload = () => {
+        document.execCommand('insertHTML', false, `<img src="${reader.result}" alt="" style="max-width:100%">`);
+        handleEditorInput();
+      };
+      reader.readAsDataURL(image);
+      return;
+    }
     if (!html) return; // plain-text paste — default behavior is already clean
     e.preventDefault();
     document.execCommand('insertHTML', false, sanitizePastedHtml(html));
@@ -529,21 +552,34 @@
         multiple: true,
         title: t('compose.attachFiles'),
       });
-      if (selected) {
-        const paths = Array.isArray(selected) ? selected : [selected];
-        for (const filePath of paths) {
-          if (!filePath) continue;
-          const name = filePath.split(/[\\/]/).pop() ?? filePath;
-          // Avoid duplicates by path
-          if (!attachments.some((a) => a.path === filePath)) {
-            attachments.push({ name, path: filePath, size: 0 });
-          }
-        }
-      }
+      if (selected) addAttachments(Array.isArray(selected) ? selected : [selected]);
     } catch (e) {
       console.error('File picker error:', e);
     }
   }
+
+  function addAttachments(paths: string[]) {
+    for (const filePath of paths) {
+      if (!filePath) continue;
+      const name = filePath.split(/[\\/]/).pop() ?? filePath;
+      // Avoid duplicates by path
+      if (!attachments.some((a) => a.path === filePath)) {
+        attachments.push({ name, path: filePath, size: 0 });
+      }
+    }
+  }
+
+  // Files dragged from Explorer onto the compose pane become attachments.
+  $effect(() => {
+    if (!('__TAURI_INTERNALS__' in window)) return;
+    let unlisten: (() => void) | undefined;
+    let gone = false;
+    getCurrentWebview().onDragDropEvent((e) => {
+      if (e.payload.type !== 'drop' || !isOverCompose(e.payload.position)) return;
+      addAttachments(e.payload.paths);
+    }).then((u) => { if (gone) u(); else unlisten = u; }).catch(() => {});
+    return () => { gone = true; unlisten?.(); };
+  });
 
   function removeAttachment(path: string) {
     attachments = attachments.filter((a) => a.path !== path);
@@ -736,7 +772,7 @@
           <path fill="currentColor" d="M4 3a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1V9.5A1.5 1.5 0 0 1 5.5 8h5A1.5 1.5 0 0 1 12 9.5V13a1 1 0 0 0 1-1V5.621a1 1 0 0 0-.293-.707l-1.621-1.621A1 1 0 0 0 10.379 3H10v1.5A1.5 1.5 0 0 1 8.5 6h-2A1.5 1.5 0 0 1 5 4.5V3zm2 0v1.5a.5.5 0 0 0 .5.5h2a.5.5 0 0 0 .5-.5V3zm5 10V9.5a.5.5 0 0 0-.5-.5h-5a.5.5 0 0 0-.5.5V13zM2 4a2 2 0 0 1 2-2h6.379a2 2 0 0 1 1.414.586l1.621 1.621A2 2 0 0 1 14 5.621V12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/>
         </svg>
       </button>
-      <button class="compose-header-btn" onclick={requestDiscard} data-tooltip={t('compose.discardShortcut')} data-tooltip-position="bottom" aria-label={t('compose.discard')}>
+      <button class="compose-header-btn" onclick={isSavedDraft && onDelete ? onDelete : requestDiscard} data-tooltip={t(isSavedDraft && onDelete ? 'common.delete' : 'compose.discardShortcut')} data-tooltip-position="bottom" aria-label={t(isSavedDraft && onDelete ? 'common.delete' : 'compose.discard')}>
         <svg width="18" height="18" viewBox="0 0 24 24">
           <path fill="currentColor" d="M10 5h4a2 2 0 1 0-4 0M8.5 5a3.5 3.5 0 1 1 7 0h5.75a.75.75 0 0 1 0 1.5h-1.32l-1.17 12.111A3.75 3.75 0 0 1 15.026 22H8.974a3.75 3.75 0 0 1-3.733-3.389L4.07 6.5H2.75a.75.75 0 0 1 0-1.5zm2 4.75a.75.75 0 0 0-1.5 0v7.5a.75.75 0 0 0 1.5 0zM14.25 9a.75.75 0 0 1 .75.75v7.5a.75.75 0 0 1-1.5 0v-7.5a.75.75 0 0 1 .75-.75m-7.516 9.467a2.25 2.25 0 0 0 2.24 2.033h6.052a2.25 2.25 0 0 0 2.24-2.033L18.424 6.5H5.576z"/>
         </svg>

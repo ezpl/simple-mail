@@ -65,7 +65,8 @@
     "colourTeal": "青色",
     "colourBlue": "藍色",
     "colourPurple": "紫色",
-    "colourPink": "粉色"
+    "colourPink": "粉色",
+    "outbox": "寄件匣"
   },
   "messageList": {
     "priority": "優先",
@@ -727,5 +728,23 @@
     "cause.rejected": "郵件伺服器拒絕了此郵件（{detail}）。",
     "cause.failed": "無法傳送此郵件（{detail}）。",
     "dismiss": "關閉"
+  },
+  "outbox": {
+    "waiting": "等待傳送",
+    "waitingAfterError": "等待重新傳送，上次嘗試失敗：{reason}",
+    "sending": "正在傳送…",
+    "failed": "傳送失敗：{reason}",
+    "retry": "重試"
+  },
+  "sendDelay": {
+    "sending": "正在傳送… {seconds}",
+    "cancel": "取消傳送",
+    "sendNow": "立即傳送",
+    "delay": "延遲傳送",
+    "off": "關閉",
+    "seconds": "{seconds} 秒",
+    "askTitle": "使用延遲傳送？",
+    "askText": "已傳送的郵件可以在寄件匣中等待幾秒鐘，以便收回。延遲時間之後可以在設定中變更。",
+    "alreadySending": "郵件已在傳送中。"
   }
 }

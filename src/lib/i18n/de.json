@@ -65,7 +65,8 @@
     "colourTeal": "Petrol",
     "colourBlue": "Blau",
     "colourPurple": "Lila",
-    "colourPink": "Rosa"
+    "colourPink": "Rosa",
+    "outbox": "Postausgang"
   },
   "messageList": {
     "priority": "Priorität",
@@ -727,5 +728,23 @@
     "cause.rejected": "Der Mailserver hat die Nachricht abgelehnt ({detail}).",
     "cause.failed": "Die Nachricht konnte nicht gesendet werden ({detail}).",
     "dismiss": "Schließen"
+  },
+  "outbox": {
+    "waiting": "Wartet auf Versand",
+    "waitingAfterError": "Wartet auf erneuten Versand; der letzte Versuch ist fehlgeschlagen: {reason}",
+    "sending": "Wird gesendet…",
+    "failed": "Fehlgeschlagen: {reason}",
+    "retry": "Erneut senden"
+  },
+  "sendDelay": {
+    "sending": "Wird gesendet… {seconds}",
+    "cancel": "Senden abbrechen",
+    "sendNow": "Jetzt senden",
+    "delay": "Verzögertes Senden",
+    "off": "Aus",
+    "seconds": "{seconds} Sekunden",
+    "askTitle": "Verzögertes Senden verwenden?",
+    "askText": "Eine gesendete Nachricht kann einige Sekunden im Postausgang warten, damit sie zurückgeholt werden kann. Die Verzögerung lässt sich später in den Einstellungen ändern.",
+    "alreadySending": "Die Nachricht wird bereits gesendet."
   }
 }

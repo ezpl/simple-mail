@@ -65,7 +65,8 @@
     "colourTeal": "Bleu canard",
     "colourBlue": "Bleu",
     "colourPurple": "Violet",
-    "colourPink": "Rose"
+    "colourPink": "Rose",
+    "outbox": "Boîte d'envoi"
   },
   "messageList": {
     "priority": "Priorité",
@@ -727,5 +728,23 @@
     "cause.rejected": "le serveur de messagerie a refusé le message ({detail}).",
     "cause.failed": "le message n’a pas pu être envoyé ({detail}).",
     "dismiss": "Fermer"
+  },
+  "outbox": {
+    "waiting": "En attente d'envoi",
+    "waitingAfterError": "En attente d'un nouvel envoi ; la dernière tentative a échoué : {reason}",
+    "sending": "Envoi en cours…",
+    "failed": "Échec de l'envoi : {reason}",
+    "retry": "Réessayer"
+  },
+  "sendDelay": {
+    "sending": "Envoi… {seconds}",
+    "cancel": "Annuler l'envoi",
+    "sendNow": "Envoyer maintenant",
+    "delay": "Envoi différé",
+    "off": "Désactivé",
+    "seconds": "{seconds} secondes",
+    "askTitle": "Utiliser l'envoi différé ?",
+    "askText": "Un message envoyé peut patienter quelques secondes dans la boîte d'envoi afin de pouvoir être repris. Le délai peut être modifié plus tard dans les paramètres.",
+    "alreadySending": "Le message est déjà en cours d'envoi."
   }
 }
