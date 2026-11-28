@@ -481,3 +481,14 @@ pub fn supersede(conn: &rusqlite::Connection, account_id: &str, event_id: &str, 
     }
     Ok(())
 }
+
+/// Remove every kept invitation and update whose meeting is gone. A cancellation stays: it is kept
+/// after its meeting has been removed.
+pub fn drop_orphans(conn: &rusqlite::Connection, account_id: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM invitation_outbox WHERE account_id = ?1 AND kind <> 'cancel'
+         AND event_id NOT IN (SELECT id FROM calendar_events)",
+        rusqlite::params![account_id],
+    )?;
+    Ok(())
+}

@@ -5504,7 +5504,15 @@ async fn deliver_and_copy(
 /// Send every kept invitation message of the account to the recipients it has not reached, and
 /// report each meeting for which anything changed.
 async fn retry_invitations(app: &tauri::AppHandle, db: &Arc<Mutex<Connection>>, account_id: &str, settings: &sync_state::MailServerSettings) {
-    let kept = match db.lock() { Ok(conn) => invitations::queued(&conn, account_id), Err(_) => return };
+    let kept = match db.lock() {
+        Ok(conn) => {
+            if let Err(e) = invitations::drop_orphans(&conn, account_id) {
+                log::warn!("Invitation records of deleted meetings: {:#}", e);
+            }
+            invitations::queued(&conn, account_id)
+        }
+        Err(_) => return,
+    };
     for q in kept {
         let msg = invitations::Outgoing { kind: q.kind, to: q.pending.clone(), raw: q.raw.clone() };
         let (report, deliveries) = invitations::deliver(Some(settings), &q.from_email, vec![msg]).await;
@@ -8046,5 +8054,21 @@ SUMMARY:Planning Review\r\n",
         let id = invitations::queued(&conn, "acct")[0].id.clone();
         invitations::set_pending(&conn, &id, &[], true).unwrap();
         assert!(invitations::queued(&conn, "acct").is_empty());
+    }
+
+    #[test]
+    fn a_deleted_meeting_drops_its_kept_invitation_but_not_its_cancellation() {
+        use invitations::Kind;
+        let conn = calendar_db();
+        let ann = [("Ann".to_string(), "ann@example.org".to_string())];
+        conn.execute("INSERT INTO accounts (id, name, email, initials, color, login_id) VALUES ('acct', 'acct', 'acct', 'A', '#000', 'acct')", []).unwrap();
+        conn.execute("INSERT INTO calendar_events (id, account_id, title, start, end, color, calendar_id)
+                      VALUES ('live', 'acct', 'Kept', '2026-12-01T10:00:00Z', '2026-12-01T11:00:00Z', '#000', 'cal')", []).unwrap();
+        for (event, kind) in [("live", Kind::Invitation), ("gone", Kind::Invitation), ("gone", Kind::Update), ("gone", Kind::Cancel)] {
+            invitations::queue(&conn, "acct", event, "Review", "org@example.org", kind, &ann, b"raw", false).unwrap();
+        }
+        invitations::drop_orphans(&conn, "acct").unwrap();
+        let left: Vec<_> = invitations::queued(&conn, "acct").into_iter().map(|q| (q.event_id, q.kind.as_str())).collect();
+        assert_eq!(left, vec![("live".to_string(), "invitation"), ("gone".to_string(), "cancel")]);
     }
 }
