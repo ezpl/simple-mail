@@ -20,7 +20,7 @@
     "searchPlaceholder": "Suchen (Strg+F)",
     "clearFind": "Suche löschen",
     "settings": "Einstellungen",
-    "settingsShortcut": "Einstellungen (Alt+S)",
+    "settingsShortcut": "Einstellungen (Ctrl+, / Alt+S)",
     "minimize": "Minimieren",
     "maximize": "Maximieren",
     "restore": "Wiederherstellen",
@@ -132,7 +132,14 @@
     "showQuoted": "Zitierten Text anzeigen",
     "hideQuoted": "Zitierten Text ausblenden",
     "showSignature": "Signatur anzeigen",
-    "hideSignature": "Signatur ausblenden"
+    "hideSignature": "Signatur ausblenden",
+    "moreRecipients": "+{count} weitere",
+    "fewerRecipients": "Weniger anzeigen",
+    "loadRemoteMessage": "Bilder in dieser Nachricht laden",
+    "loadRemoteSender": "Bilder von {address} immer laden",
+    "loadRemoteDomain": "Bilder von {domain} immer laden",
+    "openInNewWindow": "In neuem Fenster öffnen",
+    "nothingToShow": "Dieses Fenster hat nichts anzuzeigen."
   },
   "compose": {
     "newMail": "Neue E-Mail",
@@ -443,7 +450,12 @@
     "threadView": "Nachrichten als Unterhaltungen anzeigen",
     "conversationOrder": "Reihenfolge der Unterhaltung",
     "newestAtTop": "Neueste oben",
-    "newestAtBottom": "Neueste unten"
+    "newestAtBottom": "Neueste unten",
+    "remoteImages": "Externe Bilder",
+    "remoteImagesDesc": "Bilder von diesen Absendern und Domains werden automatisch geladen. In Junk-Mail werden externe Bilder nie geladen.",
+    "remoteImagesSender": "Absender",
+    "remoteImagesDomain": "Domain",
+    "remoteImagesNone": "Keine Absender oder Domains gespeichert."
   },
   "contacts": {
     "toggleMuted": "Stummgeschaltete Kontakte umschalten",

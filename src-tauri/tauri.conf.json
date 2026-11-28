@@ -34,6 +34,13 @@
         "description": "iCalendar file",
         "mimeType": "text/calendar",
         "role": "Viewer"
+      },
+      {
+        "ext": ["eml"],
+        "name": "simple-mail.eml",
+        "description": "E-mail message",
+        "mimeType": "message/rfc822",
+        "role": "Viewer"
       }
     ],
     "icon": [

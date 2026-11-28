@@ -11,6 +11,7 @@
   import { t } from '$lib/i18n/index.svelte';
   import { contactColour } from '$lib/contactColour';
   import { splitBody, visibleBody } from '$lib/quoteStrip';
+  import { remoteImagesAlwaysAllowed, allowSender, allowDomain, domainOf } from '$lib/remoteImages.svelte';
 
   interface Props {
     email: Email | null;
@@ -179,9 +180,36 @@
     return buildMailDocument(body, { darkMode, isJunk, allowRemote: remoteAllowed, ensureReadableTextColors });
   }
 
-  // Remote content stays blocked until the reader allows it for this one message.
+  // Remote content stays blocked until the reader allows it for this message, its sender or its domain.
   let remoteAllowedFor: string | null = $state(null);
-  let remoteAllowed = $derived(!!email && remoteAllowedFor === email.id);
+  let remoteAllowed = $derived(!!email && (remoteAllowedFor === email.id || remoteImagesAlwaysAllowed(email.from.email)));
+  let remoteBlocked = $derived(!!email && !remoteAllowed && !isJunk && hasRemoteContent(email.body));
+  let remoteMenuOpen = $state(false);
+
+  function chooseRemote(choice: 'message' | 'sender' | 'domain') {
+    remoteMenuOpen = false;
+    if (!email) return;
+    if (choice === 'message') remoteAllowedFor = email.id;
+    else if (choice === 'sender') allowSender(email.from.email);
+    else allowDomain(email.from.email);
+  }
+
+  $effect(() => {
+    if (!remoteMenuOpen) return;
+    const close = () => (remoteMenuOpen = false);
+    const onEsc = (ev: KeyboardEvent) => { if (ev.key === 'Escape') close(); };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onEsc);
+    };
+  });
+
+  // Long To and Cc lists show their first few names until expanded; another message starts collapsed.
+  const RECIPIENTS_SHOWN = 3;
+  let recipientsOpenFor: string | null = $state(null);
+  let recipientsOpen = $derived(!!email && recipientsOpenFor === email.id);
 
   /** Extract just the body content for the print-only div. It lives in the
    *  app's own document, so it is sanitised rather than inserted as received. */
@@ -543,6 +571,18 @@
   <span class="bubble-direction">{isOwn(m) ? t('readingPane.directionSent') : t('readingPane.directionReceived', { name: senderName(m) })}</span>
 {/snippet}
 
+{#snippet recipientLine(label: string, list: Email['to'])}
+  {@const hidden = list.length - RECIPIENTS_SHOWN}
+  <div class="meta-to">
+    {label}: {(hidden > 0 && !recipientsOpen ? list.slice(0, RECIPIENTS_SHOWN) : list).map((r) => r.name || r.email).join(', ')}
+    {#if hidden > 0}
+      <button type="button" class="more-recipients" aria-expanded={recipientsOpen} onclick={() => (recipientsOpenFor = recipientsOpen ? null : (email?.id ?? null))}>
+        {recipientsOpen ? t('readingPane.fewerRecipients') : t('readingPane.moreRecipients', { count: hidden })}
+      </button>
+    {/if}
+  </div>
+{/snippet}
+
 {#snippet conversationStack(messages: Email[])}
   {#if messages.length > 0}
     <div class="conversation-stack" role="group" aria-label={t('readingPane.conversation')}>
@@ -608,6 +648,26 @@
       <div class="email-header">
         <div class="email-subject-row">
           <h1 class="email-subject">{email.subject}</h1>
+          {#if remoteBlocked}
+            <div class="remote-images">
+              <button type="button" class="remote-images-btn" title={t('readingPane.remoteBlocked')} aria-haspopup="menu" aria-expanded={remoteMenuOpen} onclick={(e) => { e.stopPropagation(); remoteMenuOpen = !remoteMenuOpen; }}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="2" />
+                  <circle cx="9" cy="10" r="2" />
+                  <path d="M21 17l-5-5-9 8" />
+                </svg>
+                {t('readingPane.loadRemote')}
+                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
+              </button>
+              {#if remoteMenuOpen}
+                <div class="remote-images-menu" role="menu">
+                  <button type="button" role="menuitem" class="attach-menu-item" onclick={() => chooseRemote('message')}>{t('readingPane.loadRemoteMessage')}</button>
+                  <button type="button" role="menuitem" class="attach-menu-item" onclick={() => chooseRemote('sender')}>{t('readingPane.loadRemoteSender', { address: email.from.email })}</button>
+                  <button type="button" role="menuitem" class="attach-menu-item" onclick={() => chooseRemote('domain')}>{t('readingPane.loadRemoteDomain', { domain: domainOf(email.from.email) })}</button>
+                </div>
+              {/if}
+            </div>
+          {/if}
           {#if email.labels && email.labels.length > 0}
             <div class="email-labels" aria-label="Labels">
               {#each email.labels as label (label)}
@@ -653,9 +713,10 @@
                 <strong>{email.from.name}</strong>
                 <span class="meta-email">&lt;{email.from.email}&gt;</span>
               </div>
-              <div class="meta-to">
-                {t('readingPane.to')}: {email.to.map((r) => r.name || r.email).join(', ')}
-              </div>
+              {@render recipientLine(t('readingPane.to'), email.to)}
+              {#if email.cc && email.cc.length > 0}
+                {@render recipientLine(t('readingPane.cc'), email.cc)}
+              {/if}
             </div>
             <div class="meta-date">
               {formatFullDate(email.date)}
@@ -795,12 +856,6 @@
               <span>{t('readingPane.bodyUnavailable')}</span>
             </div>
           {:else}
-            {#if !remoteAllowed && !isJunk && hasRemoteContent(email.body)}
-              <div class="remote-blocked">
-                <span>{t('readingPane.remoteBlocked')}</span>
-                <button type="button" onclick={() => (remoteAllowedFor = email?.id ?? null)}>{t('readingPane.loadRemote')}</button>
-              </div>
-            {/if}
             <!-- allow-scripts is required for the app's own listeners (link
                  interception, key forwarding, hover preview) to run at all:
                  WebKitGTK blocks every listener on a script-less sandboxed
@@ -1241,6 +1296,19 @@
     margin-top: 2px;
   }
 
+  .more-recipients {
+    border: none;
+    background: none;
+    padding: 0 2px;
+    font: inherit;
+    color: var(--accent-text);
+    cursor: pointer;
+  }
+
+  .more-recipients:hover {
+    text-decoration: underline;
+  }
+
   .meta-date {
     font-size: 12px;
     color: var(--text-tertiary);
@@ -1438,17 +1506,49 @@
     display: block;
   }
 
-  .remote-blocked {
-    display: flex;
+  .remote-images {
+    position: relative;
+    flex: 0 0 auto;
+  }
+
+  .remote-images-btn {
+    display: inline-flex;
     align-items: center;
-    gap: 8px;
-    color: var(--text-secondary);
+    gap: 6px;
+    padding: 5px 10px;
+    border: 1px solid var(--accent);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg-primary));
+    color: var(--text-primary);
+    font: inherit;
     font-size: 12px;
-    padding: 0 0 8px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .remote-images-btn:hover {
+    background: color-mix(in srgb, var(--accent) 22%, var(--bg-primary));
+  }
+
+  .remote-images-menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 4px);
+    min-width: 220px;
+    padding: 4px;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-light);
+    border-radius: 6px;
+    box-shadow: var(--shadow-md, 0 8px 32px rgba(0, 0, 0, 0.18));
+    z-index: 1000;
+  }
+
+  .remote-images-menu .attach-menu-item {
+    white-space: nowrap;
   }
 
   @media print {
-    .remote-blocked {
+    .remote-images {
       display: none;
     }
   }

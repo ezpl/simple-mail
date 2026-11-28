@@ -13,6 +13,8 @@
     folderName: string;
     onSelectEmail: (email: Email) => void;
     onOpenDraft?: (email: Email) => void;
+    /** Double-click on a message that is not a draft: open it in its own window. */
+    onOpenWindow?: (email: Email) => void;
     onToggleStar?: (email: Email) => void;
     onTogglePin?: (email: Email) => void;
     onToggleFocused?: (email: Email) => void;
@@ -39,7 +41,7 @@
     onFocusList?: () => void;
   }
 
-  let { emails, selectedEmail, currentFolder, folderName, onSelectEmail, onOpenDraft, onToggleStar, onTogglePin, onToggleFocused, onDeleteEmail, onClearSelection, onContextMenu, onPreviewMissing, visibleList = $bindable([]), active = false, checkedIds = $bindable(new Set<string>()), threaded = false, conversationOf = (e: Email) => [e], ownAddresses = [], folderLabel = (id: string) => id, threadRowIds = $bindable(new Set<string>()), onFocusList }: Props = $props();
+  let { emails, selectedEmail, currentFolder, folderName, onSelectEmail, onOpenDraft, onOpenWindow, onToggleStar, onTogglePin, onToggleFocused, onDeleteEmail, onClearSelection, onContextMenu, onPreviewMissing, visibleList = $bindable([]), active = false, checkedIds = $bindable(new Set<string>()), threaded = false, conversationOf = (e: Email) => [e], ownAddresses = [], folderLabel = (id: string) => id, threadRowIds = $bindable(new Set<string>()), onFocusList }: Props = $props();
 
   let activeTab = $state<'focused' | 'other'>('focused');
   let filterSort = $state<'date' | 'starred' | 'unread'>('date');
@@ -360,6 +362,7 @@
         tabindex="0"
         onclick={() => onSelectEmail(email)}
         oncontextmenu={(e) => onContextMenu?.(email, e)}
+        ondblclick={() => onOpenWindow?.(email)}
         onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectEmail(email); } }}
       >
         <div class="email-content">
@@ -385,7 +388,7 @@
         tabindex="0"
         onclick={() => onSelectEmail(email)}
         oncontextmenu={(e) => onContextMenu?.(email, e)}
-        ondblclick={() => { if (email.folder === 'drafts') onOpenDraft?.(email); }}
+        ondblclick={() => { if (email.folder === 'drafts') onOpenDraft?.(email); else onOpenWindow?.(email); }}
         onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectEmail(email); } }}
       >
         <!-- Avatar / Checkbox (hidden for Sent folder) -->

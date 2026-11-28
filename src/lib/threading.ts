@@ -1,16 +1,22 @@
 // Conversations join on Message-ID/In-Reply-To/References and Microsoft's Thread-Index; a message
-// without In-Reply-To or References joins on the Re:/Sv:-stripped subject plus a shared participant.
+// without In-Reply-To or References joins on the reply-prefix-stripped subject plus a shared participant.
 
 import type { Email } from './types';
 
 export type ThreadMessage = Pick<Email, 'id' | 'messageId' | 'inReplyTo' | 'references' | 'threadIndex' | 'subject' | 'from' | 'to' | 'cc' | 'date'>;
 
-/** Only reply prefixes are stripped; "Fwd:" and "Vs:" start a new conversation. */
-const REPLY_PREFIX = /^\s*(re|sv)\s*(\[\d+\])?\s*:\s*/i;
+/** Reply prefixes only: a forward starts a new conversation. */
+const REPLY_PREFIX = /^\s*(re|sv|svar|aw|antw|antwort|r|rif|ris|res|odp|回复|回覆|答复|答覆|返信|회신|답장)\s*(\[\d+\])?\s*[:：]\s*/i;
+/** Finnish "VS:" is a reply but Norwegian "Vs:" a forward, so only upper case is stripped. */
+const FINNISH_REPLY_PREFIX = /^\s*VS\s*(\[\d+\])?\s*:\s*/;
 
 export function normaliseSubject(subject: string): string {
   let s = subject;
-  while (REPLY_PREFIX.test(s)) s = s.replace(REPLY_PREFIX, '');
+  for (;;) {
+    const next = s.replace(REPLY_PREFIX, '').replace(FINNISH_REPLY_PREFIX, '');
+    if (next === s) break;
+    s = next;
+  }
   return s.replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
@@ -60,19 +66,21 @@ export function groupThreads(messages: ThreadMessage[], ownAddresses: string[] =
   }
 
   const own = new Set(ownAddresses.map((a) => a.toLowerCase()));
-  const people = new Map<string, Set<string>>();
-  const peopleOf = (m: ThreadMessage) => people.get(m.id) ?? people.set(m.id, participants(m, own)).get(m.id)!;
-  const bySubject = new Map<string, ThreadMessage[]>();
+  // Per subject and participant, the earlier messages not yet joined by a later header-less one; once
+  // joined they are one conversation, so the joining message stands in for them all and each message
+  // is visited a bounded number of times.
+  const waiting = new Map<string, string[]>();
   for (const m of [...messages].sort((a, b) => time(a) - time(b))) {
     const key = normaliseSubject(m.subject);
     if (!key) continue;
-    const earlier = bySubject.get(key) ?? [];
+    const slots = [...participants(m, own)].map((p) => `${key}\n${p}`);
     if (ids(m.references).length === 0 && ids(m.inReplyTo).length === 0) {
-      const mine = peopleOf(m);
-      for (const e of earlier) if ([...peopleOf(e)].some((p) => mine.has(p))) union(e.id, m.id);
+      for (const slot of slots) {
+        for (const e of waiting.get(slot) ?? []) union(e, m.id);
+        waiting.set(slot, []);
+      }
     }
-    earlier.push(m);
-    bySubject.set(key, earlier);
+    for (const slot of slots) (waiting.get(slot) ?? waiting.set(slot, []).get(slot)!).push(m.id);
   }
 
   // Earliest message as key: stable whatever order messages arrived in.

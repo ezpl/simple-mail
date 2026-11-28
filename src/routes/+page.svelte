@@ -164,6 +164,8 @@
   import { groupThreads } from '$lib/threading';
   import { mailView, loadMailView, FLAT_FOLDERS } from '$lib/mailView.svelte';
   import { sendDelay, loadSendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
+  import { loadRemoteImages, applyRemoteImagesSetting } from '$lib/remoteImages.svelte';
+  import { openMailWindow, openMailArg, launchMailArg } from '$lib/mailWindow';
   import { folderColour, loadFolderColours, setFolderColour, type FolderColour } from '$lib/folderColours.svelte';
   import { createFolder } from '$lib/data/dataService';
   import type { PendingActivity } from '$lib/networkActivity.svelte';
@@ -669,6 +671,9 @@
       // Buttons and fields of the invitation card take Enter, Space and Tab themselves.
       if (target instanceof Element && target.closest('.invite-card') && !mod) return;
 
+      // ── Ctrl+, (Cmd+, on macOS): open Settings from anywhere, compose included ──
+      if (mod && e.key === ',') { e.preventDefault(); showSettings = true; return; }
+
       // ── Compose-pane shortcuts (when composing) ──
       // Ctrl+S, Ctrl+Shift+S, Escape are handled by ComposePane's own keydown handler
       if (composeMode && activeDraftId) {
@@ -1056,14 +1061,20 @@
       const loadedAccent = await loadAccentColor();
       const loadedLocale = await loadLocale();
       setLocale(loadedLocale ?? detectLocale());
-      await Promise.all([loadMailView(), loadFolderColours(), loadSendDelay()]);
+      const [, lastAccountId, lastFolder] = await Promise.all([
+        Promise.all([loadMailView(), loadFolderColours(), loadSendDelay(), loadRemoteImages()]),
+        loadSetting('lastAccountId'), loadSetting('lastFolder'),
+      ]);
       accounts = loadedAccounts;
       theme = loadedTheme;
       accentColor = loadedAccent;
       if (accounts.length > 0) {
-        applyAccountState(accounts[0].id, accounts);
-        contactLists = await getContactLists(accounts[0].id);
+        const startAccount = accounts.find((a) => a.id === lastAccountId) ?? accounts[0];
+        applyAccountState(startAccount.id, accounts);
+        if (lastFolder && (lastFolder === 'outbox' || startAccount.folders.some((f) => f.id === lastFolder))) handleSelectFolder(lastFolder);
+        contactLists = await getContactLists(startAccount.id);
         startupStatus = 'ready';
+        launchMailArg().then((arg) => { if (arg) openMailArg(arg, startAccount.id, startAccount.signature ?? ''); }).catch(() => {});
         // Reading-path memory bench (debug builds, opt-in). Drives selection
         // directly so it never marks mail read or touches IMAP.
         const benchHost = {
@@ -1437,6 +1448,13 @@
     const inboxEmails = acct.emails.filter((e) => e.folder === 'inbox');
     selectedEmailId = inboxEmails[0]?.id ?? '';
   }
+
+  // The next start opens on the account and folder in view now.
+  $effect(() => {
+    if (startupStatus !== 'ready' || !activeAccountId) return;
+    fireSetSetting('lastAccountId', activeAccountId);
+    fireSetSetting('lastFolder', activeFolder);
+  });
 
   async function closeAppWindow() {
     try {
@@ -2107,6 +2125,8 @@
       accentColor = ev.value;
     } else if (ev.key === 'locale') {
       if (ev.value && ev.value !== locale()) setLocale(ev.value);
+    } else {
+      applyRemoteImagesSetting(ev.key, ev.value);
     }
   }
 
@@ -2439,9 +2459,11 @@
   onMount(() => {
     let unlistenOpen: (() => void) | undefined;
     let unlistenDrop: (() => void) | undefined;
+    let unlistenMailArg: (() => void) | undefined;
     loadLastImportCalendar().then((id) => { if (id) lastImportCalendarId = id; }).catch(() => {});
     launchCalendarFile().then((path) => { if (path) { activeNav = 'calendar'; openCalendarPath(path); } }).catch(() => {});
     listen<string>('calendar:open-file', (e) => { activeNav = 'calendar'; openCalendarPath(e.payload); }).then((u) => (unlistenOpen = u));
+    listen<string>('mail:open-arg', (e) => openMailArg(e.payload, activeAccountId, activeAccount?.signature ?? '')).then((u) => (unlistenMailArg = u));
     if ('__TAURI_INTERNALS__' in window) {
       getCurrentWebview().onDragDropEvent((e) => {
         if (e.payload.type !== 'drop' || isOverCompose(e.payload.position)) return;
@@ -2449,7 +2471,7 @@
         if (path) { activeNav = 'calendar'; openCalendarPath(path); }
       }).then((u) => (unlistenDrop = u)).catch(() => {});
     }
-    return () => { unlistenOpen?.(); unlistenDrop?.(); };
+    return () => { unlistenOpen?.(); unlistenDrop?.(); unlistenMailArg?.(); };
   });
 
   function handleSelectFolder(folderId: string) {
@@ -2595,6 +2617,10 @@
   });
 
   let rowMenu = $state<{ x: number; y: number; open: boolean } | null>(null);
+  function openMessageWindow(email: Email) {
+    openMailWindow({ kind: 'message', accountId: activeAccountId, email, signature: activeAccount?.signature ?? '' });
+  }
+
   function handleRowContextMenu(email: Email, ev: MouseEvent) {
     ev.preventDefault();
     if (!checkedEmailIds.has(email.id)) handleSelectEmail(email);
@@ -3813,6 +3839,12 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="row-menu-backdrop" onclick={() => (rowMenu = null)} oncontextmenu={(e) => { e.preventDefault(); rowMenu = null; }}></div>
         <div class="row-menu" role="menu" tabindex="-1" style="left: {rowMenu.x}px; top: {rowMenu.y}px;">
+          {#if selectedEmail && selectedEmail.folder !== 'drafts'}
+            {@const target = selectedEmail}
+            <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = false)} onclick={() => { rowMenu = null; openMessageWindow(target); }}>
+              <span>{t('readingPane.openInNewWindow')}</span>
+            </button>
+          {/if}
           <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = true)} onclick={() => rowMenu && (rowMenu.open = true)}>
             <span>{t('folders.moveTo')}</span><span aria-hidden="true">›</span>
           </button>
@@ -3869,6 +3901,7 @@
                 currentFolder={activeFolder}
                 folderName={activeFolders.find((f) => f.id === activeFolder)?.name ?? activeFolder}
                 onSelectEmail={handleSelectEmail}
+                onOpenWindow={openMessageWindow}
                 onOpenDraft={(email) => {
                   // The auto-open effect already opened it — double-click just focuses
                   if (activeDraftId === email.id) {

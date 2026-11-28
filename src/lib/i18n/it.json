@@ -20,7 +20,7 @@
     "searchPlaceholder": "Trova (Ctrl+F)",
     "clearFind": "Cancella ricerca",
     "settings": "Impostazioni",
-    "settingsShortcut": "Impostazioni (Alt+S)",
+    "settingsShortcut": "Impostazioni (Ctrl+, / Alt+S)",
     "minimize": "Riduci a icona",
     "maximize": "Ingrandisci",
     "restore": "Ripristina",
@@ -132,7 +132,14 @@
     "showQuoted": "Mostra il testo citato",
     "hideQuoted": "Nascondi il testo citato",
     "showSignature": "Mostra la firma",
-    "hideSignature": "Nascondi la firma"
+    "hideSignature": "Nascondi la firma",
+    "moreRecipients": "+{count} altri",
+    "fewerRecipients": "Mostra meno",
+    "loadRemoteMessage": "Carica le immagini di questo messaggio",
+    "loadRemoteSender": "Carica sempre le immagini da {address}",
+    "loadRemoteDomain": "Carica sempre le immagini da {domain}",
+    "openInNewWindow": "Apri in una nuova finestra",
+    "nothingToShow": "Questa finestra non ha nulla da mostrare."
   },
   "compose": {
     "newMail": "Nuovo messaggio",
@@ -443,7 +450,12 @@
     "threadView": "Mostra i messaggi come conversazioni",
     "conversationOrder": "Ordine della conversazione",
     "newestAtTop": "Più recenti in alto",
-    "newestAtBottom": "Più recenti in basso"
+    "newestAtBottom": "Più recenti in basso",
+    "remoteImages": "Immagini remote",
+    "remoteImagesDesc": "Le immagini di questi mittenti e domini vengono caricate automaticamente. La posta indesiderata non carica mai immagini remote.",
+    "remoteImagesSender": "Mittente",
+    "remoteImagesDomain": "Dominio",
+    "remoteImagesNone": "Nessun mittente o dominio memorizzato."
   },
   "contacts": {
     "toggleMuted": "Attiva/disattiva contatti silenziati",

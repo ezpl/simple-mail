@@ -20,7 +20,7 @@
     "searchPlaceholder": "Rechercher (Ctrl+F)",
     "clearFind": "Effacer la recherche",
     "settings": "Paramètres",
-    "settingsShortcut": "Paramètres (Alt+S)",
+    "settingsShortcut": "Paramètres (Ctrl+, / Alt+S)",
     "minimize": "Réduire",
     "maximize": "Agrandir",
     "restore": "Restaurer",
@@ -132,7 +132,14 @@
     "showQuoted": "Afficher le texte cité",
     "hideQuoted": "Masquer le texte cité",
     "showSignature": "Afficher la signature",
-    "hideSignature": "Masquer la signature"
+    "hideSignature": "Masquer la signature",
+    "moreRecipients": "+{count} de plus",
+    "fewerRecipients": "Afficher moins",
+    "loadRemoteMessage": "Charger les images de ce message",
+    "loadRemoteSender": "Toujours charger les images de {address}",
+    "loadRemoteDomain": "Toujours charger les images de {domain}",
+    "openInNewWindow": "Ouvrir dans une nouvelle fenêtre",
+    "nothingToShow": "Cette fenêtre n'a rien à afficher."
   },
   "compose": {
     "newMail": "Nouveau message",
@@ -443,7 +450,12 @@
     "threadView": "Afficher les messages en conversations",
     "conversationOrder": "Ordre de la conversation",
     "newestAtTop": "Plus récents en haut",
-    "newestAtBottom": "Plus récents en bas"
+    "newestAtBottom": "Plus récents en bas",
+    "remoteImages": "Images distantes",
+    "remoteImagesDesc": "Les images de ces expéditeurs et domaines se chargent automatiquement. Les courriers indésirables ne chargent jamais d'images distantes.",
+    "remoteImagesSender": "Expéditeur",
+    "remoteImagesDomain": "Domaine",
+    "remoteImagesNone": "Aucun expéditeur ni domaine mémorisé."
   },
   "contacts": {
     "toggleMuted": "Afficher/masquer les contacts en sourdine",

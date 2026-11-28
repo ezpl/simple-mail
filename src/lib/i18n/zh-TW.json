@@ -20,7 +20,7 @@
     "searchPlaceholder": "尋找 (Ctrl+F)",
     "clearFind": "清除尋找",
     "settings": "設定",
-    "settingsShortcut": "設定 (Alt+S)",
+    "settingsShortcut": "設定 (Ctrl+, / Alt+S)",
     "minimize": "最小化",
     "maximize": "最大化",
     "restore": "還原",
@@ -132,7 +132,14 @@
     "showQuoted": "顯示引用文字",
     "hideQuoted": "隱藏引用文字",
     "showSignature": "顯示簽名",
-    "hideSignature": "隱藏簽名"
+    "hideSignature": "隱藏簽名",
+    "moreRecipients": "另外 {count} 位",
+    "fewerRecipients": "收合",
+    "loadRemoteMessage": "載入此郵件中的圖片",
+    "loadRemoteSender": "一律載入來自 {address} 的圖片",
+    "loadRemoteDomain": "一律載入來自 {domain} 的圖片",
+    "openInNewWindow": "在新視窗中開啟",
+    "nothingToShow": "此視窗沒有可顯示的內容。"
   },
   "compose": {
     "newMail": "新郵件",
@@ -443,7 +450,12 @@
     "threadView": "以交談方式顯示郵件",
     "conversationOrder": "交談順序",
     "newestAtTop": "最新的在頂端",
-    "newestAtBottom": "最新的在底端"
+    "newestAtBottom": "最新的在底端",
+    "remoteImages": "遠端圖片",
+    "remoteImagesDesc": "來自這些寄件者和網域的圖片會自動載入。垃圾郵件一律不載入遠端圖片。",
+    "remoteImagesSender": "寄件者",
+    "remoteImagesDomain": "網域",
+    "remoteImagesNone": "沒有記住的寄件者或網域。"
   },
   "contacts": {
     "toggleMuted": "切換靜音聯絡人",
