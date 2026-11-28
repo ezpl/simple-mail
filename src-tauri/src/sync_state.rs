@@ -77,6 +77,8 @@ pub fn init_sync_tables(conn: &Connection) -> Result<()> {
             FOREIGN KEY (email_id)   REFERENCES emails(id) ON DELETE CASCADE,
             FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
         );
+        -- Looked up by message on every open, move and delete.
+        CREATE INDEX IF NOT EXISTS idx_imap_uid_map_email_id ON imap_uid_map(email_id);
 
         -- CalDAV collection (calendar) sync state
         CREATE TABLE IF NOT EXISTS caldav_collection_state (
