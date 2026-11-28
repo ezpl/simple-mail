@@ -22,7 +22,7 @@ if (result.status === 0 && process.argv[2] === "build") {
 }
 process.exit(result.status ?? 1);
 
-// Copies this version's NSIS setup and MSI to Nextcloud\Projects\Installers and deletes
+// Copies this version's NSIS setup to Nextcloud\Projects\Installers and deletes
 // every other simple-mail installer there; other products' files are never touched.
 function collectInstallers(bundleDir, home = homedir(), platform = process.platform) {
   const projects = join(home, "Nextcloud", "Projects");
@@ -35,14 +35,15 @@ function collectInstallers(bundleDir, home = homedir(), platform = process.platf
   mkdirSync(target, { recursive: true });
   const files = [join("nsis", `simple-mail_${version}_x64-setup.exe`)];
   const names = files.map((f) => f.split(/[\\/]/).pop());
+  // Copy first: a missing bundle throws here and leaves the older installers in place.
+  files.forEach((file, i) => {
+    copyFileSync(join(bundleDir, file), join(target, names[i]));
+    console.log(`Copied ${names[i]} to ${target}`);
+  });
   for (const old of readdirSync(target)) {
     if (/^simple-mail_.+\.(exe|msi)$/i.test(old) && !names.includes(old)) {
       rmSync(join(target, old));
       console.log(`Removed ${old}`);
     }
   }
-  files.forEach((file, i) => {
-    copyFileSync(join(bundleDir, file), join(target, names[i]));
-    console.log(`Copied ${names[i]} to ${target}`);
-  });
 }
