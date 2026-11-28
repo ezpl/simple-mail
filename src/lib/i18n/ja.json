@@ -136,7 +136,9 @@
     "fewerRecipients": "表示を減らす",
     "loadRemoteMessage": "このメッセージの画像を読み込む",
     "loadRemoteSender": "{address} からの画像を常に読み込む",
-    "loadRemoteDomain": "{domain} からの画像を常に読み込む"
+    "loadRemoteDomain": "{domain} からの画像を常に読み込む",
+    "openInNewWindow": "新しいウィンドウで開く",
+    "nothingToShow": "このウィンドウに表示する内容はありません。"
   },
   "compose": {
     "newMail": "新規メール",

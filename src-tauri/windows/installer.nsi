@@ -697,6 +697,21 @@ Section Install
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   {{/each}}
 
+  ; List the app as a mail client (Default apps > Email) for mailto: links and .eml files.
+  ; Windows lets only the user choose the default, so nothing here takes over mailto:.
+  WriteRegStr SHCTX "Software\Classes\${PRODUCTNAME}.mailto" "" "URL:MailTo Protocol"
+  WriteRegStr SHCTX "Software\Classes\${PRODUCTNAME}.mailto" "URL Protocol" ""
+  WriteRegStr SHCTX "Software\Classes\${PRODUCTNAME}.mailto\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr SHCTX "Software\Classes\${PRODUCTNAME}.mailto\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  WriteRegStr SHCTX "Software\Clients\Mail\${PRODUCTNAME}" "" "${PRODUCTNAME}"
+  WriteRegStr SHCTX "Software\Clients\Mail\${PRODUCTNAME}\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr SHCTX "Software\Clients\Mail\${PRODUCTNAME}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
+  WriteRegStr SHCTX "Software\Clients\Mail\${PRODUCTNAME}\Capabilities" "ApplicationName" "${PRODUCTNAME}"
+  WriteRegStr SHCTX "Software\Clients\Mail\${PRODUCTNAME}\Capabilities" "ApplicationDescription" "${PRODUCTNAME}"
+  WriteRegStr SHCTX "Software\Clients\Mail\${PRODUCTNAME}\Capabilities\URLAssociations" "mailto" "${PRODUCTNAME}.mailto"
+  WriteRegStr SHCTX "Software\Clients\Mail\${PRODUCTNAME}\Capabilities\FileAssociations" ".eml" "${PRODUCTNAME}.eml"
+  WriteRegStr SHCTX "Software\RegisteredApplications" "${PRODUCTNAME}" "Software\Clients\Mail\${PRODUCTNAME}\Capabilities"
+
   ; Create uninstaller
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
@@ -831,6 +846,11 @@ Section Uninstall
       DeleteRegKey SHCTX "Software\Classes\\{{protocol}}"
     ${EndIf}
   {{/each}}
+
+  ; Delete the mail client registration
+  DeleteRegKey SHCTX "Software\Classes\${PRODUCTNAME}.mailto"
+  DeleteRegKey SHCTX "Software\Clients\Mail\${PRODUCTNAME}"
+  DeleteRegValue SHCTX "Software\RegisteredApplications" "${PRODUCTNAME}"
 
 
   ; Delete uninstaller

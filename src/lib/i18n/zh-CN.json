@@ -136,7 +136,9 @@
     "fewerRecipients": "收起",
     "loadRemoteMessage": "加载此邮件中的图片",
     "loadRemoteSender": "始终加载来自 {address} 的图片",
-    "loadRemoteDomain": "始终加载来自 {domain} 的图片"
+    "loadRemoteDomain": "始终加载来自 {domain} 的图片",
+    "openInNewWindow": "在新窗口中打开",
+    "nothingToShow": "此窗口没有可显示的内容。"
   },
   "compose": {
     "newMail": "新邮件",

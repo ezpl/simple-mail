@@ -1,0 +1,200 @@
+<script lang="ts">
+  // A message, an .eml file or a new message in a window of its own. The main window hands the
+  // request to the backend, which keeps it under this window's label until the page takes it.
+  import { onMount } from 'svelte';
+  import { invoke } from '@tauri-apps/api/core';
+  import { getCurrentWindow } from '@tauri-apps/api/window';
+  import { save as dialogSave } from '@tauri-apps/plugin-dialog';
+  import ReadingPane from '$lib/components/ReadingPane.svelte';
+  import ComposePane from '$lib/components/ComposePane.svelte';
+  import type { ComposeDraft, ComposeMode, Contact, Email } from '$lib/types';
+  import { fetchEmailBody, loadAccentColor, loadLocale, loadTheme, openAttachment, saveAttachment } from '$lib/data/dataService';
+  import { fireDeleteEmail, fireSaveDraft, fireSendEmail } from '$lib/stores/mailStore.svelte';
+  import { applyAccent } from '$lib/theme';
+  import { setLocale, detectLocale, t } from '$lib/i18n/index.svelte';
+  import { loadRemoteImages } from '$lib/remoteImages.svelte';
+  import { contactColour } from '$lib/contactColour';
+  import { parseMailto } from '$lib/mailto';
+  import type { MailWindowRequest } from '$lib/mailWindow';
+
+  let request = $state<MailWindowRequest | null>(null);
+  let email = $state<Email | null>(null);
+  let failed = $state('');
+  let compose = $state<{ mode: ComposeMode; replyTo: Email | null; draft: ComposeDraft | null } | null>(null);
+  let latestDraft: ComposeDraft | null = null;
+  let latestDraftSubject = $state('');
+  let darkMode = $state(false);
+
+  const win = getCurrentWindow();
+  const accountId = $derived(request?.accountId ?? '');
+
+  function contact(c: { name?: string; email?: string }): Contact {
+    const name = c.name ?? '';
+    const address = c.email ?? '';
+    const initials = (name || address).split(/\s+/).map((w) => w[0]?.toUpperCase() ?? '').join('').slice(0, 2);
+    return { name, email: address, initials, color: contactColour(address) };
+  }
+
+  /** Addresses from the composer's "Name <address>; address" field. */
+  function recipients(field: string): Contact[] {
+    const parts = field.split(';').flatMap((s) => (s.includes('<') ? [s] : s.split(',')));
+    return parts.map((s) => s.trim()).filter(Boolean).map((s) => {
+      const m = s.match(/^(.*?)\s*<(.+)>$/);
+      return contact({ name: m ? m[1].trim() : '', email: m ? m[2] : s });
+    });
+  }
+
+  onMount(async () => {
+    const [theme, accent, loc] = await Promise.all([loadTheme(), loadAccentColor(), loadLocale(), loadRemoteImages()]);
+    setLocale(loc ?? detectLocale());
+    darkMode = theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.setAttribute('data-theme', darkMode ? 'dark' : 'light');
+    applyAccent(accent);
+
+    request = await invoke<MailWindowRequest | null>('take_mail_window_request', { label: win.label });
+    if (!request) { failed = t('readingPane.nothingToShow'); return; }
+    try {
+      if (request.kind === 'message') {
+        email = { ...request.email, date: new Date(request.email.date) };
+        if (!email.body) {
+          const fetched = await fetchEmailBody(request.accountId, email.id);
+          if (fetched) email = { ...email, ...fetched };
+        }
+      } else if (request.kind === 'eml') {
+        const m = await invoke<{ from: Contact; to: Contact[]; cc: Contact[]; subject: string; date: string; body: string; preview: string; messageId: string }>('read_eml_file', { path: request.path });
+        email = {
+          id: `eml:${request.path}`, from: contact(m.from), to: m.to.map(contact), cc: m.cc.map(contact), subject: m.subject,
+          preview: m.preview, body: m.body, date: m.date ? new Date(m.date) : new Date(), messageId: m.messageId,
+          isRead: true, isStarred: false, isPinned: false, hasAttachment: false, folder: '',
+        };
+      } else {
+        const draft = request.mailto ? parseMailto(request.mailto) : null;
+        if (draft && request.signature) draft.body += `<br><div class="signature-block" style="margin-top:16px; color:#666;">${request.signature}</div>`;
+        compose = { mode: request.mode, replyTo: null, draft };
+      }
+    } catch (err) {
+      failed = String(err);
+    }
+  });
+
+  $effect(() => {
+    const title = compose ? (latestDraftSubject || t('compose.newMail')) : email?.subject;
+    if (title) win.setTitle(title).catch(() => {});
+  });
+
+  function startCompose(mode: ComposeMode) {
+    compose = { mode, replyTo: email, draft: null };
+  }
+
+  function handleSend(d: { to: string; cc: string; bcc: string; subject: string; body: string; attachments: { name: string; path: string }[] }) {
+    const addresses = (s: string) => recipients(s).map((c) => c.email);
+    const replying = compose?.replyTo && request?.kind === 'message' && (compose.mode === 'reply' || compose.mode === 'replyAll');
+    fireSendEmail(accountId, {
+      to: addresses(d.to), cc: addresses(d.cc), bcc: addresses(d.bcc), subject: d.subject, bodyHtml: d.body,
+      attachments: d.attachments.map((a) => ({ name: a.name, path: a.path })),
+      replyToEmailId: replying ? compose!.replyTo!.id : null,
+    });
+    win.close();
+  }
+
+  /** The draft goes to the Drafts folder and its server copy; the main window lists it after its next sync. */
+  function handleSaveDraft() {
+    const d = latestDraft;
+    if (d) {
+      const text = new DOMParser().parseFromString(d.body, 'text/html').body.textContent ?? '';
+      fireSaveDraft(accountId, {
+        id: crypto.randomUUID(), subject: d.subject, preview: text.trim().slice(0, 200), body: d.body,
+        date: new Date().toISOString(), hasAttachment: d.attachments.length > 0,
+        to: recipients(d.to), cc: recipients(d.cc), draftData: d,
+      }, true);
+    }
+    win.close();
+  }
+
+  function handleDelete() {
+    if (!email || request?.kind !== 'message') return;
+    fireDeleteEmail(accountId, email.id);
+    win.close();
+  }
+
+  async function handleSaveAttachment(index: number, filename: string) {
+    if (!email) return;
+    const path = await dialogSave({ defaultPath: filename });
+    if (path) await saveAttachment(accountId, email.id, index, path);
+  }
+</script>
+
+<div class="mail-window">
+  {#if compose}
+    <ComposePane
+      mode={compose.mode}
+      replyTo={compose.replyTo}
+      draft={compose.draft}
+      {accountId}
+      signature={request?.signature ?? ''}
+      onDraftChange={(d) => { latestDraft = d; latestDraftSubject = d.subject; }}
+      onSend={handleSend}
+      onDiscard={() => win.close()}
+      onSaveDraft={handleSaveDraft}
+    />
+  {:else if email}
+    <div class="window-actions">
+      {#if accountId}
+        <button type="button" class="btn" onclick={() => startCompose('reply')} disabled={email.noReply}>{t('compose.reply')}</button>
+        <button type="button" class="btn" onclick={() => startCompose('replyAll')} disabled={email.noReply}>{t('compose.replyAll')}</button>
+        <button type="button" class="btn" onclick={() => startCompose('forward')}>{t('compose.forward')}</button>
+      {/if}
+      {#if request?.kind === 'message'}
+        <button type="button" class="btn" onclick={handleDelete}>{t('common.delete')}</button>
+      {/if}
+    </div>
+    <ReadingPane
+      {email}
+      {darkMode}
+      isJunk={email.folder === 'junk'}
+      focused
+      onOpenAttachment={request?.kind === 'message' ? (i) => openAttachment(accountId, email!.id, i) : undefined}
+      onSaveAttachment={request?.kind === 'message' ? handleSaveAttachment : undefined}
+    />
+  {:else if failed}
+    <p class="window-message">{failed}</p>
+  {/if}
+</div>
+
+<style>
+  .mail-window {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+  }
+
+  .window-actions {
+    display: flex;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border-light);
+  }
+
+  .btn {
+    padding: 5px 12px;
+    border: 1px solid var(--border-light);
+    border-radius: 6px;
+    background: var(--bg-secondary, var(--bg-primary));
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .window-message {
+    padding: 24px;
+    color: var(--text-secondary);
+  }
+</style>

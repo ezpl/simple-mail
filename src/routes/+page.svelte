@@ -157,6 +157,7 @@
   import { groupThreads } from '$lib/threading';
   import { mailView, loadMailView, FLAT_FOLDERS } from '$lib/mailView.svelte';
   import { loadRemoteImages, applyRemoteImagesSetting } from '$lib/remoteImages.svelte';
+  import { openMailWindow, openMailArg, launchMailArg } from '$lib/mailWindow';
   import { folderColour, loadFolderColours, setFolderColour, type FolderColour } from '$lib/folderColours.svelte';
   import { createFolder } from '$lib/data/dataService';
   import type { PendingActivity } from '$lib/networkActivity.svelte';
@@ -1065,6 +1066,7 @@
         if (lastFolder && startAccount.folders.some((f) => f.id === lastFolder)) handleSelectFolder(lastFolder);
         contactLists = await getContactLists(startAccount.id);
         startupStatus = 'ready';
+        launchMailArg().then((arg) => { if (arg) openMailArg(arg, startAccount.id, startAccount.signature ?? ''); }).catch(() => {});
         // Reading-path memory bench (debug builds, opt-in). Drives selection
         // directly so it never marks mail read or touches IMAP.
         const benchHost = {
@@ -2311,9 +2313,11 @@
   onMount(() => {
     let unlistenOpen: (() => void) | undefined;
     let unlistenDrop: (() => void) | undefined;
+    let unlistenMailArg: (() => void) | undefined;
     loadLastImportCalendar().then((id) => { if (id) lastImportCalendarId = id; }).catch(() => {});
     launchCalendarFile().then((path) => { if (path) { activeNav = 'calendar'; openCalendarPath(path); } }).catch(() => {});
     listen<string>('calendar:open-file', (e) => { activeNav = 'calendar'; openCalendarPath(e.payload); }).then((u) => (unlistenOpen = u));
+    listen<string>('mail:open-arg', (e) => openMailArg(e.payload, activeAccountId, activeAccount?.signature ?? '')).then((u) => (unlistenMailArg = u));
     if ('__TAURI_INTERNALS__' in window) {
       getCurrentWebview().onDragDropEvent((e) => {
         if (e.payload.type !== 'drop') return;
@@ -2321,7 +2325,7 @@
         if (path) { activeNav = 'calendar'; openCalendarPath(path); }
       }).then((u) => (unlistenDrop = u)).catch(() => {});
     }
-    return () => { unlistenOpen?.(); unlistenDrop?.(); };
+    return () => { unlistenOpen?.(); unlistenDrop?.(); unlistenMailArg?.(); };
   });
 
   function handleSelectFolder(folderId: string) {
@@ -2465,6 +2469,10 @@
   });
 
   let rowMenu = $state<{ x: number; y: number; open: boolean } | null>(null);
+  function openMessageWindow(email: Email) {
+    openMailWindow({ kind: 'message', accountId: activeAccountId, email, signature: activeAccount?.signature ?? '' });
+  }
+
   function handleRowContextMenu(email: Email, ev: MouseEvent) {
     ev.preventDefault();
     if (!checkedEmailIds.has(email.id)) handleSelectEmail(email);
@@ -3720,6 +3728,12 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="row-menu-backdrop" onclick={() => (rowMenu = null)} oncontextmenu={(e) => { e.preventDefault(); rowMenu = null; }}></div>
         <div class="row-menu" role="menu" tabindex="-1" style="left: {rowMenu.x}px; top: {rowMenu.y}px;">
+          {#if selectedEmail && selectedEmail.folder !== 'drafts'}
+            {@const target = selectedEmail}
+            <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = false)} onclick={() => { rowMenu = null; openMessageWindow(target); }}>
+              <span>{t('readingPane.openInNewWindow')}</span>
+            </button>
+          {/if}
           <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = true)} onclick={() => rowMenu && (rowMenu.open = true)}>
             <span>{t('folders.moveTo')}</span><span aria-hidden="true">›</span>
           </button>
@@ -3776,6 +3790,7 @@
                 currentFolder={activeFolder}
                 folderName={activeAccount?.folders.find((f) => f.id === activeFolder)?.name ?? activeFolder}
                 onSelectEmail={handleSelectEmail}
+                onOpenWindow={openMessageWindow}
                 onOpenDraft={(email) => {
                   // The auto-open effect already opened it — double-click just focuses
                   if (activeDraftId === email.id) {

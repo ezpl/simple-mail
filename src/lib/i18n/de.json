@@ -136,7 +136,9 @@
     "fewerRecipients": "Weniger anzeigen",
     "loadRemoteMessage": "Bilder in dieser Nachricht laden",
     "loadRemoteSender": "Bilder von {address} immer laden",
-    "loadRemoteDomain": "Bilder von {domain} immer laden"
+    "loadRemoteDomain": "Bilder von {domain} immer laden",
+    "openInNewWindow": "In neuem Fenster öffnen",
+    "nothingToShow": "Dieses Fenster hat nichts anzuzeigen."
   },
   "compose": {
     "newMail": "Neue E-Mail",

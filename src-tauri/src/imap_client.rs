@@ -1580,7 +1580,7 @@ fn parse_loose_date(s: &str) -> Option<String> {
 /// all. A genuinely textless message (e.g. attachment-only) yields a single
 /// space so callers can distinguish "fetched, nothing to preview" from
 /// "envelope-only, preview not yet fetched" (which stays as `""`).
-fn extract_preview(raw: &str) -> String {
+pub(crate) fn extract_preview(raw: &str) -> String {
     let result = extract_preview_inner(raw);
     if result.is_empty() { " ".to_string() } else { result }
 }
@@ -2017,7 +2017,7 @@ fn extract_auth_results(raw: &str) -> String {
 /// Extract HTML body from raw RFC 822 message.
 /// Falls back to wrapping plaintext in <pre> if no HTML part found.
 /// Inline images referenced via `cid:` URIs are resolved to `data:` URIs.
-fn extract_html_body(raw: &str) -> String {
+pub(crate) fn extract_html_body(raw: &str) -> String {
     let message = match mail_parser::MessageParser::default().parse(raw.as_bytes()) {
         Some(msg) => msg,
         None => {

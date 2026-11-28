@@ -136,7 +136,9 @@
     "fewerRecipients": "간단히 보기",
     "loadRemoteMessage": "이 메시지의 이미지 불러오기",
     "loadRemoteSender": "{address}의 이미지 항상 불러오기",
-    "loadRemoteDomain": "{domain}의 이미지 항상 불러오기"
+    "loadRemoteDomain": "{domain}의 이미지 항상 불러오기",
+    "openInNewWindow": "새 창에서 열기",
+    "nothingToShow": "이 창에 표시할 내용이 없습니다."
   },
   "compose": {
     "newMail": "새 메일",

@@ -26,6 +26,7 @@ mod regional;
 mod ical_zone;
 pub mod invitations;
 mod tnef;
+mod mail_window;
 
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7284,10 +7285,12 @@ pub fn run() {
                 let _ = w.set_focus();
             }
             // A second launch by opening an .ics file hands the file to this one.
-            if let Some(path) = calendar_file_arg(args.into_iter()) {
+            if let Some(path) = calendar_file_arg(args.clone().into_iter()) {
                 let _ = tauri::Emitter::emit(app, "calendar:open-file", path);
             }
+            mail_window::open_mail_arg(app, args);
         }))
+        .manage(mail_window::MailWindowRequests::default())
         // Size, position and maximised state only: the window draws its own title bar, so decorations stay off.
         .plugin(
             tauri_plugin_window_state::Builder::new()
@@ -7296,6 +7299,7 @@ pub fn run() {
                         | tauri_plugin_window_state::StateFlags::POSITION
                         | tauri_plugin_window_state::StateFlags::MAXIMIZED,
                 )
+                .with_filter(|label| label == "main")
                 .build(),
         )
         .plugin(tauri_plugin_log::Builder::new().level(LevelFilter::Info).build())
@@ -7349,6 +7353,10 @@ pub fn run() {
             bench::bench_sample,
             bench::bench_append,
             get_all_accounts,
+            mail_window::open_mail_window,
+            mail_window::take_mail_window_request,
+            mail_window::launch_mail_arg,
+            mail_window::read_eml_file,
             window_chrome,
             regional_settings,
             user_display_name,
