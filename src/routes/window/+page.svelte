@@ -8,7 +8,8 @@
   import ReadingPane from '$lib/components/ReadingPane.svelte';
   import ComposePane from '$lib/components/ComposePane.svelte';
   import type { ComposeDraft, ComposeMode, Contact, Email } from '$lib/types';
-  import { fetchEmailBody, loadAccentColor, loadLocale, loadTheme, openAttachment, saveAttachment } from '$lib/data/dataService';
+  import { deleteOutboxMessage, fetchEmailBody, flushOutbox, loadAccentColor, loadLocale, loadTheme, openAttachment, queueDelayedEmail, saveAttachment } from '$lib/data/dataService';
+  import { sendDelay, loadSendDelay } from '$lib/sendDelay.svelte';
   import { fireDeleteEmail, fireSaveDraft, fireSendEmail } from '$lib/stores/mailStore.svelte';
   import { applyAccent } from '$lib/theme';
   import { setLocale, detectLocale, t } from '$lib/i18n/index.svelte';
@@ -45,7 +46,7 @@
   }
 
   onMount(async () => {
-    const [theme, accent, loc] = await Promise.all([loadTheme(), loadAccentColor(), loadLocale(), loadRemoteImages()]);
+    const [theme, accent, loc] = await Promise.all([loadTheme(), loadAccentColor(), loadLocale(), loadRemoteImages(), loadSendDelay()]);
     setLocale(loc ?? detectLocale());
     darkMode = theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
     document.documentElement.setAttribute('data-theme', darkMode ? 'dark' : 'light');
@@ -89,12 +90,58 @@
   function handleSend(d: { to: string; cc: string; bcc: string; subject: string; body: string; attachments: { name: string; path: string }[] }) {
     const addresses = (s: string) => recipients(s).map((c) => c.email);
     const replying = compose?.replyTo && request?.kind === 'message' && (compose.mode === 'reply' || compose.mode === 'replyAll');
-    fireSendEmail(accountId, {
+    const outbound = {
       to: addresses(d.to), cc: addresses(d.cc), bcc: addresses(d.bcc), subject: d.subject, bodyHtml: d.body,
       attachments: d.attachments.map((a) => ({ name: a.name, path: a.path })),
       replyToEmailId: replying ? compose!.replyTo!.id : null,
-    });
+    };
+    const delay = sendDelay.seconds ?? 0;
+    if (delay > 0) { void startDelayedSend(outbound, delay); return; }
+    fireSendEmail(accountId, outbound);
     win.close();
+  }
+
+  // Delayed send, as in the main window: the message waits in the Outbox while a bar counts down.
+  let delayedSend = $state<{ id: string; remaining: number; mode: ComposeMode; replyTo: Email | null; draft: ComposeDraft | null } | null>(null);
+  let delayedTimer: ReturnType<typeof setInterval> | null = null;
+
+  function stopDelayedTimer() {
+    if (delayedTimer) clearInterval(delayedTimer);
+    delayedTimer = null;
+  }
+
+  async function startDelayedSend(outbound: Parameters<typeof queueDelayedEmail>[1], delay: number) {
+    if (!compose) return;
+    const restore = { mode: compose.mode, replyTo: compose.replyTo, draft: latestDraft };
+    let id: string;
+    try { id = await queueDelayedEmail(accountId, outbound, delay); }
+    catch { fireSendEmail(accountId, outbound); win.close(); return; }
+    delayedSend = { id, remaining: delay, ...restore };
+    compose = null;
+    delayedTimer = setInterval(() => {
+      if (!delayedSend) return;
+      delayedSend.remaining -= 1;
+      if (delayedSend.remaining <= 0) void sendDelayedNow();
+    }, 1000);
+  }
+
+  async function sendDelayedNow() {
+    if (!delayedSend) return;
+    delayedSend = null;
+    stopDelayedTimer();
+    await flushOutbox(accountId).catch(() => {});
+    win.close();
+  }
+
+  /** Take the message back out of the Outbox and reopen it in this window's composer. */
+  async function cancelDelayedSend() {
+    const d = delayedSend;
+    if (!d) return;
+    delayedSend = null;
+    stopDelayedTimer();
+    try { await deleteOutboxMessage(d.id, false); }
+    catch { failed = t('sendDelay.alreadySending'); return; }
+    compose = { mode: d.mode, replyTo: d.replyTo, draft: d.draft };
   }
 
   /** The draft goes to the Drafts folder and its server copy; the main window lists it after its next sync. */
@@ -137,6 +184,12 @@
       onDiscard={() => win.close()}
       onSaveDraft={handleSaveDraft}
     />
+  {:else if delayedSend}
+    <div class="window-actions" role="status">
+      <span>{t('sendDelay.sending', { seconds: delayedSend.remaining })}</span>
+      <button type="button" class="btn" onclick={cancelDelayedSend}>{t('sendDelay.cancel')}</button>
+      <button type="button" class="btn" onclick={sendDelayedNow}>{t('sendDelay.sendNow')}</button>
+    </div>
   {:else if email}
     <div class="window-actions">
       {#if accountId}
