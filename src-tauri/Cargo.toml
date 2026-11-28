@@ -91,6 +91,9 @@ hickory-resolver = "0.26"
 # Cross-platform disk free-space reader (for the storage-quota feature)
 fs4 = "0.8"
 
+# Passphrase key slot of the encrypted settings-sync document.
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Already in the tree via tauri's Linux stack; used directly to set the WebKit
 # cache model, which wry leaves at the browser default. See `install_webview_cache_model`.

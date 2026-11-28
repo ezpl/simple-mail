@@ -53,6 +53,7 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { save as dialogSave, open as dialogOpen } from '@tauri-apps/plugin-dialog';
   import { listen } from '$lib/stores/safeListen';
+  import { runSettingsSync } from '$lib/settingsSync';
   import {
     fireToggleStar,
     fireMarkRead,
@@ -1073,6 +1074,7 @@
         void startBenchIfConfigured(benchHost);
         // Trigger initial sync for configured accounts (non-blocking)
         handleSyncAll();
+        void runSettingsSync().then((changed) => { if (changed) location.reload(); });
         // Set up periodic per-account sync check (every 60s)
         syncTimerId = setInterval(() => handlePerAccountSync(), 60_000);
         // Listen for backend push after a message is sent (sync Sent folder + \Answered flag).
@@ -1472,6 +1474,9 @@
       // Per-account: each mailbox sends as its own address.
       try { await flushOutbox(acct.id); } catch { /* best-effort */ }
     }
+
+    // Another PC's settings replace what every view has loaded, so the window starts again.
+    if (await runSettingsSync()) { location.reload(); return; }
 
     // Reload all accounts to pick up changes
     try {
