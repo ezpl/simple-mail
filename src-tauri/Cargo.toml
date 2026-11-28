@@ -81,6 +81,8 @@ mail-parser = "0.9"
 axum = "0.8"
 tower-http = { version = "0.6", features = ["cors"] }
 tauri-plugin-single-instance = "2.4.0"
+# 2.5 needs Tauri 2.12; the app is on 2.11.
+tauri-plugin-window-state = "~2.4"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 aes-gcm = "0.10.3"
 rand = "0.10.0"

@@ -1052,13 +1052,18 @@
       const loadedAccent = await loadAccentColor();
       const loadedLocale = await loadLocale();
       setLocale(loadedLocale ?? detectLocale());
-      await Promise.all([loadMailView(), loadFolderColours(), loadRemoteImages()]);
+      const [, lastAccountId, lastFolder] = await Promise.all([
+        Promise.all([loadMailView(), loadFolderColours(), loadRemoteImages()]),
+        loadSetting('lastAccountId'), loadSetting('lastFolder'),
+      ]);
       accounts = loadedAccounts;
       theme = loadedTheme;
       accentColor = loadedAccent;
       if (accounts.length > 0) {
-        applyAccountState(accounts[0].id, accounts);
-        contactLists = await getContactLists(accounts[0].id);
+        const startAccount = accounts.find((a) => a.id === lastAccountId) ?? accounts[0];
+        applyAccountState(startAccount.id, accounts);
+        if (lastFolder && startAccount.folders.some((f) => f.id === lastFolder)) handleSelectFolder(lastFolder);
+        contactLists = await getContactLists(startAccount.id);
         startupStatus = 'ready';
         // Reading-path memory bench (debug builds, opt-in). Drives selection
         // directly so it never marks mail read or touches IMAP.
@@ -1293,6 +1298,13 @@
     const inboxEmails = acct.emails.filter((e) => e.folder === 'inbox');
     selectedEmailId = inboxEmails[0]?.id ?? '';
   }
+
+  // The next start opens on the account and folder in view now.
+  $effect(() => {
+    if (startupStatus !== 'ready' || !activeAccountId) return;
+    fireSetSetting('lastAccountId', activeAccountId);
+    fireSetSetting('lastFolder', activeFolder);
+  });
 
   async function closeAppWindow() {
     try {

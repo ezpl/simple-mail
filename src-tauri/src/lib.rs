@@ -7288,6 +7288,16 @@ pub fn run() {
                 let _ = tauri::Emitter::emit(app, "calendar:open-file", path);
             }
         }))
+        // Size, position and maximised state only: the window draws its own title bar, so decorations stay off.
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::SIZE
+                        | tauri_plugin_window_state::StateFlags::POSITION
+                        | tauri_plugin_window_state::StateFlags::MAXIMIZED,
+                )
+                .build(),
+        )
         .plugin(tauri_plugin_log::Builder::new().level(LevelFilter::Info).build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
