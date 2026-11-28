@@ -7,6 +7,7 @@
    * button is pressed.
    */
   import type { CalendarCategory, CalendarInvite } from '$lib/types';
+  import { contactColour } from '$lib/contactColour';
   import Select from './Select.svelte';
   import { inviteRepeats, inviteWhen } from '$lib/inviteText';
   import { t } from '$lib/i18n/index.svelte';
@@ -97,7 +98,7 @@
         <ul class="invite-attendees">
           {#each invite.attendees as a (a.email)}
             <li class="invite-attendee" title={a.email}>
-              <span class="invite-avatar" style="background:{a.color}">{a.initials}</span>
+              <span class="invite-avatar" style="background:{contactColour(a.email)}">{a.initials}</span>
               <span>{a.name}{#if a.role === 'optional'}<span class="invite-optional">{t('invite.optional')}</span>{/if}</span>
               <span class="invite-status" data-status={a.status ?? 'NEEDS-ACTION'}>{statusLabel(a.status)}</span>
             </li>

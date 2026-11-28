@@ -32,6 +32,7 @@ use tokio::sync::watch;
 
 use crate::carddav_client;
 use crate::caldav_client;
+use crate::make_avatar_color;
 
 // ── Shared state ────────────────────────────────────────
 
@@ -1251,15 +1252,6 @@ fn make_initials(name: &str, email: &str) -> String {
         .map(|w| w.chars().next().unwrap_or(' '))
         .collect::<String>()
         .to_uppercase()
-}
-
-fn make_avatar_color(email: &str) -> String {
-    let colors = [
-        "#0078d4", "#498205", "#8764b8", "#ca5010",
-        "#c50f1f", "#038387", "#6b69d6", "#bf0077",
-    ];
-    let hash = email.bytes().fold(0usize, |acc, b| acc.wrapping_add(b as usize));
-    colors[hash % colors.len()].to_string()
 }
 
 #[cfg(test)]

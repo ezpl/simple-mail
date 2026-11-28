@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { CalendarEvent, CalendarCategory, CalendarViewMode, EventAttendee, EventRecurrence, FullContact } from '$lib/types';
+  import { contactColour } from '$lib/contactColour';
   import {
     getWeekDays,
     getMonthGrid,
@@ -1536,7 +1537,7 @@
                       {#if photo}
                         <img class="event-attendee-avatar" src={photo} alt="" />
                       {:else}
-                        <span class="event-attendee-avatar" style="background: {a.color}">{a.initials}</span>
+                        <span class="event-attendee-avatar" style="background: {contactColour(a.email)}">{a.initials}</span>
                       {/if}
                       <span>{a.name}</span>
                     </div>
@@ -1817,7 +1818,7 @@
                   {#if photo}
                     <img class="event-attendee-avatar" src={photo} alt="" />
                   {:else}
-                    <span class="event-attendee-avatar" style="background: {a.color}">{a.initials}</span>
+                    <span class="event-attendee-avatar" style="background: {contactColour(a.email)}">{a.initials}</span>
                   {/if}
                   <span>{a.name}</span>
                   {#if a.status}<span class="event-attendee-status" data-status={a.status}>{statusLabel(a.status)}</span>{/if}
@@ -1992,7 +1993,7 @@
                     {#if att.photoUrl}
                       <img class="ev-att-chip-avatar" src={att.photoUrl} alt="" />
                     {:else}
-                      <span class="ev-att-chip-avatar" style="background:{att.color}">{att.initials}</span>
+                      <span class="ev-att-chip-avatar" style="background:{contactColour(att.email)}">{att.initials}</span>
                     {/if}
                     <span class="ev-att-chip-name">{att.name || att.email}</span>
                     <button class="ev-att-remove-btn" onclick={() => removeAttendee(att.email)} aria-label={t('common.remove')}>×</button>
@@ -2023,7 +2024,7 @@
                     {#if c.photoUrl}
                       <img class="ev-att-av" src={c.photoUrl} alt="" />
                     {:else}
-                      <span class="ev-att-av" style="background:{c.color}">{c.initials}</span>
+                      <span class="ev-att-av" style="background:{contactColour(c.email)}">{c.initials}</span>
                     {/if}
                     <div class="ev-att-info">
                       <span class="ev-att-name">{c.name}</span>

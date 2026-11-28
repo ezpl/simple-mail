@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import type { FullContact, ContactList, ContactListMember } from '$lib/types';
+  import { contactColour } from '$lib/contactColour';
   import { fireToggleContactFavorite } from '$lib/stores/contactsStore.svelte';
   import { t } from '$lib/i18n/index.svelte';
   import { isLikelyEmail } from '$lib/utils';
@@ -674,7 +675,7 @@
     {#if contact.photoUrl}
       <img class="contact-avatar-sm contact-avatar-img" src={contact.photoUrl} alt={contact.name} />
     {:else}
-      <span class="contact-avatar-sm" style="background: {contact.color}">{contact.initials}</span>
+      <span class="contact-avatar-sm" style="background: {contactColour(contact.email)}">{contact.initials}</span>
     {/if}
     <div class="contact-item-info">
       <span class="contact-item-name">{contact.name}</span>
@@ -875,7 +876,7 @@
               {#if mc?.photoUrl}
                 <img class="contact-avatar-sm contact-avatar-img" src={mc.photoUrl} alt={member.name || member.email} />
               {:else}
-                <span class="contact-avatar-sm" style="background: {mc?.color ?? 'var(--accent, #0078d4)'}">{getInitials(member.name || member.email)}</span>
+                <span class="contact-avatar-sm" style="background: {contactColour(member.email)}">{getInitials(member.name || member.email)}</span>
               {/if}
               <div class="list-member-info">
                 <span class="list-member-name">{member.name || member.email}</span>
@@ -921,7 +922,7 @@
           {#if selectedContact.photoUrl}
             <img class="contact-hero-avatar contact-hero-avatar-img" src={selectedContact.photoUrl} alt={selectedContact.name} />
           {:else}
-            <div class="contact-hero-avatar" style="background: {selectedContact.color}">
+            <div class="contact-hero-avatar" style="background: {contactColour(selectedContact.email)}">
               {selectedContact.initials}
             </div>
           {/if}
@@ -1349,7 +1350,7 @@
                   {#if contact.photoUrl}
                     <img class="contact-avatar-sm contact-avatar-img" src={contact.photoUrl} alt={contact.name} />
                   {:else}
-                    <span class="contact-avatar-sm" style="background: {contact.color}">{contact.initials}</span>
+                    <span class="contact-avatar-sm" style="background: {contactColour(contact.email)}">{contact.initials}</span>
                   {/if}
                   <span class="cl-pick-name">{contact.name}</span>
                   <span class="cl-pick-email">{contact.email}</span>
