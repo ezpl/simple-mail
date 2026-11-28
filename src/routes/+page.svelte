@@ -1629,7 +1629,7 @@
     if (!acct) return;
     accounts = refreshed;
     emails = [...acct.emails];
-    const folderMails = acct.emails.filter((e) => e.folder === activeFolder);
+    const folderMails = acct.emails.filter((e) => inFolder(e, activeFolder));
     if (!folderMails.some((e) => e.id === selectedEmailId)) selectedEmailId = folderMails[0]?.id ?? '';
   }
 
@@ -1817,11 +1817,14 @@
     syncing = false;
   }
 
+  /** A message is listed in its own folder and in every user folder (Gmail label) holding a copy. */
+  const inFolder = (e: Email, id: string) => e.folder === id || !!e.labelFolders?.includes(id);
+
   // Ignored senders are hidden from the message list (drafts/sent stay
   // visible even if you've muted yourself — the filter only applies to the
   // sender on received mail).
   let folderEmails = $derived(activeFolder === 'outbox' ? outboxEmails : emails.filter((e) =>
-    e.folder === activeFolder &&
+    inFolder(e, activeFolder) &&
     !e.isSending &&
     !(e.folder !== 'sent' && e.folder !== 'drafts' && mutedAddresses.has(e.from.email.toLowerCase()))
   ));
@@ -1885,7 +1888,7 @@
         if (e.folder === 'drafts' && !e.isSending) {
           acc[e.folder] = (acc[e.folder] || 0) + 1;
         } else if (!e.isRead) {
-          acc[e.folder] = (acc[e.folder] || 0) + 1;
+          for (const f of [e.folder, ...(e.labelFolders ?? [])]) acc[f] = (acc[f] || 0) + 1;
         }
         return acc;
       },

@@ -80,6 +80,8 @@ export interface Email {
   hasAttachment: boolean;
   attachments?: Attachment[];
   folder: string;
+  /** User folders (Gmail labels) holding a copy besides `folder`; the message is listed there too. */
+  labelFolders?: string[];
   /** Inbox priority bucket (true = Priority, false = Regular). */
   isFocused?: boolean;
   replyTo?: string;

@@ -176,6 +176,9 @@ pub struct Email {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentEntry>,
     pub folder: String,
+    /// User folders (Gmail labels) that hold a copy besides `folder`; the message is listed there too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub label_folders: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub reply_to: String,
     /// A reply cannot reach anyone: a model said so with very high confidence,
@@ -6333,6 +6336,7 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
     let mut recipients_by_email = query_recipients_for(conn, &in_view, params.as_slice());
     let mut attachments_by_email = query_attachments_for(conn, &in_view, params.as_slice());
     let mut labels_by_email = query_user_labels_for(conn, &in_view, params.as_slice());
+    let mut label_folders_by_email = query_label_folders_for(conn, &in_view, params.as_slice());
     let reply_verdicts = query_reply_verdicts_for(conn, &in_view, params.as_slice());
 
     // `body` is read to derive `search_text` and is not sent. The frontend only
@@ -6367,6 +6371,8 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
         let photo_url = contact_photos.get(&fe.to_lowercase()).cloned();
         let attachments = attachments_by_email.remove(&id).unwrap_or_default();
         let labels = labels_by_email.remove(&id).unwrap_or_default();
+        let mut label_folders = label_folders_by_email.remove(&id).unwrap_or_default();
+        label_folders.retain(|f| *f != folder);
         let search_text = search_text::build(&body);
         let no_reply = reply_verdicts
             .get(&id)
@@ -6391,6 +6397,7 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
             has_attachment: att != 0,
             attachments,
             folder,
+            label_folders,
             reply_to,
             no_reply,
             message_id,
@@ -6512,6 +6519,31 @@ fn query_user_labels_for(
             continue;
         }
         by_email.entry(email_id).or_default().push(label.trim_start_matches('\\').to_string());
+    }
+    by_email
+}
+
+/// The user folders holding a server copy of every message matching `in_view`.
+fn query_label_folders_for(
+    conn: &Connection,
+    in_view: &str,
+    params: &[&dyn rusqlite::ToSql],
+) -> std::collections::HashMap<String, Vec<String>> {
+    let mut by_email: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    let sql = format!(
+        "SELECT DISTINCT email_id, folder FROM imap_uid_map
+         WHERE email_id IN {in_view} ORDER BY email_id, folder"
+    );
+    let Ok(mut stmt) = conn.prepare(&sql) else { return by_email };
+    let rows = stmt.query_map(params, |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    });
+    let Ok(rows) = rows else { return by_email };
+    for (email_id, folder) in rows.filter_map(|r| r.ok()) {
+        if folder.starts_with(imap_client::OWN_FOLDER_PREFIX) {
+            by_email.entry(email_id).or_default().push(folder);
+        }
     }
     by_email
 }
