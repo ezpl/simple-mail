@@ -20,7 +20,12 @@ struct Group {
     style: Style,
     /// Characters to skip after a \uN (\ucN).
     uc: usize,
+    /// The code page of the current font (\fN with a \fcharset), when it has its own.
+    encoding: Option<&'static encoding_rs::Encoding>,
 }
+
+/// Content-ID prefix for the Nth \objattph placeholder; tnef.rs puts the attachment's picture there.
+pub const OBJATTPH_CID: &str = "simple-mail-objattph-";
 
 const SKIPPED: &[&str] = &[
     "fonttbl", "colortbl", "stylesheet", "info", "pict", "object", "header", "footer",
@@ -33,6 +38,13 @@ struct Out {
     /// 8-bit text not yet decoded, in the document's code page.
     bytes: Vec<u8>,
     encoding: &'static encoding_rs::Encoding,
+    /// The document's code page (\ansicpg).
+    doc_encoding: &'static encoding_rs::Encoding,
+    /// Font number to code page, from the font table.
+    fonts: std::collections::HashMap<i64, &'static encoding_rs::Encoding>,
+    /// The font table entry being read.
+    font_def: Option<i64>,
+    placeholders: usize,
     /// Plain RTF only: the style the open span carries.
     open: Option<Style>,
     from_html: bool,
@@ -45,6 +57,12 @@ impl Out {
         let text = text.into_owned();
         self.bytes.clear();
         self.push_text(&text);
+    }
+
+    fn push_byte(&mut self, b: u8, g: &Group) {
+        let enc = g.encoding.unwrap_or(self.doc_encoding);
+        if enc != self.encoding { self.flush(); self.encoding = enc; }
+        self.bytes.push(b);
     }
 
     fn push_text(&mut self, text: &str) {
@@ -81,7 +99,8 @@ pub fn to_html(rtf: &[u8]) -> Option<String> {
     if !rtf.starts_with(b"{\\rtf") { return None; }
     let head = &rtf[..rtf.len().min(512)];
     let from_html = head.windows(10).any(|w| w == b"\\fromhtml1");
-    let mut out = Out { html: String::new(), bytes: Vec::new(), encoding: encoding_rs::WINDOWS_1252, open: None, from_html };
+    let mut out = Out { html: String::new(), bytes: Vec::new(), encoding: encoding_rs::WINDOWS_1252,
+        doc_encoding: encoding_rs::WINDOWS_1252, fonts: Default::default(), font_def: None, placeholders: 0, open: None, from_html };
     let mut stack: Vec<Group> = Vec::new();
     let mut cur = Group { uc: 1, ..Group::default() };
     // Characters still to skip after a \uN.
@@ -133,13 +152,13 @@ pub fn to_html(rtf: &[u8]) -> Option<String> {
                             let hex = rtf.get(i..i + 2).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
                             i += 2;
                             if let Some(b) = hex {
-                                if skip_chars > 0 { skip_chars -= 1; } else if writes(&cur, from_html) { out.set_style(cur.style); out.bytes.push(b); }
+                                if skip_chars > 0 { skip_chars -= 1; } else if writes(&cur, from_html) { out.set_style(cur.style); out.push_byte(b, &cur); }
                             }
                         }
                         b'*' => cur.skip = true,
                         b'~' if writes(&cur, from_html) => out.markup(cur.style, "&nbsp;", "\u{a0}"),
                         b'\\' | b'{' | b'}' if writes(&cur, from_html) => {
-                            if skip_chars > 0 { skip_chars -= 1 } else { out.set_style(cur.style); out.bytes.push(d) }
+                            if skip_chars > 0 { skip_chars -= 1 } else { out.set_style(cur.style); out.push_byte(d, &cur) }
                         }
                         b'\r' | b'\n' if writes(&cur, from_html) => out.markup(cur.style, "<br>", "\r\n"),
                         _ => {}
@@ -152,7 +171,7 @@ pub fn to_html(rtf: &[u8]) -> Option<String> {
                 group_start = false;
                 if writes(&cur, from_html) {
                     out.set_style(cur.style);
-                    out.bytes.push(c);
+                    out.push_byte(c, &cur);
                 }
                 i += 1;
             }
@@ -171,7 +190,17 @@ fn control(word: &str, param: Option<i64>, first: bool, cur: &mut Group, out: &m
         "htmltag" if first || cur.skip => { cur.htmltag = true; cur.skip = false; }
         "htmlrtf" => cur.htmlrtf = on,
         "ansicpg" => {
-            if let Some(enc) = param.and_then(|p| codepage::to_encoding(p as u16)) { out.encoding = enc; }
+            if let Some(enc) = param.and_then(|p| u16::try_from(p).ok()).and_then(codepage::to_encoding) { out.doc_encoding = enc; }
+        }
+        "f" if cur.skip => out.font_def = param,
+        "fcharset" => {
+            if let (Some(f), Some(enc)) = (out.font_def, param.and_then(codepage::for_charset)) { out.fonts.insert(f, enc); }
+        }
+        "f" => cur.encoding = param.and_then(|f| out.fonts.get(&f).copied()),
+        "objattph" if !out.from_html && writes(cur, false) => {
+            let img = format!("<img src=\"cid:{}{}\" alt=\"\">", OBJATTPH_CID, out.placeholders);
+            out.placeholders += 1;
+            out.markup(cur.style, &img, "");
         }
         "uc" => cur.uc = param.unwrap_or(1).clamp(0, 10) as usize,
         "u" => {
@@ -195,6 +224,19 @@ fn control(word: &str, param: Option<i64>, first: bool, cur: &mut Group, out: &m
         w if first && SKIPPED.contains(&w) => cur.skip = true,
         _ => {}
     }
+}
+
+/// The HTML with every \objattph placeholder no picture was put in removed.
+pub fn drop_unfilled_placeholders(html: &str) -> String {
+    let lead = format!("<img src=\"cid:{OBJATTPH_CID}");
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find(&lead) {
+        out.push_str(&rest[..at]);
+        rest = rest[at..].find('>').map_or("", |end| &rest[at + end + 1..]);
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The encoding for a Windows code page, as RTF names it in \ansicpg and MAPI in PR_INTERNET_CPID.
@@ -221,6 +263,44 @@ mod codepage {
             1256 => WINDOWS_1256,
             1257 => WINDOWS_1257,
             1258 => WINDOWS_1258,
+            // ISO-8859-1 and US-ASCII are read as their superset, as browsers do.
+            20127 | 28591 => WINDOWS_1252,
+            20866 => KOI8_R,
+            21866 => KOI8_U,
+            28592 => ISO_8859_2,
+            28593 => ISO_8859_3,
+            28594 => ISO_8859_4,
+            28595 => ISO_8859_5,
+            28596 => ISO_8859_6,
+            28597 => ISO_8859_7,
+            28598 => ISO_8859_8,
+            28599 => WINDOWS_1254,
+            28603 => ISO_8859_13,
+            28605 => ISO_8859_15,
+            50220..=50222 => ISO_2022_JP,
+            51932 => EUC_JP,
+            51949 => EUC_KR,
+            54936 => GB18030,
+            _ => return None,
+        })
+    }
+
+    /// The code page of an RTF \fcharset; ANSI, default and symbol fonts keep the document's.
+    pub fn for_charset(charset: i64) -> Option<&'static encoding_rs::Encoding> {
+        to_encoding(match charset {
+            128 => 932,
+            129 => 949,
+            134 => 936,
+            136 => 950,
+            161 => 1253,
+            162 => 1254,
+            163 => 1258,
+            177 => 1255,
+            178 => 1256,
+            186 => 1257,
+            204 => 1251,
+            222 => 874,
+            238 => 1250,
             _ => return None,
         })
     }
@@ -249,5 +329,13 @@ mod tests {
         assert!(html.contains("done€"), "{html}");
         assert!(!html.contains("Calibri"), "{html}");
         assert!(to_html(b"not rtf").is_none());
+    }
+
+    #[test]
+    fn eight_bit_and_unicode_letters_are_decoded() {
+        // \'xx in the document code page, \uN with its \ucN fallback skipped, and a Cyrillic font's own code page.
+        let rtf = br"{\rtf1\ansi\ansicpg1252{\fonttbl{\f0 Calibri;}{\f1\fcharset204 Arial Cyr;}}\f0 \'f8\'e5\'c6 \uc1\u248\'3f\u230\'3f {\f1 \'e4\'e0}}";
+        let html = to_html(rtf).unwrap();
+        assert!(html.contains("øåÆ øæ да"), "{html}");
     }
 }

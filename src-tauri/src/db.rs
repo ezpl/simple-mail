@@ -1094,15 +1094,17 @@ fn migrate_cid_bodies(conn: &Connection) {
 fn migrate_winmail_bodies(conn: &Connection) {
     let done = conn
         .query_row("SELECT value FROM settings WHERE key = 'winmail_bodies_cleared'", [], |row| row.get::<_, String>(0))
-        .map(|v| v == "1")
+        .map(|v| v == "2")
         .unwrap_or(false);
     if done { return; }
+    // Bodies converted by an earlier reader start with tnef::CONVERTED_MARK; read them again too.
     conn.execute(
-        "UPDATE emails SET body = '' WHERE id IN (SELECT email_id FROM email_attachments
+        "UPDATE emails SET body = '' WHERE body LIKE '<!--simple-mail:winmail-converted-->%'
+         OR id IN (SELECT email_id FROM email_attachments
          WHERE mime_type = 'application/ms-tnef' OR lower(filename) = 'winmail.dat')",
         [],
     ).ok();
-    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('winmail_bodies_cleared', '1')", []).ok();
+    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('winmail_bodies_cleared', '2')", []).ok();
 }
 
 /// One-time migration: every server calendar is read again on its next sync, so meetings stored
