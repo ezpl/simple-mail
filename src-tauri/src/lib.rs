@@ -8029,7 +8029,7 @@ SUMMARY:Planning Review\r\n",
         let prepared = invitations::prepare(&event, None, &plan, &texts, &organizer).unwrap().unwrap();
         assert_eq!(prepared.msgs.len(), 1);
         assert_eq!(prepared.msgs[0].to, vec![("Ann".to_string(), "ann@example.org".to_string())]);
-        assert_eq!(prepared.invalid, vec![("Bad".to_string(), "not an address".to_string())]);
+        assert!(prepared.invalid.is_empty());
     }
 
     #[test]

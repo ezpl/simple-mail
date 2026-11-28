@@ -265,14 +265,15 @@ pub struct Prepared {
 }
 
 /// Every message a plan needs, or the refusal that stops all of them. An invalid recipient address
-/// leaves out that recipient only.
+/// leaves out that recipient only; it is reported for an invitation or update, and not for a
+/// cancellation, which is where a corrected address ends up.
 pub fn prepare(event: &ParsedEvent, meeting_url: Option<&str>, plan: &Plan, texts: &InvitationTexts,
                organizer: &(String, String)) -> Result<Result<Prepared, Refusal>> {
     let everyone: Vec<_> = plan.invite.iter().chain(&plan.update).chain(&plan.cancel).cloned().collect();
-    let invalid = match check(&event.summary, organizer, &everyone) {
-        Ok(invalid) => invalid,
-        Err(r) => return Ok(Err(r)),
-    };
+    if let Err(r) = check(&event.summary, organizer, &everyone) {
+        return Ok(Err(r));
+    }
+    let invalid = plan.invite.iter().chain(&plan.update).filter(|a| !valid(&a.1)).cloned().collect();
     let keep = |list: &[(String, String)]| list.iter().filter(|a| valid(&a.1)).cloned().collect::<Vec<_>>();
     let plan = Plan { invite: keep(&plan.invite), update: keep(&plan.update), cancel: keep(&plan.cancel), bump: plan.bump, moved: plan.moved };
     let mut out = Vec::new();
