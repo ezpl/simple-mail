@@ -14,12 +14,12 @@ pub const FOLDER: &str = "Simple Mail Settings";
 const ATTACHMENT: &str = "settings.smsync";
 const PC_ID_KEY: &str = "settings_sync_pc_id";
 
-/// Settings that describe this PC rather than the user: migration flags, the storage limit, offline downloads.
+/// Settings that describe this PC rather than the user: migration flags, the storage limit, offline downloads, the last place open.
 const PER_PC_SETTINGS: &[&str] = &[
     "schema_version", "storage_quota_bytes", "passwords_encrypted", "cid_bodies_cleared",
     "calendar_refetched_for_organiser", "attachment_rows_relisted", "contacts_multivalue_migrated",
     "gmail_all_mail_repaired", "spacer_previews_cleared", "labels_unescape_normalized",
-    "logins_extracted", "placeholder_calendars_dropped",
+    "logins_extracted", "placeholder_calendars_dropped", "lastAccountId", "lastFolder",
 ];
 
 fn is_per_pc_setting(key: &str) -> bool {
@@ -195,8 +195,7 @@ fn gather(conn: &Connection, profile: &str) -> Result<BTreeMap<String, Value>, S
         .map_err(s)?;
     out.insert("profile".to_string(), json!({ "name": name, "carrierAccountId": carrier }));
 
-    // Remembered "always load images" senders (#62) travel here: as settings rows they are already included,
-    // and a table of their own would be gathered here as `images:<…>` records and written back in `apply_one`.
+    // Every other setting travels, the remembered image senders and domains (remoteImageSenders, remoteImageDomains) included.
     for (k, v) in rows(conn, "SELECT key, value FROM settings", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
         if !is_per_pc_setting(&k) {
             out.insert(format!("setting:{k}"), Value::String(v));
