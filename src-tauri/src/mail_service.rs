@@ -448,6 +448,62 @@ pub async fn save_to_sent(
     }
 }
 
+/// List a message the server has just accepted in Sent at once, from the local copy.
+/// The next sync finds the server copy by Message-ID and attaches its UID to this row,
+/// so no duplicate appears; a row with that Message-ID already there is left alone.
+pub fn list_sent_locally(
+    db: &Arc<Mutex<Connection>>,
+    account_id: &str,
+    from_name: &str,
+    from_email: &str,
+    message_id: &str,
+    email: &smtp_client::OutboundEmail,
+) {
+    if message_id.is_empty() {
+        return;
+    }
+    let Ok(mut conn) = db.lock() else { return };
+    let Ok(login) = crate::login::resolve(&conn, account_id) else { return };
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM emails WHERE account_id = ?1 AND message_id = ?2)",
+            rusqlite::params![login.as_str(), message_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(true);
+    if exists {
+        return;
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let preview: String = imap_client::strip_html_tags(&email.body_html).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+    let Ok(tx) = conn.transaction() else { return };
+    let inserted = tx.execute(
+        "INSERT INTO emails (id, account_id, from_name, from_email, from_initials, from_color,
+                             subject, preview, body, date, is_read, is_starred, is_pinned,
+                             is_focused, has_attachment, folder, message_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, 0, 0, 1, ?11, 'sent', ?12)",
+        rusqlite::params![
+            id, login.as_str(), from_name, from_email,
+            crate::make_initials(from_name, from_email), crate::make_avatar_color(from_email),
+            email.subject, preview, email.body_html, chrono::Utc::now().to_rfc3339(),
+            !email.attachments.is_empty() as i32, message_id,
+        ],
+    );
+    if inserted.is_err() {
+        return;
+    }
+    for (list, rtype) in [(&email.to, "to"), (&email.cc, "cc")] {
+        for address in list {
+            let _ = tx.execute(
+                "INSERT INTO email_recipients (email_id, name, email, initials, color, type)
+                 VALUES (?1, '', ?2, ?3, ?4, ?5)",
+                rusqlite::params![id, address, crate::make_initials("", address), crate::make_avatar_color(address), rtype],
+            );
+        }
+    }
+    let _ = tx.commit();
+}
+
 /// Send an email via SMTP, then APPEND it to the Sent folder over IMAP.
 ///
 /// Queues the message first (persisted record with a stable Message-ID) so a
@@ -547,6 +603,7 @@ pub async fn send_email(
     // Save to Sent folder via IMAP APPEND. Best-effort: the message has been
     // SUBMITTED — whatever happens below must not leave the send unresolved.
     save_to_sent(&settings, account_id, &raw_message).await;
+    list_sent_locally(db, account_id, &from_name, &from_email, &message_id, email);
 
     // Emitted unconditionally once SMTP has accepted the message. This event
     // is what stops the compose spinner and clears the optimistic Sent

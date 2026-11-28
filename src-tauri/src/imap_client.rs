@@ -1743,7 +1743,7 @@ fn looks_like_css(text: &str) -> bool {
 /// elements (preheader spacers). Handles the common inline-style patterns
 /// used by marketing mail: `display:none`, `visibility:hidden`, `opacity:0`,
 /// and Outlook's `mso-hide:all`.
-fn strip_html_tags(html: &str) -> String {
+pub(crate) fn strip_html_tags(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut in_tag = false;
     let mut skip_verbatim = false;                 // inside <style> / <script>

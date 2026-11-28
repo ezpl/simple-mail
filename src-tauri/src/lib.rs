@@ -3976,6 +3976,7 @@ async fn flush_outbox(
                 // path used to omit it, leaving no Sent copy on non-Proton
                 // accounts after a retry-after-failure.
                 mail_service::save_to_sent(&settings, &account_id, &raw).await;
+                mail_service::list_sent_locally(&state.db, &account_id, &from_name, &from_email, &message_id, &email);
                 smtp_client::remove_spool(&storage_dir, &id);
                 if let Some(reply_id) = reply_to.as_deref() {
                     mail_service::mark_original_replied(&state.db, &app, &account_id, reply_id).await;

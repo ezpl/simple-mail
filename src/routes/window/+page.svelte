@@ -3,6 +3,7 @@
   // request to the backend, which keeps it under this window's label until the page takes it.
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
+  import { emit } from '@tauri-apps/api/event';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { save as dialogSave } from '@tauri-apps/plugin-dialog';
   import ReadingPane from '$lib/components/ReadingPane.svelte';
@@ -10,7 +11,7 @@
   import type { ComposeDraft, ComposeMode, Contact, Email } from '$lib/types';
   import { deleteOutboxMessage, fetchEmailBody, flushOutbox, loadAccentColor, loadLocale, loadTheme, openAttachment, queueDelayedEmail, saveAttachment } from '$lib/data/dataService';
   import { sendDelay, loadSendDelay } from '$lib/sendDelay.svelte';
-  import { fireDeleteEmail, fireSaveDraft, fireSendEmail } from '$lib/stores/mailStore.svelte';
+  import { fireDeleteEmail, fireSendEmail } from '$lib/stores/mailStore.svelte';
   import { applyAccent } from '$lib/theme';
   import { setLocale, detectLocale, t } from '$lib/i18n/index.svelte';
   import { loadRemoteImages } from '$lib/remoteImages.svelte';
@@ -145,15 +146,18 @@
   }
 
   /** The draft goes to the Drafts folder and its server copy; the main window lists it after its next sync. */
-  function handleSaveDraft() {
+  async function handleSaveDraft() {
     const d = latestDraft;
     if (d) {
       const text = new DOMParser().parseFromString(d.body, 'text/html').body.textContent ?? '';
-      fireSaveDraft(accountId, {
+      const draft = {
         id: crypto.randomUUID(), subject: d.subject, preview: text.trim().slice(0, 200), body: d.body,
         date: new Date().toISOString(), hasAttachment: d.attachments.length > 0,
         to: recipients(d.to), cc: recipients(d.cc), draftData: d,
-      }, true);
+      };
+      // Saved before the main window is told, so its reload finds the draft in Drafts.
+      try { await invoke('save_draft', { accountId, draft, upload: true }); await emit('mail:local-change'); }
+      catch (err) { console.error('save_draft failed:', err); }
     }
     win.close();
   }

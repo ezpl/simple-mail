@@ -276,6 +276,7 @@
   let syncErrors = $state<string[]>([]);
   let syncTimerId: ReturnType<typeof setInterval> | null = null;
   let unlistenMailSent: (() => void) | null = null;
+  let unlistenLocalChange: (() => void) | null = null;
   let unlistenSyncProgress: (() => void) | null = null;
   // The bottom bar: real progress once the backend has reported a total, a running segment until then.
   let syncProgress = $state<MailSyncProgressEvent | null>(null);
@@ -1153,9 +1154,11 @@
         // increments it). A raw listen ran the sync but left the counter stuck,
         // so the activity indicator spun forever after every successful send.
         subscribeSent((acctId) => {
+          if (!syncing) void reloadFromDb().catch(() => {});
           handleSyncAccount(acctId);
           void refreshOutbox();
         }).then((unlisten) => { unlistenMailSent = unlisten; });
+        listen('mail:local-change', () => { if (!syncing) void reloadFromDb().catch(() => {}); }).then((unlisten) => { unlistenLocalChange = unlisten; });
         subscribeSyncProgress((p) => { if (syncing) syncProgress = p; }).then((unlisten) => { unlistenSyncProgress = unlisten; });
         // Phase 1: backend pushes echoes via the mail event channels. The store
         // filters stale echoes; we apply the new values to the relevant emails array.
@@ -1235,6 +1238,7 @@
     flushPersistDraft();
     if (syncTimerId) clearInterval(syncTimerId);
     if (unlistenMailSent) unlistenMailSent();
+    if (unlistenLocalChange) unlistenLocalChange();
     unlistenSyncProgress?.();
     if (unlistenOffline) unlistenOffline();
     if (unlistenFlagEvents) unlistenFlagEvents();
@@ -1618,6 +1622,17 @@
 
     syncErrors = errors;
     syncing = false;
+  }
+
+  /** Show what the database holds now, without a sync: a sent message or a draft saved in another window. */
+  async function reloadFromDb() {
+    const refreshed = await loadAccounts();
+    const acct = refreshed.find((a) => a.id === activeAccountId);
+    if (!acct) return;
+    accounts = refreshed;
+    emails = [...acct.emails];
+    const folderMails = acct.emails.filter((e) => e.folder === activeFolder);
+    if (!folderMails.some((e) => e.id === selectedEmailId)) selectedEmailId = folderMails[0]?.id ?? '';
   }
 
   async function handleSyncAccount(accountId: string) {
