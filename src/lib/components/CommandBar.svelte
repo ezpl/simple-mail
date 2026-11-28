@@ -29,6 +29,7 @@
     onNewEvent?: () => void;
     onOpenCalendarFile?: () => void;
     onNewContact?: () => void;
+    onNewTask?: () => void;
     onEditContact?: () => void;
     onDeleteContact?: () => void;
     contactReadOnly?: boolean;
@@ -64,6 +65,7 @@
     onNewEvent,
     onOpenCalendarFile,
     onNewContact,
+    onNewTask,
     onEditContact,
     onDeleteContact,
     contactReadOnly,
@@ -147,6 +149,8 @@
       left.push({ kind: 'sep', id: 's1' });
       left.push({ kind: 'btn', id: 'editContact', iconKey: 'edit', label: t('common.edit'), tooltip: contactReadOnly ? t('commandBar.readOnly') : t('commandBar.editContact'), tooltipPosition: 'bottom', onClick: () => onEditContact?.(), disabled: contactReadOnly });
       left.push({ kind: 'btn', id: 'deleteContact', danger: true, iconKey: 'trash', label: t('common.delete'), tooltip: contactReadOnly ? t('commandBar.readOnly') : t('commandBar.delete'), tooltipPosition: 'bottom', onClick: () => onDeleteContact?.(), disabled: contactReadOnly });
+    } else if (activeView === 'tasks') {
+      left.push({ kind: 'btn', id: 'newTask', primary: true, iconKey: 'newTask', label: t('tasks.newTask'), tooltip: t('tasks.newTask'), tooltipPosition: 'bottom', onClick: () => onNewTask?.() });
     }
 
     if (canUndo) {
@@ -276,6 +280,8 @@
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>
   {:else if key === 'newEvent'}
     <svg width="16" height="16" viewBox="0 0 24 24"><path fill="currentColor" d="M17.5 12a5.5 5.5 0 1 1 0 11a5.5 5.5 0 0 1 0-11m.25-9A3.25 3.25 0 0 1 21 6.25l.001 5.773a6.5 6.5 0 0 0-1.5-.71L19.5 8.5h-15v9.25c0 .966.784 1.75 1.75 1.75h5.064c.172.534.412 1.038.709 1.501L6.25 21A3.25 3.25 0 0 1 3 17.75V6.25A3.25 3.25 0 0 1 6.25 3zm-.25 11l-.09.008a.5.5 0 0 0-.402.402L17 14.5V17h-2.5l-.09.008a.5.5 0 0 0-.402.402L14 17.5l.008.09a.5.5 0 0 0 .402.402l.09.008H17v2.5l.008.09a.5.5 0 0 0 .402.402l.09.008l.09-.008a.5.5 0 0 0 .402-.402L18 20.5V18h2.5l.09-.008a.5.5 0 0 0 .402-.402L21 17.5l-.008-.09a.5.5 0 0 0-.402-.402L20.5 17H18v-2.5l-.008-.09a.5.5 0 0 0-.402-.402zm.25-9.5H6.25A1.75 1.75 0 0 0 4.5 6.25V7h15v-.75a1.75 1.75 0 0 0-1.75-1.75"/></svg>
+  {:else if key === 'newTask'}
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11 20.25H6.75a3 3 0 01-3-3V6.75a3 3 0 013-3h10.5a3 3 0 013 3V11"/><polyline points="8 11.5 10.5 14 15 9"/><path d="M18 14.5v6M15 17.5h6"/></svg>
   {:else if key === 'newContact'}
     <svg width="16" height="16" viewBox="0 0 24 24"><g fill="currentColor"><path d="M14.5,13.1c-1,1.5-3.7,5.2-4.2,6l-0.7,1v0c-1,1.4-3.1,1.6-4.4,0.4l-3.6-4.2c-0.5-0.6-0.5-1.4-0.1-2l0.4-0.6c0.4-0.7,1-1.5,1.7-2.2c0.9-1,2.3-1.8,3.8-1.8c0.8,0,1.4-0.1,4.3,1.8C12.6,12.2,14.5,13.1,14.5,13.1z M7.4,9.7c1.2,0,2,0.5,2.8,1 M7.3,11.1c-1,0-1.9,0.5-2.7,1.4c-0.8,0.8-1.3,1.7-1.9,2.6c-0.1,0.1,0,0.2,0,0.2l3.4,4l0.1,0.1c0.6,0.5,1.6,0.5,2.1-0.2l4-5.6c-0.2-0.1-0.4-0.2-0.6-0.3c-0.4-0.2-0.8-0.5-1.2-0.8c-0.4-0.3-0.7-0.5-1.1-0.7C8.7,11.4,8.1,11.1,7.3,11.1"/><path d="M7.8,2.4c-1.7,0-3,1.3-3,3c0,1.7,1.3,3,3,3s3-1.3,3-3C10.8,3.8,9.5,2.4,7.8,2.4z M7.8,6.9C7,6.9,6.3,6.3,6.3,5.4S7,3.9,7.8,3.9s1.5,0.7,1.5,1.5S8.7,6.9,7.8,6.9z"/><path d="M17.3,10.6c-3,0-5.5,2.5-5.5,5.5c0,3,2.5,5.5,5.5,5.5c3,0,5.5-2.5,5.5-5.5C22.8,13,20.3,10.6,17.3,10.6z M18,16.7v3.4h-1.3v-3.4h-3.3v-1.2h3.3v-3.4H18v3.4h3.3v1.2H18z"/></g></svg>
   {:else if key === 'newContactList'}

@@ -1,0 +1,453 @@
+<script lang="ts">
+  import { untrack } from 'svelte';
+  import { t } from '$lib/i18n/index.svelte';
+  import { formatShortDate } from '$lib/utils';
+  import { REPEATS, completed, today, type Task, type TaskList, type TaskStatus } from '$lib/tasks';
+  import DatePicker from './DatePicker.svelte';
+  import Select from './Select.svelte';
+
+  interface Props {
+    lists: TaskList[];
+    tasks: Task[];
+    showInCalendar: boolean;
+    error?: string;
+    /** Raised by the command bar's New task button. */
+    requestNewTask?: number;
+    onSave: (task: Task) => Promise<Task | void>;
+    onDelete: (task: Task) => Promise<void>;
+    onToggleList: (list: TaskList) => void;
+    onShowInCalendarChange: (on: boolean) => void;
+  }
+
+  let { lists, tasks, showInCalendar, error = '', requestNewTask = 0, onSave, onDelete, onToggleList, onShowInCalendarChange }: Props = $props();
+
+  /** '' shows every visible list. */
+  let selectedList = $state('');
+  let showCompleted = $state(false);
+  let selectedId = $state<string | null>(null);
+  let draft = $state<Task | null>(null);
+  let saving = $state(false);
+  let saveError = $state('');
+
+  const visibleUrls = $derived(new Set(lists.filter((l) => l.visible).map((l) => l.url)));
+  const shown = $derived(tasks.filter((x) => (selectedList ? x.listUrl === selectedList : visibleUrls.has(x.listUrl))));
+  const colourOf = (url: string) => lists.find((l) => l.url === url)?.color ?? 'var(--accent)';
+
+  const groups = $derived.by(() => {
+    const now = today();
+    const open = shown.filter((x) => x.status !== 'COMPLETED');
+    const byDue = (a: Task, b: Task) => a.due.localeCompare(b.due) || (a.priority || 10) - (b.priority || 10) || a.title.localeCompare(b.title);
+    const out = [
+      { key: 'overdue', label: t('tasks.overdue'), items: open.filter((x) => x.due && x.due < now).sort(byDue) },
+      { key: 'today', label: t('tasks.today'), items: open.filter((x) => x.due === now).sort(byDue) },
+      { key: 'upcoming', label: t('tasks.upcoming'), items: open.filter((x) => x.due > now).sort(byDue) },
+      { key: 'none', label: t('tasks.noDueDate'), items: open.filter((x) => !x.due).sort(byDue) },
+    ];
+    if (showCompleted) out.push({ key: 'done', label: t('tasks.completedGroup'), items: shown.filter((x) => x.status === 'COMPLETED').sort(byDue) });
+    return out.filter((g) => g.items.length > 0);
+  });
+
+  const priorityOptions = $derived([
+    { value: 0, label: t('tasks.priorityNone') },
+    { value: 1, label: t('tasks.priorityHigh') },
+    { value: 5, label: t('tasks.priorityMedium') },
+    { value: 9, label: t('tasks.priorityLow') },
+  ]);
+  const statusOptions = $derived([
+    { value: 'NEEDS-ACTION', label: t('tasks.statusNeedsAction') },
+    { value: 'IN-PROCESS', label: t('tasks.statusInProgress') },
+    { value: 'COMPLETED', label: t('tasks.statusCompleted') },
+  ]);
+  const repeatLabels = $derived([t('tasks.repeatNone'), t('tasks.repeatDaily'), t('tasks.repeatWeekly'), t('tasks.repeatMonthly'), t('tasks.repeatYearly')]);
+  const repeatOptions = $derived.by(() => {
+    const base = REPEATS.map((value, i) => ({ value: value as string, label: repeatLabels[i] }));
+    // A rule from another app that is not one of the simple ones stays as it is unless changed.
+    if (draft?.rrule && !(REPEATS as readonly string[]).includes(draft.rrule)) base.push({ value: draft.rrule, label: t('tasks.repeatCustom') });
+    return base;
+  });
+  const listOptions = $derived(lists.map((l) => ({ value: l.url, label: l.name })));
+
+  function priorityLabel(p: number): string {
+    if (p >= 1 && p <= 4) return t('tasks.priorityHigh');
+    if (p === 5) return t('tasks.priorityMedium');
+    if (p >= 6) return t('tasks.priorityLow');
+    return '';
+  }
+
+  function dueLabel(due: string): string {
+    const [y, m, d] = due.split('-').map(Number);
+    return formatShortDate(new Date(y, m - 1, d), y !== new Date().getFullYear());
+  }
+
+  function open(task: Task) {
+    selectedId = task.id;
+    draft = { ...task };
+    saveError = '';
+  }
+
+  function startNew() {
+    const listUrl = selectedList || lists.find((l) => l.visible)?.url || lists[0]?.url;
+    if (!listUrl) return;
+    selectedId = null;
+    draft = { id: '', listUrl, title: '', description: '', due: '', priority: 0, status: 'NEEDS-ACTION', rrule: '' };
+    saveError = '';
+  }
+
+  let seenNewTask = untrack(() => requestNewTask);
+  $effect(() => {
+    if (requestNewTask !== seenNewTask) {
+      seenNewTask = requestNewTask;
+      untrack(startNew);
+    }
+  });
+
+  async function save(task: Task) {
+    saving = true;
+    saveError = '';
+    try {
+      const saved = await onSave(task);
+      if (saved && draft && (draft.id === task.id || !draft.id)) { draft = { ...saved }; selectedId = saved.id; }
+    } catch (e) {
+      saveError = t('tasks.saveFailed', { error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      saving = false;
+    }
+  }
+
+  function toggleDone(task: Task) {
+    const next = task.status === 'COMPLETED' ? { ...task, status: 'NEEDS-ACTION' as TaskStatus } : completed(task);
+    if (draft?.id === task.id) draft = { ...next };
+    void save(next);
+  }
+
+  async function remove() {
+    if (!draft?.id) { draft = null; return; }
+    saving = true;
+    try {
+      await onDelete(draft);
+      draft = null;
+      selectedId = null;
+    } catch (e) {
+      saveError = t('tasks.saveFailed', { error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      saving = false;
+    }
+  }
+</script>
+
+<div class="tasks-view">
+  <nav class="tasks-nav">
+    <h2 class="tasks-nav-title">{t('tasks.title')}</h2>
+    <button class="tasks-nav-item" class:selected={selectedList === ''} tabindex="-1" onclick={() => (selectedList = '')}>{t('tasks.allTasks')}</button>
+    {#if lists.length > 0}
+      <span class="tasks-nav-heading">{t('tasks.lists')}</span>
+    {/if}
+    {#each lists as list (list.url)}
+      <div class="tasks-nav-list" class:selected={selectedList === list.url}>
+        <button class="tasks-list-dot" style="--dot: {list.color}" class:hidden-list={!list.visible} aria-pressed={list.visible}
+          aria-label={list.name} data-tooltip={list.name} onclick={() => onToggleList(list)}></button>
+        <button class="tasks-nav-item" tabindex="-1" onclick={() => (selectedList = list.url)}>{list.name}</button>
+      </div>
+    {/each}
+    {#if lists.length === 0}
+      <p class="tasks-note">{t('tasks.noLists')}</p>
+    {/if}
+    <div class="tasks-nav-options">
+      <label class="tasks-option"><input type="checkbox" bind:checked={showCompleted} /> {t('tasks.showCompleted')}</label>
+      <label class="tasks-option"><input type="checkbox" checked={showInCalendar} onchange={(e) => onShowInCalendarChange((e.currentTarget as HTMLInputElement).checked)} /> {t('tasks.showInCalendar')}</label>
+    </div>
+  </nav>
+
+  <section class="tasks-list-pane">
+    {#if error}<div class="tasks-error" role="alert">{error}</div>{/if}
+    <div class="tasks-scroll">
+      {#each groups as g (g.key)}
+        <div class="tasks-group">
+          <div class="tasks-group-label" class:overdue={g.key === 'overdue'}>{g.label}</div>
+          {#each g.items as task (task.id)}
+            <div class="task-row" class:selected={selectedId === task.id} class:done={task.status === 'COMPLETED'}>
+              <button class="task-check" style="--dot: {colourOf(task.listUrl)}" aria-pressed={task.status === 'COMPLETED'}
+                aria-label={task.status === 'COMPLETED' ? t('tasks.markNotComplete') : t('tasks.markComplete')}
+                data-tooltip={task.status === 'COMPLETED' ? t('tasks.markNotComplete') : t('tasks.markComplete')}
+                onclick={() => toggleDone(task)}>
+                {#if task.status === 'COMPLETED'}
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                {/if}
+              </button>
+              <button class="task-main" onclick={() => open(task)}>
+                <span class="task-title">{task.title || '—'}</span>
+                <span class="task-meta">
+                  {#if task.status === 'IN-PROCESS'}<span>{t('tasks.statusInProgress')}</span>{/if}
+                  {#if task.due}<span>{dueLabel(task.due)}</span>{/if}
+                  {#if task.rrule}<span>{t('tasks.repeats')}</span>{/if}
+                  {#if priorityLabel(task.priority)}<span class="task-priority" data-priority={task.priority <= 4 ? 'high' : task.priority === 5 ? 'medium' : 'low'}>{priorityLabel(task.priority)}</span>{/if}
+                </span>
+              </button>
+            </div>
+          {/each}
+        </div>
+      {:else}
+        <p class="tasks-note tasks-empty">{t('tasks.empty')}</p>
+      {/each}
+    </div>
+  </section>
+
+  <section class="tasks-detail">
+    {#if draft}
+      <div class="tasks-form">
+        <label class="form-row">
+          <span class="form-label">{t('tasks.titleLabel')}</span>
+          <input class="form-input" type="text" bind:value={draft.title} />
+        </label>
+        <label class="form-row">
+          <span class="form-label">{t('tasks.description')}</span>
+          <textarea class="form-input" rows="5" bind:value={draft.description}></textarea>
+        </label>
+        <div class="form-row">
+          <span class="form-label">{t('tasks.due')}</span>
+          <DatePicker bind:value={draft.due} placeholder={t('tasks.noDueDate')} optional />
+        </div>
+        <div class="form-row">
+          <span class="form-label">{t('tasks.priority')}</span>
+          <Select bind:value={draft.priority} options={priorityOptions} />
+        </div>
+        <div class="form-row">
+          <span class="form-label">{t('tasks.status')}</span>
+          <Select bind:value={draft.status} options={statusOptions} />
+        </div>
+        <div class="form-row">
+          <span class="form-label">{t('tasks.repeat')}</span>
+          <Select bind:value={draft.rrule} options={repeatOptions} />
+        </div>
+        {#if !draft.id}
+          <div class="form-row">
+            <span class="form-label">{t('tasks.list')}</span>
+            <Select bind:value={draft.listUrl} options={listOptions} />
+          </div>
+        {/if}
+        {#if saveError}<div class="tasks-error" role="alert">{saveError}</div>{/if}
+        <div class="tasks-actions">
+          <button class="btn btn-primary" disabled={saving || !draft.title.trim()} onclick={() => draft && save({ ...draft, title: draft.title.trim() })}>{t('common.save')}</button>
+          <button class="btn btn-danger" disabled={saving} onclick={remove}>{draft.id ? t('common.delete') : t('common.cancel')}</button>
+        </div>
+      </div>
+    {:else}
+      <p class="tasks-note tasks-empty">{t('tasks.selectTask')}</p>
+    {/if}
+  </section>
+</div>
+
+<style>
+  .tasks-view {
+    display: flex;
+    flex: 1;
+    overflow: hidden;
+    background-color: var(--bg-primary);
+    gap: 4px;
+  }
+  .tasks-view button { outline: none; }
+
+  .tasks-nav {
+    width: 15%;
+    min-width: 225px;
+    max-width: 275px;
+    flex-shrink: 0;
+    background: var(--bg-secondary);
+    display: flex;
+    flex-direction: column;
+    border-radius: 4px;
+    gap: 2px;
+    overflow-y: auto;
+  }
+  .tasks-nav-title {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text-primary);
+    padding: 8px 24px;
+  }
+  .tasks-nav-heading {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-tertiary);
+    padding: 12px 16px 4px;
+  }
+  .tasks-nav-item {
+    padding: 9px 16px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    text-align: left;
+    border-left: 4px solid transparent;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tasks-nav-item:hover { background: var(--bg-hover); border-left-color: var(--border-hover); }
+  .tasks-nav-item.selected, .tasks-nav-list.selected .tasks-nav-item {
+    color: var(--text-primary);
+    background: var(--bg-selected);
+    font-weight: 600;
+  }
+  .tasks-nav-list {
+    display: flex;
+    align-items: center;
+    padding-left: 12px;
+  }
+  .tasks-nav-list .tasks-nav-item { flex: 1; min-width: 0; }
+  .tasks-list-dot {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    border-radius: 3px;
+    border: 2px solid var(--dot);
+    background: var(--dot);
+  }
+  .tasks-list-dot.hidden-list { background: transparent; }
+  .tasks-nav-options {
+    margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 16px;
+    border-top: 1px solid var(--border-light);
+  }
+  .tasks-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+  .tasks-option input { margin-top: 2px; accent-color: var(--accent); }
+
+  .tasks-list-pane {
+    width: 32%;
+    min-width: 300px;
+    max-width: 520px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    overflow: hidden;
+    background-color: var(--bg-secondary);
+    border-radius: 4px;
+  }
+  .tasks-scroll {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-bottom: 8px;
+  }
+  .tasks-group-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--accent-text);
+    padding: 6px 16px;
+    border-bottom: 1px solid var(--border-light);
+  }
+  .tasks-group-label.overdue { color: var(--danger); }
+  .task-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 8px 12px 8px 16px;
+    border-left: 4px solid transparent;
+  }
+  .task-row:hover { background: var(--bg-hover); }
+  .task-row.selected { background: var(--bg-selected); border-left-color: var(--accent-text); }
+  .task-check {
+    width: 18px;
+    height: 18px;
+    margin-top: 1px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    border: 2px solid var(--dot);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-on-accent);
+  }
+  .task-row.done .task-check { background: var(--dot); }
+  .task-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    text-align: left;
+  }
+  .task-title {
+    font-size: 13px;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .task-row.done .task-title { color: var(--text-tertiary); text-decoration: line-through; }
+  .task-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+  .task-priority[data-priority='high'] { color: var(--danger); font-weight: 600; }
+
+  .tasks-detail {
+    flex: 1;
+    min-width: 0;
+    overflow-y: auto;
+    background: var(--bg-secondary);
+    border-radius: 4px;
+    padding: 16px 20px;
+  }
+  .tasks-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-width: 560px;
+  }
+  .form-row { display: flex; flex-direction: column; gap: 3px; }
+  .form-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    letter-spacing: 0.3px;
+  }
+  .form-input {
+    width: 100%;
+    padding: 6px 10px;
+    font-size: 13px;
+    font-family: inherit;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    outline: none;
+    resize: vertical;
+  }
+  .form-input:focus { border-color: var(--accent-text); }
+  .tasks-actions { display: flex; gap: 8px; }
+  .btn {
+    padding: 5px 12px;
+    border-radius: 4px;
+    font-size: 12px;
+  }
+  .btn:disabled { opacity: 0.5; cursor: default; }
+  .btn-primary { background: var(--accent); color: var(--text-on-accent); }
+  .btn-primary:not(:disabled):hover { background: var(--accent-hover); }
+  .btn-danger { color: var(--danger); border: 1px solid var(--danger); }
+  .tasks-note {
+    font-size: 12px;
+    color: var(--text-tertiary);
+    padding: 8px 16px;
+  }
+  .tasks-empty { padding: 24px 16px; text-align: center; }
+  .tasks-error {
+    margin: 0 12px;
+    font-size: 12px;
+    color: var(--danger);
+  }
+</style>

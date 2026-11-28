@@ -54,6 +54,11 @@
     return !!e.organizer && !ownAddresses.includes(e.organizer.email.toLowerCase());
   }
 
+  /** A task shown from the Tasks view: read here, changed there. */
+  function isTask(e: CalendarEvent): boolean {
+    return e.id.startsWith('task:');
+  }
+
   function ownStatus(e: CalendarEvent): string | undefined {
     return e.attendees?.find((a) => ownAddresses.includes(a.email.toLowerCase()))?.status;
   }
@@ -109,7 +114,7 @@
   });
 
   let filteredEvents = $derived(
-    events.filter((e) => visibleCategories.includes(e.calendarId)).map((e) => {
+    events.filter((e) => visibleCategories.includes(e.calendarId) || isTask(e)).map((e) => {
       const moved = drag?.moved && !drag.cancelled && drag.id === e.id ? drag : pendingMoves[e.id];
       return moved ? { ...e, start: moved.start, end: moved.end } : e;
     })
@@ -640,7 +645,7 @@
   });
 
   function startDrag(e: PointerEvent, event: CalendarEvent, kind: DragKind) {
-    if (e.button !== 0 || event.recurrence || isInvitation(event)) return;
+    if (e.button !== 0 || event.recurrence || isInvitation(event) || isTask(event)) return;
     drag = { id: event.id, kind, x: e.clientX, y: e.clientY, origStart: event.start, origEnd: event.end, start: event.start, end: event.end, moved: false, cancelled: false };
     window.addEventListener('pointermove', moveDrag);
     window.addEventListener('pointerup', endDrag);
@@ -877,6 +882,7 @@
   }
 
   function confirmDeleteEvent(event: CalendarEvent) {
+    if (isTask(event)) return;
     if (event.recurrence) {
       pendingDeleteEvent = event;
       pendingDeleteInstanceDate = `${event.start.getFullYear()}-${String(event.start.getMonth() + 1).padStart(2, '0')}-${String(event.start.getDate()).padStart(2, '0')}`;
@@ -981,7 +987,7 @@
 
   function openEditEvent(event: CalendarEvent) {
     // Someone else's meeting opens read-only, with the answer buttons.
-    if (isInvitation(event)) { selectedEvent = event; return; }
+    if (isInvitation(event) || isTask(event)) { selectedEvent = event; return; }
     editingEventId = event.id;
     const s = event.start;
     evDate = `${s.getFullYear()}-${String(s.getMonth() + 1).padStart(2, '0')}-${String(s.getDate()).padStart(2, '0')}`;
@@ -1829,6 +1835,7 @@
               <button class="btn btn-secondary" aria-pressed={mine === 'DECLINED'} onclick={() => onRespondEvent?.(selectedEvent!, 'declined')}>{t('invite.decline')}</button>
             </div>
           {/if}
+          {#if !isTask(selectedEvent)}
           <div class="event-detail-actions">
             {#if !isInvitation(selectedEvent)}
             <button bind:this={detailEditBtnEl} class="btn btn-primary" onclick={() => openEditEvent(selectedEvent!)}>
@@ -1845,6 +1852,7 @@
               {t('calendar.deleteBtn')}
             </button>
           </div>
+          {/if}
         </div>
       </div>
     </div>

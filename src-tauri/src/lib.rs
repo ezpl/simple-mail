@@ -28,6 +28,7 @@ pub mod invitations;
 mod tnef;
 mod settings_sync;
 mod settings_sync_local;
+mod tasks;
 
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -3954,7 +3955,7 @@ async fn google_sign_in(app: tauri::AppHandle, login_hint: String) -> Result<Str
 async fn list_caldav_calendars(url: String, username: String, password: String) -> Result<Vec<caldav_client::CalendarInfo>, String> {
     caldav_client::discover_calendars(&normalize_url(&url), &username, &password)
         .await
-        .map(|(_, calendars, _)| calendars)
+        .map(|(_, calendars, _)| calendars.into_iter().filter(|c| c.holds("VEVENT")).collect())
         .map_err(|e| {
             log::error!("CalDAV calendar discovery failed for {}: {:#}", url, e);
             format!("CalDAV discovery failed: {:#}", e)
@@ -4076,6 +4077,8 @@ async fn sync_calendars(
         log::error!("CalDAV discovery failed for account {}: {}", account_id, e);
         format!("CalDAV discovery failed: {:#}", e)
     })?;
+    // A task list that holds no events belongs to the Tasks view, not the calendar.
+    let calendars: Vec<_> = calendars.into_iter().filter(|c| c.holds("VEVENT")).collect();
 
     // ── Clean up phantom collection rows ──────────────────────────────────
     // These are http-URL rows with empty ctag that were created by a previous MKCALENDAR
@@ -7323,6 +7326,7 @@ pub fn run() {
             ai_config::init_ai_tables(&conn).expect("failed to initialize AI tables");
             db::run_migrations(&conn).expect("failed to run database migrations");
             settings_sync_local::init_tables(&conn).expect("failed to initialize settings sync tables");
+            tasks::init_tables(&conn).expect("failed to initialize task tables");
 
             // Only seed mock data in debug builds (tauri dev).
             // Release builds (tauri build) start with an empty database.
@@ -7460,6 +7464,11 @@ pub fn run() {
             settings_sync_local::settings_sync_import,
             settings_sync_local::settings_sync_discover,
             settings_sync_local::settings_sync_run,
+            tasks::get_tasks,
+            tasks::sync_tasks,
+            tasks::save_task,
+            tasks::delete_task,
+            tasks::set_task_list_visible,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
