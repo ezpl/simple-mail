@@ -154,19 +154,32 @@ pub async fn build_message(
         }
     }
 
+    // Pasted pictures travel as inline parts: most mail apps do not show data: images.
+    let (body_html, inline_images) = extract_inline_images(&email.body_html);
+    let html_part = SinglePart::builder()
+        .header(ContentType::TEXT_HTML)
+        .body(body_html.clone());
+    let related = (!inline_images.is_empty()).then(|| {
+        inline_images.into_iter().fold(MultiPart::related().singlepart(html_part.clone()), |m, (cid, bytes, ct)| {
+            m.singlepart(Attachment::new_inline(cid).body(bytes, ct))
+        })
+    });
+
     // Build the message body with optional attachments
     let message = if email.attachments.is_empty() {
-        builder
-            .header(ContentType::TEXT_HTML)
-            .body(email.body_html.clone())
-            .context("Failed to build email message")?
+        match related {
+            Some(related) => builder.multipart(related).context("Failed to build email message")?,
+            None => builder
+                .header(ContentType::TEXT_HTML)
+                .body(body_html)
+                .context("Failed to build email message")?,
+        }
     } else {
         // Multipart message with HTML body + attachments
-        let html_part = SinglePart::builder()
-            .header(ContentType::TEXT_HTML)
-            .body(email.body_html.clone());
-
-        let mut multipart = MultiPart::mixed().singlepart(html_part);
+        let mut multipart = match related {
+            Some(related) => MultiPart::mixed().multipart(related),
+            None => MultiPart::mixed().singlepart(html_part),
+        };
 
         for att in &email.attachments {
             let file_bytes = tokio::fs::read(&att.path)
@@ -190,6 +203,39 @@ pub async fn build_message(
     };
 
     Ok(message)
+}
+
+/// Swap each base64 `src="data:image/…"` in the body for a `cid:` reference and
+/// return the decoded pictures with their content ids and types.
+fn extract_inline_images(html: &str) -> (String, Vec<(String, Vec<u8>, ContentType)>) {
+    use base64::Engine;
+    const NEEDLE: &str = "src=\"data:image/";
+    let mut out = String::with_capacity(html.len());
+    let mut images = Vec::new();
+    let mut rest = html;
+    while let Some(i) = rest.find(NEEDLE) {
+        let start = i + "src=\"".len();
+        let Some(len) = rest[start..].find('"') else { break };
+        let uri = &rest[start..start + len];
+        let parsed = uri["data:".len()..].split_once(',').and_then(|(meta, data)| {
+            let mime = meta.strip_suffix(";base64")?;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).ok()?;
+            Some((bytes, ContentType::parse(mime).ok()?))
+        });
+        out.push_str(&rest[..start]);
+        match parsed {
+            Some((bytes, ct)) => {
+                let cid = format!("{}@simple-mail", uuid::Uuid::new_v4());
+                out.push_str("cid:");
+                out.push_str(&cid);
+                images.push((cid, bytes, ct));
+            }
+            None => out.push_str(uri),
+        }
+        rest = &rest[start + len..];
+    }
+    out.push_str(rest);
+    (out, images)
 }
 
 /// Parse a composer recipient string ("Name <a@b>; c@d, e@f") into entries
@@ -600,6 +646,21 @@ mod send_tests {
         let text = String::from_utf8_lossy(&raw);
         assert!(text.contains("In-Reply-To: <b@example.test>\r\n"), "{text}");
         assert!(text.contains("References: <a@example.test> <b@example.test>\r\n"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn pasted_picture_is_sent_as_an_inline_part() {
+        let email = OutboundEmail {
+            to: vec!["bob@example.test".into()], cc: vec![], bcc: vec![],
+            subject: "Picture".into(), body_html: "<p>see <img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"\"></p>".into(), attachments: vec![],
+            reply_to_email_id: None, in_reply_to: String::new(), references: String::new(),
+        };
+        let raw = render_message("me@example.test", "Me", &email, None).await.unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        let cid = text.split("cid:").nth(1).and_then(|s| s.split('"').next()).unwrap_or_else(|| panic!("no cid reference in {text}"));
+        assert!(text.contains("multipart/related"), "{text}");
+        assert!(text.contains(&format!("Content-ID: <{cid}>")), "{text}");
+        assert!(!text.contains("data:image"), "{text}");
     }
 
     #[tokio::test]

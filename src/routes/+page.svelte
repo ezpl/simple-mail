@@ -18,6 +18,7 @@
   import IcsImportDialog from '$lib/components/IcsImportDialog.svelte';
   import { isCalendarAttachment } from '$lib/utils/attachments';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
+  import { isOverCompose } from '$lib/composeDrop';
   import {
     loadAccounts,
     loadSetting,
@@ -2303,7 +2304,7 @@
     listen<string>('calendar:open-file', (e) => { activeNav = 'calendar'; openCalendarPath(e.payload); }).then((u) => (unlistenOpen = u));
     if ('__TAURI_INTERNALS__' in window) {
       getCurrentWebview().onDragDropEvent((e) => {
-        if (e.payload.type !== 'drop') return;
+        if (e.payload.type !== 'drop' || isOverCompose(e.payload.position)) return;
         const path = e.payload.paths.find((p) => p.toLowerCase().endsWith('.ics'));
         if (path) { activeNav = 'calendar'; openCalendarPath(path); }
       }).then((u) => (unlistenDrop = u)).catch(() => {});

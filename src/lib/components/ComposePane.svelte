@@ -3,6 +3,8 @@
   import { formatFullDate, isLikelyEmail } from '$lib/utils';
   import { open } from '@tauri-apps/plugin-dialog';
   import { invoke } from '@tauri-apps/api/core';
+  import { getCurrentWebview } from '@tauri-apps/api/webview';
+  import { isOverCompose } from '$lib/composeDrop';
   import { getContactLists } from '$lib/data/dataService';
   import { untrack } from 'svelte';
   import { t } from '$lib/i18n/index.svelte';
@@ -458,6 +460,18 @@
 
   function handleEditorPaste(e: ClipboardEvent) {
     const html = e.clipboardData?.getData('text/html');
+    const image = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith('image/'));
+    if (!html && image) {
+      // A copied picture (a screenshot, say) goes into the text where it was pasted.
+      e.preventDefault();
+      const reader = new FileReader();
+      reader.onload = () => {
+        document.execCommand('insertHTML', false, `<img src="${reader.result}" alt="" style="max-width:100%">`);
+        handleEditorInput();
+      };
+      reader.readAsDataURL(image);
+      return;
+    }
     if (!html) return; // plain-text paste — default behavior is already clean
     e.preventDefault();
     document.execCommand('insertHTML', false, sanitizePastedHtml(html));
@@ -538,21 +552,34 @@
         multiple: true,
         title: t('compose.attachFiles'),
       });
-      if (selected) {
-        const paths = Array.isArray(selected) ? selected : [selected];
-        for (const filePath of paths) {
-          if (!filePath) continue;
-          const name = filePath.split(/[\\/]/).pop() ?? filePath;
-          // Avoid duplicates by path
-          if (!attachments.some((a) => a.path === filePath)) {
-            attachments.push({ name, path: filePath, size: 0 });
-          }
-        }
-      }
+      if (selected) addAttachments(Array.isArray(selected) ? selected : [selected]);
     } catch (e) {
       console.error('File picker error:', e);
     }
   }
+
+  function addAttachments(paths: string[]) {
+    for (const filePath of paths) {
+      if (!filePath) continue;
+      const name = filePath.split(/[\\/]/).pop() ?? filePath;
+      // Avoid duplicates by path
+      if (!attachments.some((a) => a.path === filePath)) {
+        attachments.push({ name, path: filePath, size: 0 });
+      }
+    }
+  }
+
+  // Files dragged from Explorer onto the compose pane become attachments.
+  $effect(() => {
+    if (!('__TAURI_INTERNALS__' in window)) return;
+    let unlisten: (() => void) | undefined;
+    let gone = false;
+    getCurrentWebview().onDragDropEvent((e) => {
+      if (e.payload.type !== 'drop' || !isOverCompose(e.payload.position)) return;
+      addAttachments(e.payload.paths);
+    }).then((u) => { if (gone) u(); else unlisten = u; }).catch(() => {});
+    return () => { gone = true; unlisten?.(); };
+  });
 
   function removeAttachment(path: string) {
     attachments = attachments.filter((a) => a.path !== path);
