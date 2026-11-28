@@ -31,6 +31,10 @@
     openAttachment,
     openDraftAttachment,
     flushOutbox,
+    listOutbox,
+    retryOutboxMessage,
+    deleteOutboxMessage,
+    type OutboxEntry,
     getContactLists,
     addToSenderBlocklist,
     removeFromSenderBlocklist,
@@ -1083,10 +1087,7 @@
         // so the activity indicator spun forever after every successful send.
         subscribeSent((acctId) => {
           handleSyncAccount(acctId);
-          // Send succeeded: the post-send sync replaces `emails` with DB truth
-          // (the APPENDed Sent copy), so drop the optimistic placeholders we
-          // were tracking for this account — no rollback needed.
-          pendingSendIds = pendingSendIds.filter((p) => p.accountId !== acctId);
+          void refreshOutbox();
         }).then((unlisten) => { unlistenMailSent = unlisten; });
         subscribeSyncProgress((p) => { if (syncing) syncProgress = p; }).then((unlisten) => { unlistenSyncProgress = unlisten; });
         // Phase 1: backend pushes echoes via the mail event channels. The store
@@ -1210,7 +1211,77 @@
   });
 
   let activeAccount = $derived(accounts.find((a) => a.id === activeAccountId) ?? null);
-  let activeFolders = $derived((activeAccount?.folders ?? []).map((f) => ({ ...f, colour: folderColour(activeAccountId, f.id) })));
+  let activeFolders = $derived.by(() => {
+    const list = (activeAccount?.folders ?? []).map((f) => ({ ...f, colour: folderColour(activeAccountId, f.id) }));
+    // The Outbox is local to this PC; the server has no such folder.
+    const outbox = { id: 'outbox', name: t('folders.outbox'), icon: 'outbox', isFavorite: false, isSystem: true };
+    const after = list.findIndex((f) => f.id === 'drafts');
+    return after < 0 ? [...list, outbox] : [...list.slice(0, after + 1), outbox, ...list.slice(after + 1)];
+  });
+
+  // ── Outbox: messages not yet accepted by the server ──
+  let outboxEntries = $state<OutboxEntry[]>([]);
+  async function refreshOutbox() {
+    const id = activeAccountId;
+    if (!id) return;
+    const list = await listOutbox(id).catch(() => [] as OutboxEntry[]);
+    if (id === activeAccountId) outboxEntries = list;
+  }
+  $effect(() => { if (activeAccountId) void refreshOutbox(); });
+  function outboxState(o: OutboxEntry): string {
+    if (o.status === 'sending') return t('outbox.sending');
+    if (o.status === 'failed') return t('outbox.failed', { reason: o.error ?? '' });
+    return o.error ? t('outbox.waitingAfterError', { reason: o.error }) : t('outbox.waiting');
+  }
+  let outboxEmails = $derived(outboxEntries.map((o): Email => {
+    const acct = activeAccount;
+    const contact = (a: string) => ({ name: a, email: a, initials: a.slice(0, 2).toUpperCase(), color: '#666' });
+    return {
+      id: `outbox:${o.id}`,
+      from: { name: acct?.alias || acct?.name || '', email: acct?.email ?? '', initials: acct?.initials ?? '', color: acct?.color ?? '#666' },
+      to: o.to.map(contact),
+      cc: o.cc.length ? o.cc.map(contact) : undefined,
+      subject: o.subject || t('messageList.noSubject'),
+      preview: outboxState(o),
+      body: o.bodyHtml,
+      date: new Date(o.createdAt),
+      isRead: true, isStarred: false, isPinned: false,
+      hasAttachment: o.attachments.length > 0,
+      folder: 'outbox',
+    };
+  }));
+
+  async function handleOutboxRetry(o: OutboxEntry) {
+    await retryOutboxMessage(o.id).catch(() => {});
+    await refreshOutbox();
+    if (activeAccountId) await flushOutbox(activeAccountId).catch(() => {});
+    await refreshOutbox();
+  }
+
+  async function handleOutboxDelete(o: OutboxEntry) {
+    await deleteOutboxMessage(o.id, false).catch((e) => showToast(String(e)));
+    if (selectedEmailId === `outbox:${o.id}`) selectedEmailId = '';
+    await refreshOutbox();
+  }
+
+  /** Open an Outbox message in the composer; it leaves the Outbox until sent again. */
+  async function handleOutboxEdit(o: OutboxEntry) {
+    try { await deleteOutboxMessage(o.id, true); } catch (e) { showToast(String(e)); return; }
+    await refreshOutbox();
+    const original = o.replyToEmailId ? emails.find((e) => e.id === o.replyToEmailId) ?? null : null;
+    const draftId = createDraftEmail();
+    composeAutoFocus = true;
+    activeDraftId = draftId;
+    composeMode = original ? 'reply' : 'new';
+    composeReplyTo = original;
+    composeDraft = {
+      to: o.to.join('; '), cc: o.cc.join('; '), bcc: o.bcc.join('; '),
+      subject: o.subject, body: o.bodyHtml,
+      showCc: o.cc.length > 0, showBcc: o.bcc.length > 0,
+      attachments: o.attachments.map((a) => ({ ...a, size: 0 })),
+    };
+    focusedPane = 'compose';
+  }
   let emails = $state<Email[]>([]);
   let calendarCategories = $state<any[]>([]);
   let contactLists = $state<ContactList[]>([]);
@@ -1366,6 +1437,7 @@
       try {
         await flushOutbox(acct.id);
       } catch { /* best-effort */ }
+      void refreshOutbox();
       lastSyncTime.set(loginId, Date.now());
     }
 
@@ -1472,6 +1544,7 @@
       }
       // Per-account: each mailbox sends as its own address.
       try { await flushOutbox(acct.id); } catch { /* best-effort */ }
+      void refreshOutbox();
     }
 
     // Reload all accounts to pick up changes
@@ -1527,6 +1600,7 @@
       : Promise.resolve();
     const outboxPromise = flushOutbox(activeAccount.id).catch(() => { /* best-effort */ });
     await Promise.all([mailPromise, calPromise, contactsPromise, outboxPromise]);
+    void refreshOutbox();
 
     // Reload
     try {
@@ -1582,7 +1656,7 @@
   // Ignored senders are hidden from the message list (drafts/sent stay
   // visible even if you've muted yourself — the filter only applies to the
   // sender on received mail).
-  let folderEmails = $derived(emails.filter((e) =>
+  let folderEmails = $derived(activeFolder === 'outbox' ? outboxEmails : emails.filter((e) =>
     e.folder === activeFolder &&
     !e.isSending &&
     !(e.folder !== 'sent' && e.folder !== 'drafts' && mutedAddresses.has(e.from.email.toLowerCase()))
@@ -1595,7 +1669,8 @@
       : folderEmails.filter((e) => emailMatchesQuery(e, parsedSearchClauses))
   );
 
-  let selectedEmail = $derived(emails.find((e) => e.id === selectedEmailId) ?? null);
+  let selectedEmail = $derived(emails.find((e) => e.id === selectedEmailId) ?? outboxEmails.find((e) => e.id === selectedEmailId) ?? null);
+  let selectedOutbox = $derived(selectedEmailId.startsWith('outbox:') ? outboxEntries.find((o) => `outbox:${o.id}` === selectedEmailId) ?? null : null);
 
   // The body loads for whatever is selected, however it came to be selected
   // — click, arrow keys, a folder or account change, a sync reload, undo —
@@ -1763,30 +1838,19 @@
   /** Surface an outbox send outcome. Transient (still queued, will retry) is an
    *  informational notice, not an error — the mail is safe, so panicking the
    *  user with a red banner over a Bridge blip or a wifi drop is wrong. Only a
-   *  terminal failure (retries exhausted, message returned to Drafts) is an
-   *  error and rolls the optimistic Sent placeholder back. */
+   *  terminal failure (retries exhausted, message kept in the Outbox as failed)
+   *  is an error. */
   function applySendFailedEcho(ev: MailSendFailedEvent) {
     const subject = ev.subject || '(no subject)';
     if (ev.transient) {
       console.warn(`Send delayed for ${ev.accountId}:`, ev.error);
       showToast(`Sending "${subject}" — delayed, will keep trying.`);
-      // Leave the optimistic Sent placeholder in place: the message is still on
-      // its way, and it reappears from the server copy once it actually sends.
+      void refreshOutbox();
       return;
     }
     console.error(`Send failed for ${ev.accountId}:`, ev.error);
-    showToast(`Couldn't send "${subject}" — moved to Drafts.`);
-    // Terminal: the message left the outbox for Drafts, so drop the oldest
-    // optimistic Sent placeholder for this account (FIFO — the event carries no
-    // message id, and SMTP sends settle in order). The Drafts copy arrives on
-    // the next sync.
-    const idx = pendingSendIds.findIndex((p) => p.accountId === ev.accountId);
-    if (idx >= 0) {
-      const { id } = pendingSendIds[idx];
-      pendingSendIds = pendingSendIds.filter((_, i) => i !== idx);
-      emails = emails.filter((e) => e.id !== id);
-    }
-    void handleSyncAccount(ev.accountId);
+    showToast(`Couldn't send "${subject}" — kept in the Outbox.`);
+    void refreshOutbox();
   }
 
   // ── Calendar echo handlers ──────────────────────────────
@@ -2429,6 +2493,8 @@
 
   function handleDeleteEmail(email: Email, wholeConversation = true) {
     if (!activeAccountId) return;
+    const queued = email.folder === 'outbox' ? outboxEntries.find((o) => `outbox:${o.id}` === email.id) : undefined;
+    if (queued) { void handleOutboxDelete(queued); return; }
     const conversation = wholeConversation ? expandThreads([email], true) : [email];
     if (conversation.length > 1) { deleteMany(conversation); return; }
     if (conversation.length === 0) return;
@@ -3010,11 +3076,6 @@
     }
   }
 
-  // Optimistic-send bookkeeping: temp ids of Sent-folder placeholders inserted
-  // on click, FIFO per account. A successful send clears its entry via the
-  // mail:sent listener (the post-send sync replaces `emails` wholesale); a
-  // failed send rolls its placeholder back in applySendFailedEcho.
-  let pendingSendIds: { id: string; accountId: string }[] = [];
 
   function triggerComposeSend() {
     if (composeDraft) {
@@ -3094,65 +3155,15 @@
     // 'replied' flag echo. Marking it at compose time mislabelled a reply that
     // in fact failed to send as "You replied".
 
-    // Remove the sent draft from the emails array and the DB copy (IMAP sync
-    // will fetch the Sent copy). If the SMTP send fails, the outbox row stays
-    // in 'pending' and the next flush_outbox retries — we don't restore the
-    // draft row.
+    // Remove the sent draft from the emails array and the DB copy: the message
+    // now lives in the Outbox until the server accepts it.
     if (draftId) {
       fireDeleteDraft(accountId, draftId);
       emails = emails.filter((e) => e.id !== draftId);
     }
 
-    // Optimistic Sent entry: show the message in the Sent folder immediately
-    // instead of waiting for the post-send IMAP sync. The mail:sent listener
-    // triggers handleSyncAccount, which replaces `emails` wholesale with DB
-    // truth (the real APPENDed copy), reconciling this placeholder away. On
-    // mail:send-failed, applySendFailedEcho removes it (FIFO).
-    const acct = accounts.find((a) => a.id === accountId);
-    if (acct) {
-      const toDisplay = parseContacts(draft.to);
-      const ccDisplay = parseContacts(draft.cc);
-      const pendingId = `pending-send-${crypto.randomUUID()}`;
-      const optimisticSent: Email = {
-        id: pendingId,
-        from: { name: acct.alias || acct.name, email: acct.email, initials: acct.initials, color: acct.color },
-        to: toDisplay,
-        cc: ccDisplay.length > 0 ? ccDisplay : undefined,
-        subject: outbound.subject || '(No subject)',
-        preview: stripHtmlPreview(outbound.bodyHtml),
-        body: outbound.bodyHtml,
-        searchText: buildSearchText(outbound.bodyHtml),
-        date: new Date(),
-        isRead: true,
-        isStarred: false,
-        isPinned: false,
-        hasAttachment: outbound.attachments.length > 0,
-        folder: 'sent',
-        isSending: true,
-      };
-      emails = [optimisticSent, ...emails];
-      pendingSendIds = [...pendingSendIds, { id: pendingId, accountId }];
-    }
-  }
-
-  /** Parse a "Name <email>; …" recipient string into display Contacts for an
-   * optimistic Sent placeholder. Names are preserved; commas inside
-   * "Last, First <email>" are not treated as separators. */
-  function parseContacts(str: string): Contact[] {
-    if (!str.trim()) return [];
-    const semiParts = str.split(';');
-    const parts: string[] = [];
-    for (const seg of semiParts) {
-      if (seg.includes('<') && seg.includes('>')) parts.push(seg);
-      else parts.push(...seg.split(','));
-    }
-    return parts.map((s) => s.trim()).filter(Boolean).map((s) => {
-      const m = s.match(/^(.*?)\s*<(.+)>$/);
-      const name = m ? m[1].trim() : s;
-      const email = m ? m[2] : s;
-      const initials = name.split(' ').map((w) => w[0]?.toUpperCase() || '').join('').slice(0, 2) || '??';
-      return { name, email, initials, color: '#666' };
-    });
+    // The queued row exists once the backend has taken the message.
+    setTimeout(() => void refreshOutbox(), 300);
   }
 
   function handleComposeDiscard() {
@@ -3774,7 +3785,7 @@
                 emails={filteredEmails}
                 {selectedEmail}
                 currentFolder={activeFolder}
-                folderName={activeAccount?.folders.find((f) => f.id === activeFolder)?.name ?? activeFolder}
+                folderName={activeFolders.find((f) => f.id === activeFolder)?.name ?? activeFolder}
                 onSelectEmail={handleSelectEmail}
                 onOpenDraft={(email) => {
                   // The auto-open effect already opened it — double-click just focuses
@@ -3827,7 +3838,20 @@
             {/key}
           {:else}
             <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} {ownAddresses} /></div>
+            <div class="outbox-reading" class:active={!!selectedOutbox}>
+              {#if selectedOutbox}
+                {@const o = selectedOutbox}
+                <div class="outbox-bar" class:failed={o.status === 'failed'}>
+                  <span class="outbox-state">{outboxState(o)}</span>
+                  {#if o.status !== 'sending'}
+                    {#if o.status === 'failed'}<button class="outbox-action" onclick={() => handleOutboxRetry(o)}>{t('outbox.retry')}</button>{/if}
+                    <button class="outbox-action" onclick={() => handleOutboxEdit(o)}>{t('common.edit')}</button>
+                    <button class="outbox-action" onclick={() => handleOutboxDelete(o)}>{t('common.delete')}</button>
+                  {/if}
+                </div>
+              {/if}
+              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} {ownAddresses} /></div>
+            </div>
           {/if}
         {:else if activeNav === 'calendar'}
           <CalendarView
@@ -4310,4 +4334,11 @@
     from { opacity: 0; transform: translateX(-50%) translateY(10px); }
     to   { opacity: 1; transform: translateX(-50%) translateY(0); }
   }
+  .outbox-reading { display: contents; }
+  .outbox-reading.active { display: flex; flex-direction: column; flex: 1; min-width: 300px; overflow: hidden; }
+  .outbox-bar { display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--border-light); background: var(--bg-primary); }
+  .outbox-bar.failed .outbox-state { color: var(--danger, #c4314b); }
+  .outbox-state { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--text-secondary); }
+  .outbox-action { padding: 4px 12px; border: 1px solid var(--border-light); border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
+  .outbox-action:hover { background: var(--bg-hover, rgba(127, 127, 127, 0.12)); }
 </style>

@@ -65,7 +65,8 @@
     "colourTeal": "청록색",
     "colourBlue": "파란색",
     "colourPurple": "보라색",
-    "colourPink": "분홍색"
+    "colourPink": "분홍색",
+    "outbox": "보낼 편지함"
   },
   "messageList": {
     "priority": "중요",
@@ -727,5 +728,12 @@
     "cause.rejected": "메일 서버가 메시지를 거부했습니다({detail}).",
     "cause.failed": "메시지를 보내지 못했습니다({detail}).",
     "dismiss": "닫기"
+  },
+  "outbox": {
+    "waiting": "보내기 대기 중",
+    "waitingAfterError": "다시 보내기 대기 중. 마지막 시도 실패: {reason}",
+    "sending": "보내는 중…",
+    "failed": "보내기 실패: {reason}",
+    "retry": "다시 시도"
   }
 }

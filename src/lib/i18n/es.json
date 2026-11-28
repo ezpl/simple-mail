@@ -65,7 +65,8 @@
     "colourTeal": "Verde azulado",
     "colourBlue": "Azul",
     "colourPurple": "Morado",
-    "colourPink": "Rosa"
+    "colourPink": "Rosa",
+    "outbox": "Bandeja de salida"
   },
   "messageList": {
     "priority": "Prioridad",
@@ -727,5 +728,12 @@
     "cause.rejected": "el servidor de correo rechazó el mensaje ({detail}).",
     "cause.failed": "no se pudo enviar el mensaje ({detail}).",
     "dismiss": "Cerrar"
+  },
+  "outbox": {
+    "waiting": "Esperando para enviarse",
+    "waitingAfterError": "Esperando para reenviarse; el último intento falló: {reason}",
+    "sending": "Enviando…",
+    "failed": "No se pudo enviar: {reason}",
+    "retry": "Reintentar"
   }
 }

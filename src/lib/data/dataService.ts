@@ -603,6 +603,39 @@ export async function flushOutbox(accountId: string): Promise<number> {
   return (await inv('flush_outbox', { accountId })) as number;
 }
 
+/** A message in the local Outbox, not yet accepted by the server. */
+export interface OutboxEntry {
+  id: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  bodyHtml: string;
+  attachments: { name: string; path: string }[];
+  status: 'pending' | 'sending' | 'failed';
+  error: string | null;
+  createdAt: string;
+  replyToEmailId: string | null;
+}
+
+export async function listOutbox(accountId: string): Promise<OutboxEntry[]> {
+  if (!isTauri()) return [];
+  const inv = await getInvoke();
+  if (!inv) return [];
+  return (await inv('list_outbox', { accountId })) as OutboxEntry[];
+}
+
+export async function retryOutboxMessage(id: string): Promise<void> {
+  const inv = await getInvoke();
+  if (inv) await inv('retry_outbox_message', { id });
+}
+
+/** `keepFiles` keeps the attachment copies for a composer reopening the message. */
+export async function deleteOutboxMessage(id: string, keepFiles: boolean): Promise<void> {
+  const inv = await getInvoke();
+  if (inv) await inv('delete_outbox_message', { id, keepFiles });
+}
+
 // ── Fetch email body on demand ──────────────────────────
 
 /** Fetch the full HTML body of an email (lazy-loaded from IMAP). */

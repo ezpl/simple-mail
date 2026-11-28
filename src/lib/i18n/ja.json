@@ -65,7 +65,8 @@
     "colourTeal": "ティール",
     "colourBlue": "青",
     "colourPurple": "紫",
-    "colourPink": "ピンク"
+    "colourPink": "ピンク",
+    "outbox": "送信トレイ"
   },
   "messageList": {
     "priority": "優先",
@@ -727,5 +728,12 @@
     "cause.rejected": "メールサーバーがメッセージを拒否しました（{detail}）。",
     "cause.failed": "メッセージを送信できませんでした（{detail}）。",
     "dismiss": "閉じる"
+  },
+  "outbox": {
+    "waiting": "送信待ち",
+    "waitingAfterError": "再送信待ち。前回の送信に失敗しました: {reason}",
+    "sending": "送信中…",
+    "failed": "送信に失敗しました: {reason}",
+    "retry": "再試行"
   }
 }

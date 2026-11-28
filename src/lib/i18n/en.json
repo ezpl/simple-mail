@@ -65,7 +65,8 @@
     "colourTeal": "Teal",
     "colourBlue": "Blue",
     "colourPurple": "Purple",
-    "colourPink": "Pink"
+    "colourPink": "Pink",
+    "outbox": "Outbox"
   },
   "messageList": {
     "priority": "Priority",
@@ -727,5 +728,12 @@
     "cause.rejected": "the mail server refused the message ({detail}).",
     "cause.failed": "the message could not be sent ({detail}).",
     "dismiss": "Dismiss"
+  },
+  "outbox": {
+    "waiting": "Waiting to be sent",
+    "waitingAfterError": "Waiting to be sent again; the last attempt failed: {reason}",
+    "sending": "Sending…",
+    "failed": "Failed: {reason}",
+    "retry": "Retry"
   }
 }

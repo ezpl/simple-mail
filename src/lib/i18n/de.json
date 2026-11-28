@@ -65,7 +65,8 @@
     "colourTeal": "Petrol",
     "colourBlue": "Blau",
     "colourPurple": "Lila",
-    "colourPink": "Rosa"
+    "colourPink": "Rosa",
+    "outbox": "Postausgang"
   },
   "messageList": {
     "priority": "Priorität",
@@ -727,5 +728,12 @@
     "cause.rejected": "Der Mailserver hat die Nachricht abgelehnt ({detail}).",
     "cause.failed": "Die Nachricht konnte nicht gesendet werden ({detail}).",
     "dismiss": "Schließen"
+  },
+  "outbox": {
+    "waiting": "Wartet auf Versand",
+    "waitingAfterError": "Wartet auf erneuten Versand; der letzte Versuch ist fehlgeschlagen: {reason}",
+    "sending": "Wird gesendet…",
+    "failed": "Fehlgeschlagen: {reason}",
+    "retry": "Erneut senden"
   }
 }

@@ -65,7 +65,8 @@
     "colourTeal": "青色",
     "colourBlue": "蓝色",
     "colourPurple": "紫色",
-    "colourPink": "粉色"
+    "colourPink": "粉色",
+    "outbox": "发件箱"
   },
   "messageList": {
     "priority": "优先",
@@ -727,5 +728,12 @@
     "cause.rejected": "邮件服务器拒绝了此邮件（{detail}）。",
     "cause.failed": "无法发送此邮件（{detail}）。",
     "dismiss": "关闭"
+  },
+  "outbox": {
+    "waiting": "等待发送",
+    "waitingAfterError": "等待重新发送，上次尝试失败：{reason}",
+    "sending": "正在发送…",
+    "failed": "发送失败：{reason}",
+    "retry": "重试"
   }
 }

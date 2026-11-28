@@ -3773,6 +3773,78 @@ async fn send_email(
     mail_service::send_email(&state.db, &app, seq, &account_id, &email).await
 }
 
+/// A message in the local Outbox: queued, being sent, or failed.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OutboxEntry {
+    id: String,
+    to: Vec<String>,
+    cc: Vec<String>,
+    bcc: Vec<String>,
+    subject: String,
+    body_html: String,
+    attachments: Vec<smtp_client::AttachmentInfo>,
+    /// 'pending', 'sending' or 'failed'.
+    status: String,
+    error: Option<String>,
+    created_at: String,
+    reply_to_email_id: Option<String>,
+}
+
+/// The account's Outbox: every message not yet accepted by the server, oldest first.
+#[tauri::command]
+fn list_outbox(state: tauri::State<'_, AppState>, account_id: String) -> Result<Vec<OutboxEntry>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare(
+        "SELECT id, to_addrs, cc_addrs, bcc_addrs, subject, body_html, attachments, status, error, created_at, reply_to_email_id
+         FROM outbox_queue WHERE account_id = ?1 AND status IN ('pending', 'sending', 'failed') ORDER BY created_at",
+    ).map_err(|e| e.to_string())?;
+    let json = |s: String| serde_json::from_str(&s).unwrap_or_default();
+    let rows = stmt.query_map(rusqlite::params![account_id], |r| {
+        Ok(OutboxEntry {
+            id: r.get(0)?,
+            to: json(r.get(1)?),
+            cc: json(r.get(2)?),
+            bcc: json(r.get(3)?),
+            subject: r.get(4)?,
+            body_html: r.get(5)?,
+            attachments: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
+            status: r.get(7)?,
+            error: r.get(8)?,
+            created_at: r.get(9)?,
+            reply_to_email_id: r.get(10)?,
+        })
+    }).map_err(|e| e.to_string())?;
+    Ok(rows.filter_map(|r| r.ok()).collect())
+}
+
+/// Put a failed Outbox message back in the queue with a fresh retry window.
+#[tauri::command]
+fn retry_outbox_message(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE outbox_queue SET status = 'pending', error = NULL, first_failed_at = NULL WHERE id = ?1 AND status = 'failed'",
+        rusqlite::params![id],
+    ).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Remove a message from the Outbox. `keep_files` leaves its attachment copies
+/// for a composer that reopens the message to edit it.
+#[tauri::command]
+fn delete_outbox_message(state: tauri::State<'_, AppState>, id: String, keep_files: bool) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let removed = conn.execute("DELETE FROM outbox_queue WHERE id = ?1 AND status != 'sending'", rusqlite::params![id])
+        .map_err(|e| e.to_string())?;
+    if removed == 0 {
+        return Err("The message is being sent".into());
+    }
+    if !keep_files {
+        smtp_client::remove_spool(&state.storage_dir, &id);
+    }
+    Ok(())
+}
+
 /// Flush the outbox queue (retry pending sends).
 #[tauri::command]
 async fn flush_outbox(
@@ -3863,12 +3935,12 @@ async fn flush_outbox(
             Err(e) => {
                 let detail = format!("{:#}", e);
                 log::error!("Outbox retry failed for account {} queue entry {}: {}", account_id, id, detail);
-                let outcome = mail_service::note_send_failure(&state.db, &storage_dir, &account_id, &id, &detail).await;
+                let outcome = mail_service::note_send_failure(&state.db, &id, &detail).await;
                 let (transient, msg) = match outcome {
                     mail_service::FailureOutcome::Retrying =>
                         (true, format!("Sending delayed, will keep trying: {}", detail)),
-                    mail_service::FailureOutcome::MovedToDrafts =>
-                        (false, format!("Couldn't send — moved to Drafts: {}", detail)),
+                    mail_service::FailureOutcome::Failed =>
+                        (false, format!("Couldn't send — kept in the Outbox: {}", detail)),
                 };
                 let seq = state.next_seq();
                 events::emit_mail_send_failed(&app, &account_id, &msg, transient, &subject, seq);
@@ -7396,6 +7468,9 @@ pub fn run() {
             launch_calendar_file,
             send_email,
             flush_outbox,
+            list_outbox,
+            retry_outbox_message,
+            delete_outbox_message,
             discover_mail_settings,
             test_imap_connection,
             google_sign_in_available,

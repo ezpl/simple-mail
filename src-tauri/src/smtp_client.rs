@@ -464,8 +464,8 @@ pub fn queue_email(
     Ok((id, message_id, email))
 }
 
-/// The message as RFC 822 bytes, without sending it. Used to hand a message
-/// that could not be sent back to the Drafts folder with its attachments intact.
+/// The message as RFC 822 bytes, without sending it; the tests read what would be sent.
+#[cfg(test)]
 pub async fn render_message(
     from_email: &str,
     from_name: &str,
