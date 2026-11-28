@@ -6558,22 +6558,30 @@ fn search_recipients(
         }
     }
 
-    // 4. Previous recipients from sent emails
+    // 4. Everyone this account has written to, most recently written first.
     {
-        let mut stmt = conn
-            .prepare(
-                "SELECT DISTINCT r.name, r.email, r.initials, r.color
-                 FROM email_recipients r
-                 INNER JOIN emails e ON e.id = r.email_id
-                 WHERE e.folder = 'sent'
-                   AND (LOWER(r.name) LIKE ?1 OR LOWER(r.email) LIKE ?1)
-                   AND LOWER(r.email) NOT IN (SELECT email FROM ignored_addresses)
-                 ORDER BY r.name
-                 LIMIT 20",
-            )
-            .map_err(|e| e.to_string())?;
+        // Mail is stored under the login, so the Sent folder belongs to it.
+        let login = account_id.as_deref().and_then(|id| login::resolve(&conn, id).ok());
+        let sql = format!(
+            // MAX() in the select list makes SQLite take the name from the newest message.
+            "SELECT r.name, r.email, r.initials, r.color, MAX(e.date) AS last_sent
+             FROM email_recipients r
+             INNER JOIN emails e ON e.id = r.email_id
+             WHERE e.folder = 'sent' {}
+               AND (LOWER(r.name) LIKE ?1 OR LOWER(r.email) LIKE ?1)
+               AND LOWER(r.email) NOT IN (SELECT email FROM ignored_addresses)
+             GROUP BY LOWER(r.email)
+             ORDER BY last_sent DESC
+             LIMIT 20",
+            if login.is_some() { "AND e.account_id = ?2" } else { "" }
+        );
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let params: Vec<&dyn rusqlite::ToSql> = match &login {
+            Some(l) => vec![&pattern, l],
+            None => vec![&pattern],
+        };
         let rows = stmt
-            .query_map(rusqlite::params![pattern], |row| {
+            .query_map(params.as_slice(), |row| {
                 Ok(RecipientSuggestion {
                     name: row.get(0)?,
                     email: row.get(1)?,
