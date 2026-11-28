@@ -735,5 +735,16 @@
     "sending": "正在发送…",
     "failed": "发送失败：{reason}",
     "retry": "重试"
+  },
+  "sendDelay": {
+    "sending": "正在发送… {seconds}",
+    "cancel": "取消发送",
+    "sendNow": "立即发送",
+    "delay": "延迟发送",
+    "off": "关闭",
+    "seconds": "{seconds} 秒",
+    "askTitle": "使用延迟发送？",
+    "askText": "已发送的邮件可以在发件箱中等待几秒钟，以便撤回。延迟时间以后可以在设置中更改。",
+    "alreadySending": "邮件已在发送中。"
   }
 }

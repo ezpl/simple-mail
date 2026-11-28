@@ -5,6 +5,7 @@
   import { discoverMailSettings, testImapConnection, testSmtpConnection, listCalDavCalendars, setCalDavCalendarChoice, type ServerCalendar, googleSignInAvailable, googleSignIn, GOOGLE_TOKEN_PREFIX, userDisplayName } from '$lib/data/dataService';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { mailView, setThreaded, setConversationOrder, type ConversationOrder } from '$lib/mailView.svelte';
+  import { sendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
   import type { StorageInfo } from '$lib/data/dataService';
   import { ACCENT_PRESETS, accentPreset, accentSwatch } from '$lib/theme';
   import {
@@ -1996,6 +1997,17 @@
                     ]}
                     ariaLabel={t('settings.conversationOrder')}
                     onchange={(v) => setConversationOrder(v as ConversationOrder)}
+                  />
+                </div>
+              </div>
+              <div class="form-row">
+                <span class="form-label">{t('sendDelay.delay')}</span>
+                <div class="form-select">
+                  <Select
+                    value={String(sendDelay.seconds ?? 0)}
+                    options={SEND_DELAY_CHOICES.map((s) => ({ value: String(s), label: s === 0 ? t('sendDelay.off') : t('sendDelay.seconds', { seconds: s }) }))}
+                    ariaLabel={t('sendDelay.delay')}
+                    onchange={(v) => setSendDelay(Number(v))}
                   />
                 </div>
               </div>

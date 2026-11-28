@@ -630,6 +630,19 @@ export async function retryOutboxMessage(id: string): Promise<void> {
   if (inv) await inv('retry_outbox_message', { id });
 }
 
+/** Queue a message to be sent after `delaySecs`; returns its Outbox id. */
+export async function queueDelayedEmail(accountId: string, email: OutboundEmail, delaySecs: number): Promise<string> {
+  const inv = await getInvoke();
+  if (!inv) throw new Error('No backend');
+  return (await inv('queue_delayed_email', { accountId, email, delaySecs })) as string;
+}
+
+/** Make a delayed message due `delaySecs` from now; 0 lets the next flush send it. */
+export async function rescheduleOutboxMessage(id: string, delaySecs: number): Promise<void> {
+  const inv = await getInvoke();
+  if (inv) await inv('reschedule_outbox_message', { id, delaySecs });
+}
+
 /** `keepFiles` keeps the attachment copies for a composer reopening the message. */
 export async function deleteOutboxMessage(id: string, keepFiles: boolean): Promise<void> {
   const inv = await getInvoke();

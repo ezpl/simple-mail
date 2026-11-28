@@ -614,6 +614,8 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     // (possibly a retry, possibly next launch) set \Answered on the original.
     conn.execute_batch("ALTER TABLE outbox_queue ADD COLUMN first_failed_at TEXT").ok();
     conn.execute_batch("ALTER TABLE outbox_queue ADD COLUMN reply_to_email_id TEXT").ok();
+    // Delayed send: the row is not flushed before this moment (RFC 3339, UTC).
+    conn.execute_batch("ALTER TABLE outbox_queue ADD COLUMN send_after TEXT").ok();
 
     // Add position column to accounts (idempotent) and seed it from rowid
     // so existing accounts keep their current insertion order.

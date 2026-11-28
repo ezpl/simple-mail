@@ -735,5 +735,16 @@
     "sending": "Enviando…",
     "failed": "No se pudo enviar: {reason}",
     "retry": "Reintentar"
+  },
+  "sendDelay": {
+    "sending": "Enviando… {seconds}",
+    "cancel": "Cancelar envío",
+    "sendNow": "Enviar ahora",
+    "delay": "Envío retrasado",
+    "off": "Desactivado",
+    "seconds": "{seconds} segundos",
+    "askTitle": "¿Usar el envío retrasado?",
+    "askText": "Un mensaje enviado puede esperar unos segundos en la bandeja de salida para poder recuperarlo. El retraso se puede cambiar más tarde en Configuración.",
+    "alreadySending": "El mensaje ya se está enviando."
   }
 }

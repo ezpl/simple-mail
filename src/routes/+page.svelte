@@ -34,6 +34,8 @@
     listOutbox,
     retryOutboxMessage,
     deleteOutboxMessage,
+    queueDelayedEmail,
+    rescheduleOutboxMessage,
     type OutboxEntry,
     getContactLists,
     addToSenderBlocklist,
@@ -161,6 +163,7 @@
   import { retainBody, releaseBody } from '$lib/bodyRetention';
   import { groupThreads } from '$lib/threading';
   import { mailView, loadMailView, FLAT_FOLDERS } from '$lib/mailView.svelte';
+  import { sendDelay, loadSendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
   import { folderColour, loadFolderColours, setFolderColour, type FolderColour } from '$lib/folderColours.svelte';
   import { createFolder } from '$lib/data/dataService';
   import type { PendingActivity } from '$lib/networkActivity.svelte';
@@ -1053,7 +1056,7 @@
       const loadedAccent = await loadAccentColor();
       const loadedLocale = await loadLocale();
       setLocale(loadedLocale ?? detectLocale());
-      await Promise.all([loadMailView(), loadFolderColours()]);
+      await Promise.all([loadMailView(), loadFolderColours(), loadSendDelay()]);
       accounts = loadedAccounts;
       theme = loadedTheme;
       accentColor = loadedAccent;
@@ -1262,6 +1265,79 @@
     await deleteOutboxMessage(o.id, false).catch((e) => showToast(String(e)));
     if (selectedEmailId === `outbox:${o.id}`) selectedEmailId = '';
     await refreshOutbox();
+  }
+
+  // ── Delayed send: the message waits in the Outbox while a toast counts down ──
+  type DelayedSend = { id: string; accountId: string; remaining: number; restore: { draft: ComposeDraft; mode: ComposeMode | null; replyTo: Email | null } | null };
+  let delayedSend = $state<DelayedSend | null>(null);
+  let delayedTimer: ReturnType<typeof setInterval> | null = null;
+  let sendDelayAsk = $state<((seconds: number) => void) | null>(null);
+
+  function askSendDelay(): Promise<number> {
+    return new Promise((resolve) => { sendDelayAsk = (s) => { sendDelayAsk = null; resolve(s); }; });
+  }
+
+  function delayLabel(s: number): string {
+    return s === 0 ? t('sendDelay.off') : t('sendDelay.seconds', { seconds: s });
+  }
+
+  async function startDelayedSend(accountId: string, outbound: import('$lib/data/dataService').OutboundEmail, delay: number, restore: DelayedSend['restore']) {
+    if (delayedSend) void sendDelayedNow();
+    let id: string;
+    try { id = await queueDelayedEmail(accountId, outbound, delay); }
+    catch { fireSendEmail(accountId, outbound); return; }
+    delayedSend = { id, accountId, remaining: delay, restore };
+    void refreshOutbox();
+    if (delayedTimer) clearInterval(delayedTimer);
+    delayedTimer = setInterval(() => {
+      if (!delayedSend) return;
+      delayedSend.remaining -= 1;
+      if (delayedSend.remaining <= 0) void sendDelayedNow();
+    }, 1000);
+  }
+
+  function stopDelayedTimer() {
+    if (delayedTimer) clearInterval(delayedTimer);
+    delayedTimer = null;
+  }
+
+  async function sendDelayedNow() {
+    const d = delayedSend;
+    if (!d) return;
+    delayedSend = null;
+    stopDelayedTimer();
+    await rescheduleOutboxMessage(d.id, 0).catch(() => {});
+    await refreshOutbox();
+    await flushOutbox(d.accountId).catch(() => {});
+    void refreshOutbox();
+  }
+
+  /** Take the message back out of the Outbox and reopen it as it was. */
+  async function cancelDelayedSend() {
+    const d = delayedSend;
+    if (!d) return;
+    delayedSend = null;
+    stopDelayedTimer();
+    try { await deleteOutboxMessage(d.id, false); }
+    catch { showToast(t('sendDelay.alreadySending')); void refreshOutbox(); return; }
+    void refreshOutbox();
+    if (!d.restore) return;
+    activeNav = 'mail';
+    activeDraftId = createDraftEmail();
+    composeAutoFocus = true;
+    composeMode = d.restore.mode ?? 'new';
+    composeReplyTo = d.restore.replyTo;
+    composeDraft = d.restore.draft;
+    focusedPane = 'compose';
+  }
+
+  function changeSendDelay(seconds: number) {
+    setSendDelay(seconds);
+    const d = delayedSend;
+    if (!d) return;
+    if (seconds === 0) { void sendDelayedNow(); return; }
+    d.remaining = seconds;
+    void rescheduleOutboxMessage(d.id, seconds);
   }
 
   /** Open an Outbox message in the composer; it leaves the Outbox until sent again. */
@@ -3123,6 +3199,11 @@
     const replyTo = composeReplyTo;
     const accountId = activeAccountId;
 
+    // The first send asks once whether to hold messages back for a moment.
+    if (sendDelay.seconds === null) setSendDelay(await askSendDelay());
+    const delay = sendDelay.seconds ?? 0;
+    const restore = composeDraft ? { draft: composeDraft, mode, replyTo } : null;
+
     // Mark draft as in-flight — hides it from the drafts list immediately
     cancelPersistDraft();
     if (draftId) {
@@ -3148,7 +3229,8 @@
     // emits `mail:sent` on success and `mail:send-failed` on SMTP rejection.
     // The compose-side cleanup happens immediately; the post-send sync is
     // triggered by the mail:sent listener wired in onMount.
-    fireSendEmail(accountId, outbound);
+    if (delay > 0) void startDelayedSend(accountId, outbound, delay, restore);
+    else fireSendEmail(accountId, outbound);
 
     // The \Answered flag is no longer set optimistically here: the backend sets
     // it only once SMTP accepts (replyToEmailId on the outbound), then emits a
@@ -4082,6 +4164,30 @@
   />
   {/key}
 {/if}
+{#if delayedSend}
+  <div class="undo-toast send-toast" class:stacked={toastMessage !== null} role="status">
+    <span>{t('sendDelay.sending', { seconds: delayedSend.remaining })}</span>
+    <button class="undo-toast-btn" onclick={cancelDelayedSend}>{t('sendDelay.cancel')}</button>
+    <button class="undo-toast-btn" onclick={sendDelayedNow}>{t('sendDelay.sendNow')}</button>
+    <select class="send-toast-delay" aria-label={t('sendDelay.delay')} value={sendDelay.seconds ?? 0} onchange={(e) => changeSendDelay(Number(e.currentTarget.value))}>
+      {#each SEND_DELAY_CHOICES as s (s)}<option value={s}>{delayLabel(s)}</option>{/each}
+    </select>
+  </div>
+{/if}
+
+{#if sendDelayAsk}
+  <div class="send-delay-overlay" role="presentation"></div>
+  <div class="send-delay-dialog" role="dialog" aria-modal="true" aria-labelledby="send-delay-title">
+    <h3 id="send-delay-title">{t('sendDelay.askTitle')}</h3>
+    <p>{t('sendDelay.askText')}</p>
+    <div class="send-delay-choices">
+      {#each SEND_DELAY_CHOICES as s (s)}
+        <button class="send-delay-choice" onclick={() => sendDelayAsk?.(s)}>{delayLabel(s)}</button>
+      {/each}
+    </div>
+  </div>
+{/if}
+
 {#if toastMessage}
   <div class="undo-toast" role="status">
     <span>{toastMessage}</span>
@@ -4341,4 +4447,14 @@
   .outbox-state { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--text-secondary); }
   .outbox-action { padding: 4px 12px; border: 1px solid var(--border-light); border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
   .outbox-action:hover { background: var(--bg-hover, rgba(127, 127, 127, 0.12)); }
+  .send-toast.stacked { bottom: 76px; }
+  .send-toast-delay { background: transparent; color: inherit; border: 1px solid var(--border-light); border-radius: 4px; padding: 2px 4px; font-size: 13px; }
+  .send-toast-delay option { background: var(--bg-tertiary, #333); }
+  .send-delay-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); z-index: 10000; }
+  .send-delay-dialog { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 10001; width: min(420px, calc(100vw - 32px)); background: var(--bg-primary); color: var(--text-primary); border-radius: 8px; padding: 20px; box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3); }
+  .send-delay-dialog h3 { margin: 0 0 8px; font-size: 16px; }
+  .send-delay-dialog p { margin: 0 0 16px; color: var(--text-secondary); font-size: 13px; }
+  .send-delay-choices { display: flex; flex-wrap: wrap; gap: 8px; }
+  .send-delay-choice { padding: 6px 12px; border: 1px solid var(--border-light); border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
+  .send-delay-choice:hover { background: var(--bg-hover, rgba(127, 127, 127, 0.12)); }
 </style>

@@ -735,5 +735,16 @@
     "sending": "正在傳送…",
     "failed": "傳送失敗：{reason}",
     "retry": "重試"
+  },
+  "sendDelay": {
+    "sending": "正在傳送… {seconds}",
+    "cancel": "取消傳送",
+    "sendNow": "立即傳送",
+    "delay": "延遲傳送",
+    "off": "關閉",
+    "seconds": "{seconds} 秒",
+    "askTitle": "使用延遲傳送？",
+    "askText": "已傳送的郵件可以在寄件匣中等待幾秒鐘，以便收回。延遲時間之後可以在設定中變更。",
+    "alreadySending": "郵件已在傳送中。"
   }
 }

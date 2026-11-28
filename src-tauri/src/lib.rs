@@ -3845,6 +3845,37 @@ fn delete_outbox_message(state: tauri::State<'_, AppState>, id: String, keep_fil
     Ok(())
 }
 
+/// Queue a message in the Outbox to be sent once `delay_secs` have passed, by
+/// the flush that follows. Returns its Outbox id.
+#[tauri::command]
+fn queue_delayed_email(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    email: smtp_client::OutboundEmail,
+    delay_secs: i64,
+) -> Result<String, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let from_email: String = conn
+        .query_row("SELECT email FROM accounts WHERE id = ?1", rusqlite::params![account_id], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let (id, _, _) = smtp_client::queue_email(&conn, &state.storage_dir, &account_id, &email, &from_email)
+        .map_err(|e| e.to_string())?;
+    let due = (chrono::Utc::now() + chrono::Duration::seconds(delay_secs)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    conn.execute("UPDATE outbox_queue SET send_after = ?2 WHERE id = ?1", rusqlite::params![id, due])
+        .map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+/// Make a delayed Outbox message due `delay_secs` from now (0: the next flush sends it).
+#[tauri::command]
+fn reschedule_outbox_message(state: tauri::State<'_, AppState>, id: String, delay_secs: i64) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let due = (chrono::Utc::now() + chrono::Duration::seconds(delay_secs)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    conn.execute("UPDATE outbox_queue SET send_after = ?2 WHERE id = ?1", rusqlite::params![id, due])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Flush the outbox queue (retry pending sends).
 #[tauri::command]
 async fn flush_outbox(
@@ -3878,10 +3909,11 @@ async fn flush_outbox(
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn.prepare(
             "SELECT id, to_addrs, cc_addrs, bcc_addrs, subject, body_html, attachments, message_id, reply_to_email_id
-             FROM outbox_queue WHERE account_id = ?1 AND status = 'pending' ORDER BY created_at"
+             FROM outbox_queue WHERE account_id = ?1 AND status = 'pending'
+               AND (send_after IS NULL OR send_after <= ?2) ORDER BY created_at"
         ).map_err(|e| e.to_string())?;
         let out = stmt
-            .query_map(rusqlite::params![account_id], |row| {
+            .query_map(rusqlite::params![account_id, chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?))
             })
             .map_err(|e| e.to_string())?
@@ -3908,9 +3940,11 @@ async fn flush_outbox(
 
         // Mark as sending before the SMTP call so a crash here is recoverable
         // via reconcile_sending on the next flush.
+        // Claiming only a row still pending keeps two overlapping flushes from sending it twice.
         let email = {
             let conn = state.db.lock().map_err(|e| e.to_string())?;
-            conn.execute("UPDATE outbox_queue SET status = 'sending' WHERE id = ?1", rusqlite::params![id]).ok();
+            let claimed = conn.execute("UPDATE outbox_queue SET status = 'sending' WHERE id = ?1 AND status = 'pending'", rusqlite::params![id]).unwrap_or(0);
+            if claimed == 0 { continue; }
             smtp_client::with_thread_headers(&conn, &email)
         };
 
@@ -7471,6 +7505,8 @@ pub fn run() {
             list_outbox,
             retry_outbox_message,
             delete_outbox_message,
+            queue_delayed_email,
+            reschedule_outbox_message,
             discover_mail_settings,
             test_imap_connection,
             google_sign_in_available,

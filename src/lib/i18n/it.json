@@ -735,5 +735,16 @@
     "sending": "Invio in corso…",
     "failed": "Invio non riuscito: {reason}",
     "retry": "Riprova"
+  },
+  "sendDelay": {
+    "sending": "Invio… {seconds}",
+    "cancel": "Annulla invio",
+    "sendNow": "Invia ora",
+    "delay": "Invio ritardato",
+    "off": "Disattivato",
+    "seconds": "{seconds} secondi",
+    "askTitle": "Usare l'invio ritardato?",
+    "askText": "Un messaggio inviato può attendere alcuni secondi nella posta in uscita per poter essere ritirato. Il ritardo si può cambiare in seguito nelle impostazioni.",
+    "alreadySending": "Il messaggio è già in fase di invio."
   }
 }

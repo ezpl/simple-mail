@@ -735,5 +735,16 @@
     "sending": "Wird gesendet…",
     "failed": "Fehlgeschlagen: {reason}",
     "retry": "Erneut senden"
+  },
+  "sendDelay": {
+    "sending": "Wird gesendet… {seconds}",
+    "cancel": "Senden abbrechen",
+    "sendNow": "Jetzt senden",
+    "delay": "Verzögertes Senden",
+    "off": "Aus",
+    "seconds": "{seconds} Sekunden",
+    "askTitle": "Verzögertes Senden verwenden?",
+    "askText": "Eine gesendete Nachricht kann einige Sekunden im Postausgang warten, damit sie zurückgeholt werden kann. Die Verzögerung lässt sich später in den Einstellungen ändern.",
+    "alreadySending": "Die Nachricht wird bereits gesendet."
   }
 }
