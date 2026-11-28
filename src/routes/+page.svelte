@@ -45,6 +45,8 @@
     removeFromSenderBlocklist,
     saveAttachment,
     previewCalendarAttachment,
+    filedMeetingRequests,
+    markMeetingRequestsFiled,
     respondToCalendarInvite,
     respondToCalendarEvent,
     readCalendarFile,
@@ -1620,6 +1622,7 @@
 
     syncErrors = errors;
     syncing = false;
+    void fileMeetingRequests();
   }
 
   /** Show what the database holds now, without a sync: a sent message or a draft saved in another window. */
@@ -1739,6 +1742,7 @@
 
     syncErrors = errors;
     syncing = false;
+    void fileMeetingRequests();
   }
 
   async function handleSyncCurrentAccount() {
@@ -1787,6 +1791,7 @@
     }
     syncErrors = errors;
     syncing = false;
+    void fileMeetingRequests();
   }
 
   async function handleSyncCalendars() {
@@ -2401,7 +2406,9 @@
     try {
       const organizer = await respondToCalendarInvite(accountId, card.emailId, card.attachmentIndex, response);
       const existing = eventWithUid(card.invite.uid, undefined, accountId);
-      if (existing || response !== 'declined') saveInvitation(card.invite, existing?.calendarId ?? calendarId, existing, response, accountId);
+      // A declined meeting leaves the calendar, unless the answer is about one occurrence of a stored series.
+      if (response === 'declined' && existing && !(card.invite.recurrenceId && existing.recurrence)) fireDeleteCalendarEvent(accountId, existing.id, existing);
+      else if (existing || response !== 'declined') saveInvitation(card.invite, existing?.calendarId ?? calendarId, existing, response, accountId);
       showToast(t(`invite.replySent.${response}`, { organizer: organizer ?? card.invite.organizer?.email ?? '' }));
     } catch (err) {
       console.error('Failed to send invitation reply:', err);
@@ -2412,7 +2419,7 @@
   }
 
   /** File an invitation or imported event without mailing anyone; `response` sets the user's own answer. */
-  function saveInvitation(invite: Invite, calendarId: string, existing: CalendarEvent | undefined, response?: string, accountId = activeAccountId) {
+  function saveInvitation(invite: Invite, calendarId: string, existing: CalendarEvent | undefined, response?: string, accountId = activeAccountId, undo = true) {
     // A change to one occurrence of a stored series is not filed: it would replace the whole series.
     if (invite.recurrenceId && existing?.recurrence) return;
     const category = accounts.find((a) => a.id === accountId)?.calendarCategories.find((c) => c.id === calendarId);
@@ -2439,7 +2446,52 @@
       isOnlineMeeting: false,
       alertMinutes: invite.alertMinutes,
       sourceTzid: invite.sourceTzid,
-    }, { notify: false, sequence: invite.sequence, dtstamp: invite.dtstamp, accountId });
+    }, { notify: false, sequence: invite.sequence, dtstamp: invite.dtstamp, accountId, undo });
+  }
+
+  let filingRequests = false;
+
+  /** File each new meeting request in the Inbox in the default calendar, unanswered and without
+   *  mailing anyone (RFC 5546 REQUEST, PARTSTAT NEEDS-ACTION). Each message is looked at once per
+   *  login, so a meeting removed or declined later is not filed again. */
+  async function fileMeetingRequests() {
+    if (filingRequests) return;
+    filingRequests = true;
+    try {
+      const seen = new Set<string>();
+      for (const acct of accounts) {
+        const loginId = acct.loginId ?? acct.id;
+        const calendar = acct.calendarCategories.find((c) => c.isDefault);
+        if (seen.has(loginId) || !calendar) continue;
+        seen.add(loginId);
+        const filed = new Set(await filedMeetingRequests(loginId));
+        const own = addressesOf(acct.id);
+        const done: string[] = [];
+        for (const email of acct.emails) {
+          if (email.folder !== 'inbox' || filed.has(email.id)) continue;
+          const idx = email.attachments?.find((a) => isCalendarAttachment(a.filename, a.mimeType))?.index;
+          if (idx === undefined) continue;
+          let invite: Invite | null;
+          try {
+            invite = await previewCalendarAttachment(acct.id, email.id, idx);
+          } catch (err) {
+            // Unreadable now (offline, server busy): looked at again after the next sync.
+            console.error('Failed to read meeting request:', err);
+            continue;
+          }
+          done.push(email.id);
+          if (!invite || invite.method !== 'REQUEST' || invite.problem || invite.recurrenceId) continue;
+          if (!foreignOrganizer(invite.organizer, own) || eventWithUid(invite.uid, undefined, acct.id)) continue;
+          if (!invite.recurrence && new Date(invite.end).getTime() < Date.now()) continue;
+          saveInvitation(invite, calendar.id, undefined, undefined, acct.id, false);
+        }
+        await markMeetingRequestsFiled(loginId, done);
+      }
+    } catch (err) {
+      console.error('Failed to file meeting requests:', err);
+    } finally {
+      filingRequests = false;
+    }
   }
 
   function handleRemoveCancelled() {
@@ -2466,6 +2518,11 @@
       const own = addressesOf(accountId);
       // The card may show one occurrence; the answer is saved on the stored series.
       const stored = accounts.find((a) => a.id === accountId)?.calendarEvents.find((e) => e.id === event.id) ?? event;
+      if (response === 'declined') {
+        fireDeleteCalendarEvent(accountId, stored.id, stored);
+        showToast(t('invite.replySent.declined', { organizer: organizer ?? event.organizer?.email ?? '' }));
+        return;
+      }
       handleSaveEvent({
         ...stored,
         attendees: stored.attendees?.map((a) => (own.includes(a.email.toLowerCase()) ? { ...a, status: partstat } : a)),
@@ -3607,12 +3664,14 @@
   }
 
   /** `notify: false` files the event without mailing its attendees; `sequence` is a filed invitation's own. */
-  function handleSaveEvent(event: CalendarEvent, opts: { notify?: boolean; sequence?: number; dtstamp?: string | null; accountId?: string | null } = {}) {
+  function handleSaveEvent(event: CalendarEvent, opts: { notify?: boolean; sequence?: number; dtstamp?: string | null; accountId?: string | null; undo?: boolean } = {}) {
     const acct = accounts.find((a) => a.id === (opts.accountId ?? activeAccountId));
     if (!acct) return;
 
     const existing = acct.calendarEvents.findIndex((e) => e.id === event.id);
-    if (existing >= 0) {
+    if (opts.undo === false) {
+      // Filed by the app, not by a person: nothing to undo.
+    } else if (existing >= 0) {
       pushUndo({ view: 'calendar', action: 'editEvent', prevEvent: { ...acct.calendarEvents[existing] } }, 'Event updated — Ctrl+Z to undo');
     } else {
       pushUndo({ view: 'calendar', action: 'createEvent', eventId: event.id }, 'Event created — Ctrl+Z to undo');

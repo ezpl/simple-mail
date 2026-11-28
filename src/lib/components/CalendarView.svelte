@@ -64,6 +64,13 @@
     return e.attendees?.find((a) => ownAddresses.includes(a.email.toLowerCase()))?.status;
   }
 
+  /** Someone else's meeting not yet accepted: unanswered or tentatively accepted. */
+  function isTentative(e: CalendarEvent): boolean {
+    if (!isInvitation(e)) return false;
+    const status = ownStatus(e);
+    return !status || status === 'NEEDS-ACTION' || status === 'TENTATIVE';
+  }
+
   function statusLabel(status?: string): string {
     return t(`invite.status.${status || 'NEEDS-ACTION'}`);
   }
@@ -1602,6 +1609,7 @@
                   <button
                     class="month-event-pill"
                     class:dragging={drag?.moved && drag.id === event.id}
+                    class:tentative={isTentative(event)}
                     onpointerdown={(e) => startDrag(e, event, 'month')}
                     style="background: {event.color}80; color: var(--text-primary); border-left: 4px solid {event.color};"
                     onclick={() => (selectedEvent = event)}
@@ -1646,6 +1654,7 @@
                 <button
                   class="all-day-event"
                   class:dragging={drag?.moved && drag.id === event.id}
+                  class:tentative={isTentative(event)}
                   onpointerdown={(e) => startDrag(e, event, 'allDay')}
                   style="background: {event.color}80; color: var(--text-primary); border-left: 4px solid {event.color};"
                   onclick={() => (selectedEvent = event)}
@@ -1712,6 +1721,7 @@
                     <button
                       class="event-block"
                       class:dragging={drag?.moved && drag.id === event.id}
+                      class:tentative={isTentative(event)}
                       onpointerdown={(e) => startDrag(e, event, 'timed')}
                       style={getEventStyle(event, column, totalColumns)}
                       onclick={() => (selectedEvent = event)}
@@ -2677,6 +2687,10 @@
   }
 
   .event-block, .all-day-event, .month-event-pill { touch-action: none; user-select: none; }
+  /* Hatched like a tentative slot; !important because the colour comes inline as the background shorthand. */
+  .event-block.tentative, .all-day-event.tentative, .month-event-pill.tentative {
+    background-image: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--bg-primary) 55%, transparent) 5px 10px) !important;
+  }
   .event-block.dragging, .all-day-event.dragging, .month-event-pill.dragging {
     cursor: grabbing;
     opacity: 0.85;

@@ -25,6 +25,7 @@ mod bench;
 mod regional;
 mod ical_zone;
 pub mod invitations;
+mod rtf;
 mod tnef;
 mod mail_window;
 mod settings_sync;
@@ -304,6 +305,9 @@ pub struct CalendarCategory {
     pub color: String,
     pub visible: bool,
     pub group: String, // "my" or "other"
+    /// The server's default calendar, where meeting requests are filed.
+    #[serde(default)]
+    pub is_default: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -3614,6 +3618,26 @@ async fn preview_calendar_attachment(
     build_calendar_invite(&String::from_utf8_lossy(&bytes), filename)
 }
 
+/// Inbox messages of the account already looked at for a meeting request to file.
+#[tauri::command]
+fn filed_meeting_requests(state: tauri::State<'_, AppState>, account_id: String) -> Result<Vec<String>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare("SELECT email_id FROM filed_meeting_requests WHERE account_id = ?1").map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(rusqlite::params![account_id], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+    Ok(rows.filter_map(|r| r.ok()).collect())
+}
+
+/// Record messages as looked at, so a meeting removed or declined later is not filed again.
+#[tauri::command]
+fn mark_meeting_requests_filed(state: tauri::State<'_, AppState>, account_id: String, email_ids: Vec<String>) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    for id in email_ids {
+        conn.execute("INSERT OR IGNORE INTO filed_meeting_requests (account_id, email_id) VALUES (?1, ?2)",
+                     rusqlite::params![account_id, id]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// RSVP to a meeting invitation: mail the organiser an iTIP reply.
 ///
 /// `response` is "accepted", "declined" or "tentative". Returns the address
@@ -4226,6 +4250,8 @@ async fn sync_calendars(
         ["personal", "work", "birthdays", "holidays", "anniversaries", "calendar"].iter().copied().collect();
 
     let mut calendars = calendars;
+    // Meeting requests are filed here at sync; the heuristic below names it when the server does not.
+    let mut default_url = default_cal_url.clone();
     if let Some(ref default_url) = default_cal_url {
         // RFC 6638: use the server-advertised default calendar URL
         for cal in calendars.iter_mut() {
@@ -4250,6 +4276,7 @@ async fn sync_calendars(
                 if !well_known_names.contains(lower.as_str()) && !well_known_other.contains(lower.as_str()) {
                     log::info!("CalDAV: renaming likely default calendar \"{}\" → \"Calendar\" (name heuristic)", cal.display_name);
                     cal.display_name = "Calendar".to_string();
+                    default_url = Some(cal.url.clone());
                 }
             }
         } else if candidate_count > 1 {
@@ -4415,6 +4442,14 @@ async fn sync_calendars(
                 rusqlite::params![account_id, cal.url, cal.ctag, cal.display_name, cal.color, calendar_group],
             ).ok();
         }
+    }
+
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE caldav_collection_state SET is_default = (collection_url = ?2) WHERE account_id = ?1",
+            rusqlite::params![account_id, default_url.as_deref().unwrap_or("")],
+        ).ok();
     }
 
     log::info!("sync_calendars: done for account {} — {} new, {} updated, {} deleted", account_id, total_new, total_updated, total_deleted);
@@ -6978,7 +7013,7 @@ fn query_contact_addresses(conn: &Connection, contact_id: &str, legacy: &Option<
 
 fn query_cal_categories(conn: &Connection, view: &login::View) -> Vec<CalendarCategory> {
     let sql = format!(
-        "SELECT cs.collection_url, cs.display_name, cs.color, cs.visible, cs.calendar_group
+        "SELECT cs.collection_url, cs.display_name, cs.color, cs.visible, cs.calendar_group, cs.is_default
          FROM caldav_collection_state cs
          WHERE cs.account_id = ?1{}
          ORDER BY
@@ -6994,6 +7029,7 @@ fn query_cal_categories(conn: &Connection, view: &login::View) -> Vec<CalendarCa
             color: row.get(2)?,
             visible: row.get::<_, i32>(3)? != 0,
             group: row.get(4)?,
+            is_default: row.get::<_, i32>(5)? != 0,
         })
     })
     .unwrap()
@@ -7557,6 +7593,8 @@ pub fn run() {
             open_draft_attachment,
             save_attachment,
             preview_calendar_attachment,
+            filed_meeting_requests,
+            mark_meeting_requests_filed,
             respond_to_calendar_invite,
             respond_to_calendar_event,
             read_calendar_file,

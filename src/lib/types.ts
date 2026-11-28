@@ -207,6 +207,8 @@ export interface CalendarCategory {
   color: string;
   visible: boolean;
   group: 'my' | 'other';
+  /** The server's default calendar, where meeting requests are filed at sync. */
+  isDefault?: boolean;
 }
 
 export interface MailServerSettings {

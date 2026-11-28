@@ -570,6 +570,20 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
         )",
     ).ok();
 
+    // The server's default calendar, where meeting requests are filed at sync (idempotent)
+    conn.execute_batch("ALTER TABLE caldav_collection_state ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0").ok();
+    // Inbox messages already looked at for a meeting request, so a removed or declined one is not filed again.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS filed_meeting_requests (
+            account_id TEXT NOT NULL,
+            email_id   TEXT NOT NULL,
+            PRIMARY KEY (account_id, email_id)
+        )",
+    ).ok();
+
+    // Messages with a winmail.dat are read again once, so they show as converted mail (one-time, flagged)
+    migrate_winmail_bodies(conn);
+
     // Meetings stored before these columns are read again from the server once (one-time, flagged)
     migrate_calendar_refetch(conn);
 
@@ -1075,6 +1089,20 @@ fn migrate_cid_bodies(conn: &Connection) {
         "INSERT OR REPLACE INTO settings (key, value) VALUES ('cid_bodies_cleared', '1')",
         [],
     ).ok();
+}
+
+fn migrate_winmail_bodies(conn: &Connection) {
+    let done = conn
+        .query_row("SELECT value FROM settings WHERE key = 'winmail_bodies_cleared'", [], |row| row.get::<_, String>(0))
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    if done { return; }
+    conn.execute(
+        "UPDATE emails SET body = '' WHERE id IN (SELECT email_id FROM email_attachments
+         WHERE mime_type = 'application/ms-tnef' OR lower(filename) = 'winmail.dat')",
+        [],
+    ).ok();
+    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('winmail_bodies_cleared', '1')", []).ok();
 }
 
 /// One-time migration: every server calendar is read again on its next sync, so meetings stored

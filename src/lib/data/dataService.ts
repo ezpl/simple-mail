@@ -720,6 +720,22 @@ export async function previewCalendarAttachment(
   return (await inv('preview_calendar_attachment', { accountId, emailId, attachmentIndex })) as import('$lib/types').CalendarInvite;
 }
 
+/** Inbox messages of a login already looked at for a meeting request to file. */
+export async function filedMeetingRequests(accountId: string): Promise<string[]> {
+  if (!isTauri()) return [];
+  const inv = await getInvoke();
+  if (!inv) return [];
+  return (await inv('filed_meeting_requests', { accountId })) as string[];
+}
+
+/** Record messages as looked at, so a meeting removed or declined later is not filed again. */
+export async function markMeetingRequestsFiled(accountId: string, emailIds: string[]): Promise<void> {
+  if (!isTauri() || emailIds.length === 0) return;
+  const inv = await getInvoke();
+  if (!inv) return;
+  await inv('mark_meeting_requests_filed', { accountId, emailIds });
+}
+
 /** RSVP to a meeting invitation. Sends an iTIP reply to the organiser the
  *  moment it is called; returns the address it went to. */
 export async function respondToCalendarInvite(

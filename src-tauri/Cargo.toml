@@ -1,6 +1,6 @@
 [package]
 name = "simple-mail"
-version = "0.22.1"
+version = "0.23.0"
 description = "A privacy-focused desktop mail, calendar, and contacts client"
 authors = ["Cortexist, LLC"]
 edition = "2021"
@@ -76,6 +76,9 @@ anyhow = "1"
 url = "2"
 mime_guess = "2"
 mail-parser = "0.9"
+# The RTF body inside winmail.dat ([MS-OXRTFCP]), and the code page its 8-bit text is written in.
+compressed-rtf = "1"
+encoding_rs = "0.8"
 
 # Embedded DAV server
 axum = "0.8"

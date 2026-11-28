@@ -1631,8 +1631,7 @@ pub struct AttachmentMeta {
 }
 
 /// Every attachment as `(filename, MIME type, bytes)`. A winmail.dat part is
-/// replaced by the files inside it, each typed `application/ms-tnef` so the
-/// reading pane can say the sender's server wrapped them.
+/// replaced by the files inside it, typed by their names like any other attachment.
 fn attachment_parts(raw: &str) -> Vec<(String, String, Option<Vec<u8>>)> {
     use mail_parser::MimeHeaders;
     use mail_parser::PartType;
@@ -1664,9 +1663,10 @@ fn attachment_parts(raw: &str) -> Vec<(String, String, Option<Vec<u8>>)> {
             || filename.eq_ignore_ascii_case("winmail.dat");
         if let (true, Some(data)) = (is_tnef, &bytes) {
             // An undecodable winmail.dat stays listed as itself.
-            if let Ok(files) = crate::tnef::decode(data) {
-                for f in files {
-                    result.push((f.filename, crate::tnef::MIME_TYPE.to_string(), Some(f.data)));
+            if let Ok(t) = crate::tnef::decode(data) {
+                for f in t.files {
+                    let mime = mime_guess::from_path(&f.filename).first_or_octet_stream().essence_str().to_string();
+                    result.push((f.filename, mime, Some(f.data)));
                 }
                 continue;
             }
@@ -1998,7 +1998,38 @@ fn extract_auth_results(raw: &str) -> String {
 /// Extract HTML body from raw RFC 822 message.
 /// Falls back to wrapping plaintext in <pre> if no HTML part found.
 /// Inline images referenced via `cid:` URIs are resolved to `data:` URIs.
+/// The body to show. A message carrying a winmail.dat that decodes starts with
+/// `tnef::CONVERTED_MARK`, and its body is the one inside winmail.dat unless the
+/// message has an HTML part of its own.
 pub(crate) fn extract_html_body(raw: &str) -> String {
+    // The mark is the app's own; a sender's copy of it is dropped.
+    let body = mime_html_body(raw).replace(crate::tnef::CONVERTED_MARK, "");
+    let Some((tnef, has_html)) = winmail(raw) else { return body };
+    let html = if has_html { body } else { tnef.html.unwrap_or(body) };
+    format!("{}{}", crate::tnef::CONVERTED_MARK, html)
+}
+
+/// The decoded winmail.dat of a message, and whether the message has an HTML part besides.
+fn winmail(raw: &str) -> Option<(crate::tnef::TnefMessage, bool)> {
+    use mail_parser::{MimeHeaders, PartType};
+    // Most mail has none; the check spares them a second parse.
+    let lower = raw.to_ascii_lowercase();
+    if !lower.contains("ms-tnef") && !lower.contains("winmail.dat") { return None; }
+    let msg = mail_parser::MessageParser::default().parse(raw.as_bytes())?;
+    let tnef = msg.attachments.iter().filter_map(|&i| msg.parts.get(i)).find_map(|part| {
+        let is_tnef = part.content_type().is_some_and(|ct| {
+            ct.c_subtype.as_deref().is_some_and(|s| format!("{}/{}", ct.c_type, s).eq_ignore_ascii_case(crate::tnef::MIME_TYPE))
+        }) || part.attachment_name().is_some_and(|n| n.eq_ignore_ascii_case("winmail.dat"));
+        match &part.body {
+            PartType::Binary(d) | PartType::InlineBinary(d) if is_tnef => crate::tnef::decode(d).ok(),
+            _ => None,
+        }
+    })?;
+    let has_html = msg.html_body.iter().any(|&i| matches!(msg.parts.get(i).map(|p| &p.body), Some(PartType::Html(_))));
+    Some((tnef, has_html))
+}
+
+fn mime_html_body(raw: &str) -> String {
     let message = match mail_parser::MessageParser::default().parse(raw.as_bytes()) {
         Some(msg) => msg,
         None => {
