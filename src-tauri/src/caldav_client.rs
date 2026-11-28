@@ -614,6 +614,7 @@ pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec
             let mut sequence: u32 = 0;
             let mut dtstamp: Option<String> = None;
             let mut duration: Option<i32> = None;
+            let mut malformed: Option<String> = None;
 
             // Parse VALARM from alarms sub-components
             for alarm in &event.alarms {
@@ -643,14 +644,20 @@ pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec
                             is_all_day = true;
                         }
                         source_tzid = tzid_param(prop);
-                        dtstart = normalize_ical_datetime(&val, source_tzid.as_deref(), &zones);
+                        match normalize_ical_datetime(&val, source_tzid.as_deref(), &zones) {
+                            Some(v) => dtstart = v,
+                            None => malformed = Some(val),
+                        }
                     }
-                    "DTSTAMP" => dtstamp = prop.value.as_deref().map(|v| normalize_ical_date(v)).filter(|v| !v.is_empty()),
+                    "DTSTAMP" => dtstamp = prop.value.as_deref().and_then(normalize_ical_date).filter(|v| !v.is_empty()),
                     // Minutes; read with the trigger parser, which returns a duration negated.
                     "DURATION" => duration = prop.value.as_deref().and_then(parse_trigger_to_minutes).map(|m| -m),
                     "DTEND" => {
                         let val = prop.value.clone().unwrap_or_default();
-                        dtend = normalize_ical_datetime(&val, tzid_param(prop).as_deref(), &zones);
+                        match normalize_ical_datetime(&val, tzid_param(prop).as_deref(), &zones) {
+                            Some(v) => dtend = v,
+                            None => malformed = Some(val),
+                        }
                     }
                     "LOCATION" => location = prop.value.as_deref().filter(|s| !s.is_empty()).map(ical_unescape),
                     "DESCRIPTION" => description = prop.value.as_deref().filter(|s| !s.is_empty()).map(ical_unescape),
@@ -659,14 +666,18 @@ pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec
                     }
                     "RECURRENCE-ID" => {
                         let val = prop.value.clone().unwrap_or_default();
-                        recurrence_id = Some(normalize_ical_datetime(&val, tzid_param(prop).as_deref(), &zones));
+                        match normalize_ical_datetime(&val, tzid_param(prop).as_deref(), &zones) {
+                            Some(v) => recurrence_id = Some(v),
+                            None => malformed = Some(val),
+                        }
                     }
                     "EXDATE" => {
                         if let Some(ref val) = prop.value {
                             for part in val.split(',') {
-                                let d = normalize_ical_date(part.trim());
-                                if d.len() >= 10 {
-                                    exdates.push(d[..10].to_string());
+                                match normalize_ical_date(part.trim()) {
+                                    Some(d) if d.len() >= 10 => exdates.push(d[..10].to_string()),
+                                    Some(_) => {}
+                                    None => malformed = Some(part.to_string()),
                                 }
                             }
                         }
@@ -704,6 +715,11 @@ pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec
                     }
                     _ => {}
                 }
+            }
+
+            if let Some(bad) = malformed {
+                log::warn!("Skipping calendar entry {} in {}: malformed date {:?}", uid, resource_url, bad);
+                continue;
             }
 
             // No DTEND: the end follows from DURATION, else one day for a date and none for a time (RFC 5545 §3.6.1).
@@ -990,7 +1006,7 @@ fn normalize_ical_datetime(
     val: &str,
     tzid: Option<&str>,
     zones: &std::collections::HashMap<String, TimeZoneDef>,
-) -> String {
+) -> Option<String> {
     let clean = val.trim();
     if clean.ends_with('Z') || clean.len() < 15 {
         return normalize_ical_date(clean);
@@ -1007,15 +1023,19 @@ fn normalize_ical_datetime(
     };
 
     let utc = local - chrono::Duration::seconds(zone.offset_at(local) as i64);
-    utc.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+    Some(utc.format("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
-/// Normalize iCalendar date formats to ISO 8601.
-fn normalize_ical_date(val: &str) -> String {
+/// Normalize iCalendar date formats to ISO 8601; None for a non-ASCII value,
+/// which the byte slicing below cannot cut safely.
+fn normalize_ical_date(val: &str) -> Option<String> {
     // "20260310T140000Z" → "2026-03-10T14:00:00Z"
     // "20260310" → "2026-03-10T00:00:00"
     let clean = val.trim();
-    if clean.len() >= 15 {
+    if !clean.is_ascii() {
+        return None;
+    }
+    Some(if clean.len() >= 15 {
         format!(
             "{}-{}-{}T{}:{}:{}{}",
             &clean[0..4], &clean[4..6], &clean[6..8],
@@ -1026,7 +1046,7 @@ fn normalize_ical_date(val: &str) -> String {
         format!("{}-{}-{}T00:00:00", &clean[0..4], &clean[4..6], &clean[6..8])
     } else {
         clean.to_string()
-    }
+    })
 }
 
 // ── XML response parsers ────────────────────────────────
@@ -1654,5 +1674,16 @@ mod tests {
         e.rrule = Some("FREQ=WEEKLY".into());
         e.exdates = Some(vec!["2026-12-10".into()]);
         assert!(build_imip(&e, "REQUEST").contains("EXDATE;TZID=Europe/Oslo:20261210T100000\r\n"));
+    }
+
+    /// A date cut inside a multi-byte character drops that entry and keeps the rest.
+    #[test]
+    fn malformed_date_skips_only_its_entry() {
+        let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n\
+            BEGIN:VEVENT\r\nUID:bad\r\nDTSTART:2026031\u{e9}\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:good\r\nDTSTART:20260310T140000Z\r\nEND:VEVENT\r\n\
+            END:VCALENDAR\r\n";
+        let uids: Vec<_> = parse_ical_events(ics, "", "").into_iter().map(|e| e.uid).collect();
+        assert_eq!(uids, vec!["good"]);
     }
 }

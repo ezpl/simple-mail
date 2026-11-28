@@ -7098,7 +7098,7 @@ fn parse_rrule_to_recurrence(rrule: &str) -> Option<RecurrenceParam> {
                 }
                 "UNTIL" => {
                     // "20261231T235959Z" → "2026-12-31"
-                    if v.len() >= 8 {
+                    if v.len() >= 8 && v.is_ascii() {
                         end_date = Some(format!("{}-{}-{}", &v[0..4], &v[4..6], &v[6..8]));
                     }
                 }
