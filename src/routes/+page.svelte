@@ -3,6 +3,7 @@
   import CommandBar from '$lib/components/CommandBar.svelte';
   import NavigationRail from '$lib/components/NavigationRail.svelte';
   import FolderPane from '$lib/components/FolderPane.svelte';
+  import { folderDisplayName } from '$lib/folderName';
   import MessageList from '$lib/components/MessageList.svelte';
   import ReadingPane from '$lib/components/ReadingPane.svelte';
   import ComposePane from '$lib/components/ComposePane.svelte';
@@ -3787,6 +3788,12 @@
   let calendarViewRef = $state<{ navigateCalList: (key: string) => 'at-top' | 'at-bottom' | 'moved'; navigateMiniCal: (key: string) => void; navigateMainCal: (key: string, shift?: boolean) => void; clearSelection: () => boolean; goToToday: () => void; focusSearchResults: () => void; navigateSearchResults: (key: string) => boolean; toggleFocusedCalListItem: () => boolean; editSearchSelectedEvent: () => void; deleteSearchSelectedEvent: () => void; joinMeeting: () => boolean; hasDetailModal: () => boolean } | null>(null);
   let messageListRef = $state<{ cycleInboxTab: () => boolean; neighbour: (down: boolean) => Email | null } | null>(null);
   let folderPaneRef = $state<{ neighbour: (down: boolean) => string | null } | null>(null);
+
+  /** A folder's name in the interface language, or its id when the account has no such folder. */
+  function folderTitle(folders: Account['folders'] | undefined, id: string): string {
+    const f = folders?.find((x) => x.id === id);
+    return f ? folderDisplayName(f) : id;
+  }
   let readingPaneRef = $state<{ focus: () => void; scroll: (delta: number) => void; toggleHeaders: () => void } | null>(null);
   let composePaneRef = $state<{ focus: () => void; insertAiDraft: (html: string) => void } | null>(null);
   let titleBarRef = $state<{ focusSearch: () => void } | null>(null);
@@ -3971,7 +3978,7 @@
                 emails={filteredEmails}
                 {selectedEmail}
                 currentFolder={activeFolder}
-                folderName={activeFolders.find((f) => f.id === activeFolder)?.name ?? activeFolder}
+                folderName={folderTitle(activeFolders, activeFolder)}
                 onSelectEmail={handleSelectEmail}
                 onOpenWindow={openMessageWindow}
                 onOpenDraft={(email) => {
@@ -3988,7 +3995,7 @@
                 threaded={threadedList}
                 {conversationOf}
                 {ownAddresses}
-                folderLabel={(id) => activeAccount?.folders.find((f) => f.id === id)?.name ?? id}
+                folderLabel={(id) => folderTitle(activeAccount?.folders, id)}
                 bind:threadRowIds
                 onClearSelection={() => (selectedEmailId = '')}
                 onContextMenu={handleRowContextMenu}
