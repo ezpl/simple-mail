@@ -22,6 +22,8 @@ export default defineConfig(async () => ({
   server: {
     port: 2040,
     strictPort: true,
+    // The checkout lives under C:\~Data; Vite's file-serving check rejects that path.
+    fs: { strict: false },
     host: host || false,
     hmr: host
       ? {
