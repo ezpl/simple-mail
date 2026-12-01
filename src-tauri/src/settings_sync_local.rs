@@ -19,7 +19,7 @@ const PER_PC_SETTINGS: &[&str] = &[
     "schema_version", "storage_quota_bytes", "passwords_encrypted", "cid_bodies_cleared",
     "calendar_refetched_for_organiser", "attachment_rows_relisted", "contacts_multivalue_migrated",
     "gmail_all_mail_repaired", "spacer_previews_cleared", "labels_unescape_normalized",
-    "logins_extracted", "placeholder_calendars_dropped", "lastAccountId", "lastFolder",
+    "logins_extracted", "placeholder_calendars_dropped", "winmail_bodies_cleared", "lastAccountId", "lastFolder",
 ];
 
 fn is_per_pc_setting(key: &str) -> bool {
@@ -158,6 +158,9 @@ fn gather_login(conn: &Connection, id: &str) -> Result<Value, String> {
         "calendarsVisible": rows(conn, "SELECT collection_url, visible FROM caldav_collection_state WHERE account_id = ?1 AND collection_url LIKE 'http%' ORDER BY collection_url", [id], |r| {
             Ok(json!([r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0]))
         })?,
+        "taskListsVisible": rows(conn, "SELECT url, visible FROM task_lists WHERE account_id = ?1 ORDER BY url", [id], |r| {
+            Ok(json!([r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0]))
+        })?,
     }))
 }
 
@@ -203,6 +206,14 @@ fn gather(conn: &Connection, profile: &str) -> Result<BTreeMap<String, Value>, S
     }
     if let Some(ai) = gather_ai(conn)? {
         out.insert("ai".to_string(), ai);
+    }
+    let ignored: Vec<String> = rows(conn, "SELECT email FROM ignored_addresses ORDER BY email", [], |r| r.get(0))?;
+    if !ignored.is_empty() {
+        out.insert("ignoredAddresses".to_string(), json!(ignored));
+    }
+    // The Google sign-in client lives in a file beside the app; a refresh token synced without it cannot be used.
+    if let Some(text) = crate::google_oauth::client_config_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+        out.insert("googleClient".to_string(), Value::String(text));
     }
     let mut logins = std::collections::BTreeSet::new();
     for id in members(conn, profile)? {
@@ -363,6 +374,15 @@ fn apply_login(conn: &Connection, id: &str, v: &Value) -> Result<(), String> {
         )
         .map_err(s)?;
     }
+    for t in v.get("taskListsVisible").and_then(Value::as_array).into_iter().flatten() {
+        // An empty ctag makes the next task sync read the list in full and fill in its name and colour.
+        conn.execute(
+            "INSERT INTO task_lists (account_id, url, visible) VALUES (?1, ?2, ?3)
+             ON CONFLICT(account_id, url) DO UPDATE SET visible = excluded.visible",
+            params![id, t[0].as_str().unwrap_or(""), t[1].as_bool().unwrap_or(true) as i64],
+        )
+        .map_err(s)?;
+    }
     Ok(())
 }
 
@@ -419,6 +439,27 @@ fn apply(conn: &mut Connection, profile: &str, changed: &[(String, Record)]) -> 
     }
     if let Some((_, v)) = changed.iter().find(|(k, r)| k == "ai" && !r.deleted) {
         apply_ai(conn, &v.value)?;
+    }
+    if let Some((_, r)) = changed.iter().find(|(k, _)| k == "ignoredAddresses") {
+        conn.execute("DELETE FROM ignored_addresses", []).map_err(s)?;
+        for e in r.value.as_array().into_iter().flatten() {
+            conn.execute("INSERT OR IGNORE INTO ignored_addresses (email) VALUES (?1)", [e.as_str().unwrap_or("")]).map_err(s)?;
+        }
+    }
+    if let Some((_, r)) = changed.iter().find(|(k, _)| k == "googleClient") {
+        if let Some(path) = crate::google_oauth::client_config_path() {
+            match r.value.as_str() {
+                Some(text) if !r.deleted => {
+                    if let Some(dir) = path.parent() {
+                        std::fs::create_dir_all(dir).map_err(s)?;
+                    }
+                    std::fs::write(&path, text).map_err(s)?;
+                }
+                _ => {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
     }
     if let Some((_, v)) = changed.iter().find(|(k, r)| k == "profile" && !r.deleted) {
         conn.execute(
@@ -878,8 +919,98 @@ mod tests {
         sync_state::init_sync_tables(&conn).unwrap();
         crate::ai_config::init_ai_tables(&conn).unwrap();
         init_tables(&conn).unwrap();
+        crate::tasks::init_tables(&conn).unwrap();
         conn.execute("INSERT INTO sync_profiles (id, name) VALUES ('p', 'Personal')", []).unwrap();
         conn
+    }
+
+    /// Columns the sync carries. Every row of `settings` travels unless `PER_PC_SETTINGS` names its key.
+    const SYNCED: &[&str] = &[
+        "settings.*", "ai_config.*", "ignored_addresses.*", "sender_blocklist.*", "account_ai_features.*",
+        "account_collections.*", "dav_server_users.*", "mail_server_settings.*", "caldav_settings.*", "carddav_settings.*",
+        "accounts.*", "logins.id", "caldav_collection_state.account_id", "caldav_collection_state.collection_url",
+        "caldav_collection_state.visible", "task_lists.account_id", "task_lists.url", "task_lists.visible",
+    ];
+
+    /// Columns that stay on this PC, each with the reason.
+    const PER_PC: &[(&str, &str)] = &[
+        ("logins.created_at", "when this PC first stored the login"),
+        ("sync_profiles.*", "which profiles this PC follows and its IMAP read position"),
+        ("sync_profile_accounts.*", "which accounts this PC has put into each profile"),
+        ("sync_baseline.*", "the last state this PC merged, compared against to find local changes"),
+        ("agent_api_keys.*", "keys for agent clients set up on this PC; only their hashes are stored"),
+        ("caldav_collection_state.ctag", "server sync position"),
+        ("caldav_collection_state.last_sync", "server sync position"),
+        ("caldav_collection_state.display_name", "read from the server"),
+        ("caldav_collection_state.color", "read from the server"),
+        ("caldav_collection_state.calendar_group", "read from the server"),
+        ("caldav_collection_state.is_default", "read from the server"),
+        ("task_lists.name", "read from the server"),
+        ("task_lists.color", "read from the server"),
+        ("task_lists.ctag", "server sync position"),
+        ("folders.*", "read from the server"),
+        ("imap_folder_state.*", "server sync position"),
+        ("imap_uid_map.*", "server sync position"),
+        ("caldav_resource_state.*", "server sync position"),
+        ("carddav_collection_state.*", "read from the server"),
+        ("carddav_resource_state.*", "server sync position"),
+    ];
+
+    /// Mail, contacts, calendar entries, tasks and caches: these come from the servers or stay behind.
+    const DATA: &[&str] = &[
+        "emails", "email_recipients", "email_attachments", "email_labels", "calendar_events", "event_attendees",
+        "contacts", "contact_emails", "contact_phones", "contact_addresses", "contact_lists", "contact_list_members",
+        "tasks", "outbox_queue", "invitation_outbox", "filed_meeting_requests", "email_ai_classification",
+        "email_reply_verdict",
+    ];
+
+    /// A new table or column is a setting until someone decides otherwise: it must be carried, or named
+    /// per-PC with its reason, or named as data. This test fails until one of the three is done.
+    #[test]
+    fn every_stored_column_is_synced_or_named_per_pc_or_data() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_db(&conn).unwrap();
+        sync_state::init_sync_tables(&conn).unwrap();
+        crate::ai_config::init_ai_tables(&conn).unwrap();
+        crate::db::run_migrations(&conn).unwrap();
+        init_tables(&conn).unwrap();
+        crate::tasks::init_tables(&conn).unwrap();
+
+        let tables: Vec<String> = rows(&conn, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'", [], |r| r.get(0)).unwrap();
+        let mut unclassified = Vec::new();
+        for t in tables {
+            let columns: Vec<String> = rows(&conn, "SELECT name FROM pragma_table_info(?1)", [&t], |r| r.get(0)).unwrap();
+            for c in columns {
+                let known = |name: &str| name == format!("{t}.{c}") || name == format!("{t}.*");
+                if !(SYNCED.iter().any(|n| known(n)) || PER_PC.iter().any(|(n, _)| known(n)) || DATA.contains(&t.as_str())) {
+                    unclassified.push(format!("{t}.{c}"));
+                }
+            }
+        }
+        assert!(unclassified.is_empty(), "carry these in the settings sync, or name them in PER_PC or DATA: {unclassified:?}");
+    }
+
+    #[test]
+    fn ignored_senders_and_task_list_visibility_reach_a_new_pc() {
+        let mut here = db();
+        here.execute_batch(
+            "INSERT INTO accounts (id, name, email, initials, color, login_id) VALUES ('a', 'Home', 'me@example.org', 'H', '#000', 'a');
+             INSERT INTO logins (id) VALUES ('a');
+             INSERT INTO sync_profile_accounts (profile_id, account_id) VALUES ('p', 'a');
+             INSERT INTO ignored_addresses (email) VALUES ('noise@example.org');
+             INSERT INTO task_lists (account_id, url, visible) VALUES ('a', 'https://dav.example.org/tasks/', 0);",
+        )
+        .unwrap();
+        let mut sent = merge_and_apply(&mut here, "p", &[], false).unwrap().merged;
+        // The Google client file is this machine's real one; the test leaves it alone.
+        sent.remove("googleClient");
+
+        let mut there = db();
+        merge_and_apply(&mut there, "p", &[sent], true).unwrap();
+        let ignored: String = there.query_row("SELECT email FROM ignored_addresses", [], |r| r.get(0)).unwrap();
+        assert_eq!(ignored, "noise@example.org");
+        let visible: i64 = there.query_row("SELECT visible FROM task_lists WHERE url = 'https://dav.example.org/tasks/'", [], |r| r.get(0)).unwrap();
+        assert_eq!(visible, 0, "a hidden task list stays hidden");
     }
 
     #[test]

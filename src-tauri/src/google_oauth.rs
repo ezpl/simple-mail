@@ -31,7 +31,7 @@ struct ClientConfig {
     client_secret: String,
 }
 
-fn client_config_path() -> Option<std::path::PathBuf> {
+pub(crate) fn client_config_path() -> Option<std::path::PathBuf> {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
     Some(std::path::PathBuf::from(home).join(".cortexist").join("mail").join("google-oauth-client.json"))
 }

@@ -298,6 +298,8 @@ src-tauri/                # Rust backend
   src/crypto.rs           # AES-256-GCM encryption utilities
 ```
 
+Settings sync rule: every stored setting travels with the settings sync by default; one that stays on the PC is named per-PC with its reason in `settings_sync_local.rs`, and a test fails on any table or column that is neither.
+
 ## License
 
 [MIT](LICENSE) &copy; 2026 Cortexist, LLC
