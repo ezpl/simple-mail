@@ -787,7 +787,13 @@
     "importFile": "匯入檔案",
     "fileType": "Simple Mail 設定",
     "noneOpened": "此密碼片語無法開啟此帳戶中的任何設定檔。",
-    "working": "正在處理…"
+    "working": "正在處理…",
+    "foundTitle": "在此帳戶中找到了設定",
+    "foundFrom": "電腦：{pc}",
+    "foundUpdated": "最後更新：{time}",
+    "unknown": "未知",
+    "useThese": "使用這些設定",
+    "notNow": "以後再說"
   },
   "tasks": {
     "title": "工作",

@@ -787,7 +787,13 @@
     "importFile": "ファイルをインポート",
     "fileType": "Simple Mail の設定",
     "noneOpened": "このパスフレーズで開けるプロファイルはこのアカウントにありません。",
-    "working": "処理中…"
+    "working": "処理中…",
+    "foundTitle": "このアカウントに設定が見つかりました",
+    "foundFrom": "コンピューター: {pc}",
+    "foundUpdated": "最終更新: {time}",
+    "unknown": "不明",
+    "useThese": "この設定を使用",
+    "notNow": "後で"
   },
   "tasks": {
     "title": "タスク",

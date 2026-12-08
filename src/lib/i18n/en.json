@@ -787,7 +787,13 @@
     "importFile": "Import a file",
     "fileType": "Simple Mail settings",
     "noneOpened": "The passphrase opens no profile on this account.",
-    "working": "Working…"
+    "working": "Working…",
+    "foundTitle": "Settings found in this account",
+    "foundFrom": "Computer: {pc}",
+    "foundUpdated": "Last updated: {time}",
+    "unknown": "Unknown",
+    "useThese": "Use these settings",
+    "notNow": "Not now"
   },
   "tasks": {
     "title": "Tasks",

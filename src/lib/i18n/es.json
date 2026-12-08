@@ -787,7 +787,13 @@
     "importFile": "Importar un archivo",
     "fileType": "Configuración de Simple Mail",
     "noneOpened": "La frase de contraseña no abre ningún perfil en esta cuenta.",
-    "working": "Trabajando…"
+    "working": "Trabajando…",
+    "foundTitle": "Se encontraron ajustes en esta cuenta",
+    "foundFrom": "Equipo: {pc}",
+    "foundUpdated": "Última actualización: {time}",
+    "unknown": "Desconocido",
+    "useThese": "Usar estos ajustes",
+    "notNow": "Ahora no"
   },
   "tasks": {
     "title": "Tareas",

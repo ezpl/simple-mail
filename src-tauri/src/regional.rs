@@ -106,3 +106,33 @@ pub fn user_display_name() -> String {
 pub fn user_display_name() -> String {
     String::new()
 }
+
+/// This computer's name, for example `Office-PC`. Empty when the system reports none.
+#[cfg(windows)]
+pub fn machine_name() -> String {
+    const COMPUTER_NAME_DNS_HOSTNAME: u32 = 1;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetComputerNameExW(format: u32, name: *mut u16, size: *mut u32) -> i32;
+    }
+
+    let mut buf = [0u16; 256];
+    let mut size = buf.len() as u32;
+    let ok = unsafe { GetComputerNameExW(COMPUTER_NAME_DNS_HOSTNAME, buf.as_mut_ptr(), &mut size) };
+    if ok != 0 && (size as usize) <= buf.len() {
+        String::from_utf16_lossy(&buf[..size as usize]).trim().to_string()
+    } else {
+        std::env::var("COMPUTERNAME").unwrap_or_default().trim().to_string()
+    }
+}
+
+#[cfg(not(windows))]
+pub fn machine_name() -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}

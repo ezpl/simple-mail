@@ -787,7 +787,13 @@
     "importFile": "Importa un file",
     "fileType": "Impostazioni di Simple Mail",
     "noneOpened": "La passphrase non apre alcun profilo in questo account.",
-    "working": "In corso…"
+    "working": "In corso…",
+    "foundTitle": "Impostazioni trovate in questo account",
+    "foundFrom": "Computer: {pc}",
+    "foundUpdated": "Ultimo aggiornamento: {time}",
+    "unknown": "Sconosciuto",
+    "useThese": "Usa queste impostazioni",
+    "notNow": "Non ora"
   },
   "tasks": {
     "title": "Attività",

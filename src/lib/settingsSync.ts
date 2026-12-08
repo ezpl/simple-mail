@@ -49,6 +49,21 @@ export function discoverSyncProfiles(accountId: string, passphrase: string): Pro
   return invoke<string[]>('settings_sync_discover', { accountId, passphrase });
 }
 
+export interface StoredSyncProfile {
+  profileId: string;
+  /** True when this PC already follows the profile. */
+  followed: boolean;
+  /** The machine that last wrote it; null when unknown. */
+  pc: string | null;
+  /** When it was last written, RFC 3339 in UTC; null when unknown. */
+  updated: string | null;
+}
+
+/** The profiles stored in an account's settings folder, read without a passphrase. */
+export function storedSyncProfiles(accountId: string): Promise<StoredSyncProfile[]> {
+  return invoke<StoredSyncProfile[]>('settings_sync_stored', { accountId });
+}
+
 /** Resolves to true when another PC's changes were applied here. */
 export async function runSettingsSync(): Promise<boolean> {
   if (!inTauri()) return false;

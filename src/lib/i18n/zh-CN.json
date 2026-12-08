@@ -787,7 +787,13 @@
     "importFile": "导入文件",
     "fileType": "Simple Mail 设置",
     "noneOpened": "该密码短语无法打开此帐户中的任何配置文件。",
-    "working": "正在处理…"
+    "working": "正在处理…",
+    "foundTitle": "在此帐户中找到了设置",
+    "foundFrom": "计算机：{pc}",
+    "foundUpdated": "最后更新：{time}",
+    "unknown": "未知",
+    "useThese": "使用这些设置",
+    "notNow": "以后再说"
   },
   "tasks": {
     "title": "任务",

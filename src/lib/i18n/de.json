@@ -787,7 +787,13 @@
     "importFile": "Datei importieren",
     "fileType": "Simple Mail-Einstellungen",
     "noneOpened": "Die Passphrase öffnet kein Profil in diesem Konto.",
-    "working": "Wird ausgeführt…"
+    "working": "Wird ausgeführt…",
+    "foundTitle": "In diesem Konto wurden Einstellungen gefunden",
+    "foundFrom": "Computer: {pc}",
+    "foundUpdated": "Zuletzt aktualisiert: {time}",
+    "unknown": "Unbekannt",
+    "useThese": "Diese Einstellungen verwenden",
+    "notNow": "Nicht jetzt"
   },
   "tasks": {
     "title": "Aufgaben",

@@ -7662,6 +7662,7 @@ pub fn run() {
             settings_sync_local::settings_sync_export,
             settings_sync_local::settings_sync_import,
             settings_sync_local::settings_sync_discover,
+            settings_sync_local::settings_sync_stored,
             settings_sync_local::settings_sync_run,
             tasks::get_tasks,
             tasks::sync_tasks,

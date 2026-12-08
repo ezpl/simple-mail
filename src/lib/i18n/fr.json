@@ -787,7 +787,13 @@
     "importFile": "Importer un fichier",
     "fileType": "Paramètres Simple Mail",
     "noneOpened": "La phrase secrète n’ouvre aucun profil sur ce compte.",
-    "working": "En cours…"
+    "working": "En cours…",
+    "foundTitle": "Des paramètres ont été trouvés dans ce compte",
+    "foundFrom": "Ordinateur : {pc}",
+    "foundUpdated": "Dernière mise à jour : {time}",
+    "unknown": "Inconnu",
+    "useThese": "Utiliser ces paramètres",
+    "notNow": "Pas maintenant"
   },
   "tasks": {
     "title": "Tâches",

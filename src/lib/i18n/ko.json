@@ -787,7 +787,13 @@
     "importFile": "파일 가져오기",
     "fileType": "Simple Mail 설정",
     "noneOpened": "이 암호 문구로 열리는 프로필이 이 계정에 없습니다.",
-    "working": "처리 중…"
+    "working": "처리 중…",
+    "foundTitle": "이 계정에서 설정을 찾았습니다",
+    "foundFrom": "컴퓨터: {pc}",
+    "foundUpdated": "마지막 업데이트: {time}",
+    "unknown": "알 수 없음",
+    "useThese": "이 설정 사용",
+    "notNow": "나중에"
   },
   "tasks": {
     "title": "할 일",

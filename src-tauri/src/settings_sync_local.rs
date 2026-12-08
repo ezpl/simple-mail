@@ -583,6 +583,60 @@ fn carrier_settings(db: &Arc<Mutex<Connection>>, account_id: &str) -> Result<syn
 struct Blob {
     uid: u32,
     bytes: Vec<u8>,
+    /// The machine that wrote the copy, from its plaintext header; None for copies from older versions.
+    pc: Option<String>,
+    /// When the copy was written: the explicit header, else the Date header.
+    updated: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// A header of a raw message, unfolded; the name is matched without regard to case.
+fn raw_header(raw: &[u8], name: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(raw).replace("\r\n", "\n");
+    let head = text.split("\n\n").next()?.replace("\n ", " ").replace("\n\t", " ");
+    head.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+    })
+}
+
+/// A header value safe on one line: control characters dropped, at most 63 characters, printable ASCII kept as it
+/// is and anything else as RFC 2047 UTF-8 encoded words of at most 45 bytes each.
+fn header_value(v: &str) -> String {
+    use base64::Engine;
+    let clean: String = v.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(63).collect();
+    if clean.chars().all(|c| c.is_ascii_graphic() || c == ' ') && !clean.contains("=?") {
+        return clean;
+    }
+    let mut words = Vec::new();
+    let mut chunk = String::new();
+    for c in clean.chars() {
+        if chunk.len() + c.len_utf8() > 45 {
+            words.push(std::mem::take(&mut chunk));
+        }
+        chunk.push(c);
+    }
+    words.push(chunk);
+    words.iter().map(|w| format!("=?UTF-8?B?{}?=", base64::engine::general_purpose::STANDARD.encode(w))).collect::<Vec<_>>().join(" ")
+}
+
+/// The reverse of `header_value`, with control characters dropped again.
+fn decode_header_value(v: &str) -> String {
+    use base64::Engine;
+    let text = if v.starts_with("=?") {
+        let bytes: Vec<u8> = v
+            .split_whitespace()
+            .filter_map(|w| {
+                let (head, data) = w.strip_suffix("?=")?.rsplit_once('?')?;
+                head.to_ascii_lowercase().ends_with("?b").then_some(())?;
+                base64::engine::general_purpose::STANDARD.decode(data).ok()
+            })
+            .flatten()
+            .collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    } else {
+        v.to_string()
+    };
+    text.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string()
 }
 
 fn attachment_of(raw: &[u8]) -> Option<Vec<u8>> {
@@ -590,10 +644,12 @@ fn attachment_of(raw: &[u8]) -> Option<Vec<u8>> {
     (0..).map_while(|i| imap_client::extract_attachment_bytes(&text, i)).find(|(name, _)| name == ATTACHMENT).map(|(_, b)| b)
 }
 
-/// Select the folder, creating it unsubscribed when it is missing, and read every settings message in it.
-async fn read_folder(session: &mut imap_client::ImapSession) -> Result<(u32, u32, Vec<Blob>), String> {
+/// Select the folder, creating it unsubscribed when it is missing and `create` is set, and read every settings
+/// message in it. A missing folder that is not created reads as empty.
+async fn read_folder(session: &mut imap_client::ImapSession, create: bool) -> Result<(u32, u32, Vec<Blob>), String> {
     let mailbox = match session.select(FOLDER).await {
         Ok(m) => m,
+        Err(_) if !create => return Ok((0, 0, Vec::new())),
         Err(_) => {
             session.create(FOLDER).await.map_err(|e| format!("could not create the folder {FOLDER}: {e}"))?;
             session.select(FOLDER).await.map_err(s)?
@@ -605,7 +661,12 @@ async fn read_folder(session: &mut imap_client::ImapSession) -> Result<(u32, u32
         for f in &fetches {
             if let (Some(uid), Some(body)) = (f.uid, f.body()) {
                 if let Some(bytes) = attachment_of(body) {
-                    blobs.push(Blob { uid, bytes });
+                    let pc = raw_header(body, "X-Simple-Mail-PC").map(|v| decode_header_value(&v)).filter(|v| !v.is_empty());
+                    let updated = raw_header(body, "X-Simple-Mail-Updated")
+                        .and_then(|v| chrono::DateTime::parse_from_rfc3339(&v).ok())
+                        .or_else(|| raw_header(body, "Date").and_then(|v| chrono::DateTime::parse_from_rfc2822(&v).ok()))
+                        .map(|d| d.with_timezone(&chrono::Utc));
+                    blobs.push(Blob { uid, bytes, pc, updated });
                 }
             }
         }
@@ -619,9 +680,14 @@ fn message(address: &str, profile: &str, file: &[u8]) -> Vec<u8> {
     let encoded = base64::engine::general_purpose::STANDARD.encode(file);
     let wrapped: Vec<&str> = encoded.as_bytes().chunks(76).map(|c| std::str::from_utf8(c).unwrap_or("")).collect();
     let domain = address.rsplit('@').next().unwrap_or("localhost");
+    let now = chrono::Utc::now();
+    // In clear text, so a PC without the passphrase can say where and when the settings were last written.
+    let pc = header_value(&crate::regional::machine_name());
+    let pc = if pc.is_empty() { String::new() } else { format!("X-Simple-Mail-PC: {pc}\r\n") };
     format!(
         "From: <{address}>\r\nTo: <{address}>\r\nSubject: Simple Mail settings - do not delete\r\nDate: {date}\r\n\
          Message-ID: <{id}@{domain}>\r\nMIME-Version: 1.0\r\nX-Simple-Mail-Sync: 1\r\nX-Simple-Mail-Profile: {profile}\r\n\
+         {pc}X-Simple-Mail-Updated: {updated}\r\n\
          Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n\
          --{boundary}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n\
          Simple Mail keeps its encrypted settings in this message so that other PCs can follow them. \
@@ -629,7 +695,8 @@ fn message(address: &str, profile: &str, file: &[u8]) -> Vec<u8> {
          --{boundary}\r\nContent-Type: application/octet-stream; name=\"{ATTACHMENT}\"\r\n\
          Content-Disposition: attachment; filename=\"{ATTACHMENT}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n\
          {body}\r\n--{boundary}--\r\n",
-        date = chrono::Utc::now().to_rfc2822(),
+        date = now.to_rfc2822(),
+        updated = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         id = uuid::Uuid::new_v4(),
         body = wrapped.join("\r\n"),
     )
@@ -668,7 +735,7 @@ async fn run_profile(db: &Arc<Mutex<Connection>>, profile: &str) -> Result<bool,
         return Ok(false);
     }
 
-    let (_, _, blobs) = read_folder(&mut session).await?;
+    let (_, _, blobs) = read_folder(&mut session, true).await?;
     let mine: Vec<&Blob> = blobs.iter().filter(|b| doc::profile_of(&b.bytes).ok().as_deref() == Some(profile)).collect();
     let mut remote = Vec::new();
     for b in &mine {
@@ -843,7 +910,7 @@ pub async fn settings_sync_discover(
     let db = state.db.clone();
     let settings = carrier_settings(&db, &account_id)?;
     let mut session = imap_client::connect(&settings).await.map_err(|e| format!("{e:#}"))?;
-    let (_, _, blobs) = read_folder(&mut session).await?;
+    let (_, _, blobs) = read_folder(&mut session, true).await?;
     let _ = session.logout().await;
     let address = {
         let conn = db.lock().map_err(s)?;
@@ -883,6 +950,43 @@ pub async fn settings_sync_discover(
         opened.push(conn.query_row("SELECT name FROM sync_profiles WHERE id = ?1", [&profile], |r| r.get(0)).map_err(s)?);
     }
     Ok(opened)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredProfile {
+    profile_id: String,
+    followed: bool,
+    /// The machine that wrote the newest copy; None when unknown.
+    pc: Option<String>,
+    /// When the newest copy was written, RFC 3339 in UTC.
+    updated: Option<String>,
+}
+
+/// The profiles stored in an account's settings folder, read from the plaintext headers without a passphrase.
+/// The profile name is encrypted and so not part of the answer. The folder is not created when missing.
+#[tauri::command]
+pub async fn settings_sync_stored(state: tauri::State<'_, AppState>, account_id: String) -> Result<Vec<StoredProfile>, String> {
+    let db = state.db.clone();
+    let settings = carrier_settings(&db, &account_id)?;
+    let mut session = imap_client::connect(&settings).await.map_err(|e| format!("{e:#}"))?;
+    let (_, _, blobs) = read_folder(&mut session, false).await?;
+    let _ = session.logout().await;
+    let mut newest: BTreeMap<String, (Option<chrono::DateTime<chrono::Utc>>, Option<String>)> = BTreeMap::new();
+    for b in blobs {
+        let Ok(profile) = doc::profile_of(&b.bytes) else { continue };
+        let entry = newest.entry(profile).or_insert((None, None));
+        if b.updated >= entry.0 {
+            *entry = (b.updated, b.pc);
+        }
+    }
+    let conn = db.lock().map_err(s)?;
+    newest
+        .into_iter()
+        .map(|(profile, (updated, pc))| {
+            Ok(StoredProfile { followed: followed(&conn, &profile)?, profile_id: profile, pc, updated: updated.map(|d| d.to_rfc3339()) })
+        })
+        .collect()
 }
 
 /// One sync step for every followed profile with a carrier account: at start-up, after each scheduled mail sync

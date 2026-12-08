@@ -65,7 +65,8 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { save as dialogSave, open as dialogOpen } from '@tauri-apps/plugin-dialog';
   import { listen } from '$lib/stores/safeListen';
-  import { runSettingsSync } from '$lib/settingsSync';
+  import { runSettingsSync, storedSyncProfiles, discoverSyncProfiles } from '$lib/settingsSync';
+  import { formatFullDate } from '$lib/utils';
   import {
     fireToggleStar,
     fireMarkRead,
@@ -1333,6 +1334,37 @@
     await deleteOutboxMessage(o.id, false).catch((e) => showToast(String(e)));
     if (selectedEmailId === `outbox:${o.id}`) selectedEmailId = '';
     await refreshOutbox();
+  }
+
+  // ── Settings stored on a newly added account: offer to follow them ──
+  type StoredOffer = { accountId: string; pc: string | null; updated: string | null; passphrase: string; error: string; busy: boolean };
+  let storedOffer = $state<StoredOffer | null>(null);
+
+  /** Ask once the account's servers are first saved; the newest profile this PC does not follow is offered. */
+  async function offerStoredSettings(accountId: string) {
+    try {
+      const found = (await storedSyncProfiles(accountId)).filter((p) => !p.followed);
+      found.sort((a, b) => (b.updated ?? '').localeCompare(a.updated ?? ''));
+      if (found.length) storedOffer = { accountId, pc: found[0].pc, updated: found[0].updated, passphrase: '', error: '', busy: false };
+    } catch (e) {
+      console.error('settings_sync_stored rejected:', e);
+    }
+  }
+
+  async function useStoredSettings() {
+    const offer = storedOffer;
+    if (!offer || offer.busy) return;
+    offer.busy = true;
+    offer.error = '';
+    try {
+      const names = await discoverSyncProfiles(offer.accountId, offer.passphrase);
+      if (names.length) { location.reload(); return; }
+      offer.error = t('settingsSync.noneOpened');
+    } catch (e) {
+      offer.error = e instanceof Error ? e.message : String(e);
+    } finally {
+      offer.busy = false;
+    }
   }
 
   // ── Delayed send: the message waits in the Outbox while a toast counts down ──
@@ -3527,6 +3559,9 @@
    * The metadata write stays fire-and-forget; it has no such failure mode.
    */
   async function handleUpdateAccount(updated: Account) {
+    const before = accounts.find((a) => a.id === updated.id)?.serverSettings;
+    const firstServers = !before?.incomingServer?.trim()
+      && updated.serverSettings?.protocol === 'imap' && !!updated.serverSettings.incomingServer.trim();
     fireUpdateAccount(updated);
     const writes: Promise<void>[] = [];
     if (updated.serverSettings) {
@@ -3540,6 +3575,7 @@
     }
     // all, not allSettled: the first rejection is the one worth showing.
     await Promise.all(writes);
+    if (firstServers) void offerStoredSettings(updated.id);
   }
 
   function handleDeleteAccount(accountId: string) {
@@ -4312,6 +4348,26 @@
   </div>
 {/if}
 
+{#if storedOffer}
+  <div class="send-delay-overlay" role="presentation"></div>
+  <div class="send-delay-dialog" role="dialog" aria-modal="true" aria-labelledby="stored-settings-title">
+    <h3 id="stored-settings-title">{t('settingsSync.foundTitle')}</h3>
+    <p>
+      {t('settingsSync.foundFrom', { pc: storedOffer.pc || t('settingsSync.unknown') })}<br />
+      {t('settingsSync.foundUpdated', { time: storedOffer.updated ? formatFullDate(new Date(storedOffer.updated)) : t('settingsSync.unknown') })}
+    </p>
+    <label class="stored-settings-label">
+      {t('settingsSync.passphrase')}
+      <input class="stored-settings-input" type="password" autocomplete="off" bind:value={storedOffer.passphrase} onkeydown={(e) => { if (e.key === 'Enter') void useStoredSettings(); }} />
+    </label>
+    {#if storedOffer.error}<p class="stored-settings-error" role="alert">{storedOffer.error}</p>{/if}
+    <div class="send-delay-choices">
+      <button class="send-delay-choice" disabled={storedOffer.busy || !storedOffer.passphrase} onclick={useStoredSettings}>{storedOffer.busy ? t('settingsSync.working') : t('settingsSync.useThese')}</button>
+      <button class="send-delay-choice" disabled={storedOffer.busy} onclick={() => { storedOffer = null; }}>{t('settingsSync.notNow')}</button>
+    </div>
+  </div>
+{/if}
+
 {#if toastMessage}
   <div class="undo-toast" role="status">
     <span>{toastMessage}</span>
@@ -4581,4 +4637,7 @@
   .send-delay-choices { display: flex; flex-wrap: wrap; gap: 8px; }
   .send-delay-choice { padding: 6px 12px; border: 1px solid var(--border-light); border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
   .send-delay-choice:hover { background: var(--bg-hover, rgba(127, 127, 127, 0.12)); }
+  .stored-settings-label { display: flex; flex-direction: column; gap: 4px; margin: 0 0 12px; font-size: 13px; }
+  .stored-settings-input { padding: 6px 8px; border: 1px solid var(--border-light); border-radius: 4px; background: transparent; color: inherit; font-size: 13px; }
+  .send-delay-dialog .stored-settings-error { color: var(--danger, #d13438); margin: 0 0 12px; }
 </style>
