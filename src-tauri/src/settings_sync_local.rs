@@ -14,12 +14,13 @@ pub const FOLDER: &str = "Simple Mail Settings";
 const ATTACHMENT: &str = "settings.smsync";
 const PC_ID_KEY: &str = "settings_sync_pc_id";
 
-/// Settings that describe this PC rather than the user: migration flags, the storage limit, offline downloads, the last place open.
+/// Settings that describe this PC rather than the user: migration flags, the storage limit, offline downloads, the last place open, the Tasks view.
 const PER_PC_SETTINGS: &[&str] = &[
     "schema_version", "storage_quota_bytes", "passwords_encrypted", "cid_bodies_cleared",
     "calendar_refetched_for_organiser", "attachment_rows_relisted", "contacts_multivalue_migrated",
     "gmail_all_mail_repaired", "spacer_previews_cleared", "labels_unescape_normalized",
     "logins_extracted", "placeholder_calendars_dropped", "winmail_bodies_cleared", "lastAccountId", "lastFolder",
+    "tasks.selectedList", "tasks.showCompleted",
 ];
 
 fn is_per_pc_setting(key: &str) -> bool {

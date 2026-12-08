@@ -5,6 +5,7 @@
   import { REPEATS, completed, today, type Task, type TaskList, type TaskStatus } from '$lib/tasks';
   import DatePicker from './DatePicker.svelte';
   import Select from './Select.svelte';
+  import { loadSetting, saveSetting } from '$lib/data/dataService';
 
   interface Props {
     lists: TaskList[];
@@ -24,13 +25,31 @@
   /** '' shows every visible list. */
   let selectedList = $state('');
   let showCompleted = $state(false);
+  // Both are kept on this PC and restored when the view opens; a list that no longer exists falls back to every list.
+  const SELECTED_LIST_KEY = 'tasks.selectedList';
+  const SHOW_COMPLETED_KEY = 'tasks.showCompleted';
+  Promise.all([loadSetting(SELECTED_LIST_KEY), loadSetting(SHOW_COMPLETED_KEY)]).then(([list, done]) => {
+    selectedList = list ?? '';
+    showCompleted = done === 'true';
+  }).catch(() => {});
+  const currentList = $derived(lists.some((l) => l.url === selectedList) ? selectedList : '');
+
+  function selectList(url: string) {
+    selectedList = url;
+    saveSetting(SELECTED_LIST_KEY, url).catch(() => {});
+  }
+
+  function setShowCompleted(on: boolean) {
+    showCompleted = on;
+    saveSetting(SHOW_COMPLETED_KEY, String(on)).catch(() => {});
+  }
   let selectedId = $state<string | null>(null);
   let draft = $state<Task | null>(null);
   let saving = $state(false);
   let saveError = $state('');
 
   const visibleUrls = $derived(new Set(lists.filter((l) => l.visible).map((l) => l.url)));
-  const shown = $derived(tasks.filter((x) => (selectedList ? x.listUrl === selectedList : visibleUrls.has(x.listUrl))));
+  const shown = $derived(tasks.filter((x) => (currentList ? x.listUrl === currentList : visibleUrls.has(x.listUrl))));
   const colourOf = (url: string) => lists.find((l) => l.url === url)?.color ?? 'var(--accent)';
 
   const groups = $derived.by(() => {
@@ -86,7 +105,7 @@
   }
 
   function startNew() {
-    const listUrl = selectedList || lists.find((l) => l.visible)?.url || lists[0]?.url;
+    const listUrl = currentList || lists.find((l) => l.visible)?.url || lists[0]?.url;
     if (!listUrl) return;
     selectedId = null;
     draft = { id: '', listUrl, title: '', description: '', due: '', priority: 0, status: 'NEEDS-ACTION', rrule: '' };
@@ -138,22 +157,22 @@
 <div class="tasks-view">
   <nav class="tasks-nav">
     <h2 class="tasks-nav-title">{t('tasks.title')}</h2>
-    <button class="tasks-nav-item" class:selected={selectedList === ''} tabindex="-1" onclick={() => (selectedList = '')}>{t('tasks.allTasks')}</button>
+    <button class="tasks-nav-item" class:selected={currentList === ''} tabindex="-1" onclick={() => selectList('')}>{t('tasks.allTasks')}</button>
     {#if lists.length > 0}
       <span class="tasks-nav-heading">{t('tasks.lists')}</span>
     {/if}
     {#each lists as list (list.url)}
-      <div class="tasks-nav-list" class:selected={selectedList === list.url}>
+      <div class="tasks-nav-list" class:selected={currentList === list.url}>
         <button class="tasks-list-dot" style="--dot: {list.color}" class:hidden-list={!list.visible} aria-pressed={list.visible}
           aria-label={list.name} data-tooltip={list.name} onclick={() => onToggleList(list)}></button>
-        <button class="tasks-nav-item" tabindex="-1" onclick={() => (selectedList = list.url)}>{list.name}</button>
+        <button class="tasks-nav-item" class:hidden-list={!list.visible} tabindex="-1" onclick={() => selectList(list.url)}>{list.name}</button>
       </div>
     {/each}
     {#if lists.length === 0}
       <p class="tasks-note">{t('tasks.noLists')}</p>
     {/if}
     <div class="tasks-nav-options">
-      <label class="tasks-option"><input type="checkbox" bind:checked={showCompleted} /> {t('tasks.showCompleted')}</label>
+      <label class="tasks-option"><input type="checkbox" checked={showCompleted} onchange={(e) => setShowCompleted((e.currentTarget as HTMLInputElement).checked)} /> {t('tasks.showCompleted')}</label>
       <label class="tasks-option"><input type="checkbox" checked={showInCalendar} onchange={(e) => onShowInCalendarChange((e.currentTarget as HTMLInputElement).checked)} /> {t('tasks.showInCalendar')}</label>
     </div>
   </nav>
@@ -294,6 +313,7 @@
     padding-left: 12px;
   }
   .tasks-nav-list .tasks-nav-item { flex: 1; min-width: 0; }
+  .tasks-nav-list .tasks-nav-item.hidden-list { color: var(--text-tertiary); }
   .tasks-list-dot {
     width: 14px;
     height: 14px;
