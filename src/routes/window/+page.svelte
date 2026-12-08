@@ -183,6 +183,7 @@
       draft={compose.draft}
       {accountId}
       signature={request?.signature ?? ''}
+      ownAddresses={request?.kind === 'message' ? request.ownAddresses : []}
       onDraftChange={(d) => { latestDraft = d; latestDraftSubject = d.subject; }}
       onSend={handleSend}
       onDiscard={() => win.close()}

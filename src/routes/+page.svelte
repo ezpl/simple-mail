@@ -2748,7 +2748,7 @@
 
   let rowMenu = $state<{ x: number; y: number; open: boolean } | null>(null);
   function openMessageWindow(email: Email) {
-    openMailWindow({ kind: 'message', accountId: activeAccountId, email, signature: activeAccount?.signature ?? '' });
+    openMailWindow({ kind: 'message', accountId: activeAccountId, email, signature: activeAccount?.signature ?? '', ownAddresses: loginAddresses });
   }
 
   function handleRowContextMenu(email: Email, ev: MouseEvent) {
