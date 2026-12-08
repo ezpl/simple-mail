@@ -2016,16 +2016,16 @@ fn winmail(raw: &str) -> Option<(crate::tnef::TnefMessage, bool)> {
     let lower = raw.to_ascii_lowercase();
     if !lower.contains("ms-tnef") && !lower.contains("winmail.dat") { return None; }
     let msg = mail_parser::MessageParser::default().parse(raw.as_bytes())?;
-    let tnef = msg.attachments.iter().filter_map(|&i| msg.parts.get(i)).find_map(|part| {
+    let tnef = msg.attachments.iter().filter_map(|&i| msg.parts.get(i as usize)).find_map(|part| {
         let is_tnef = part.content_type().is_some_and(|ct| {
             ct.c_subtype.as_deref().is_some_and(|s| format!("{}/{}", ct.c_type, s).eq_ignore_ascii_case(crate::tnef::MIME_TYPE))
         }) || part.attachment_name().is_some_and(|n| n.eq_ignore_ascii_case("winmail.dat"));
         match &part.body {
-            PartType::Binary(d) | PartType::InlineBinary(d) if is_tnef => crate::tnef::decode(d).ok(),
+            PartType::Binary(d) | PartType::InlineBinary(d) if is_tnef => crate::tnef::decode(d.as_ref()).ok(),
             _ => None,
         }
     })?;
-    let has_html = msg.html_body.iter().any(|&i| matches!(msg.parts.get(i).map(|p| &p.body), Some(PartType::Html(_))));
+    let has_html = msg.html_body.iter().any(|&i| matches!(msg.parts.get(i as usize).map(|p| &p.body), Some(PartType::Html(_))));
     Some((tnef, has_html))
 }
 

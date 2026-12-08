@@ -73,7 +73,7 @@ pub struct AgentKeyInfo {
 pub fn sha256_hex(s: &str) -> String {
     let mut h = Sha256::new();
     h.update(s.as_bytes());
-    format!("{:x}", h.finalize())
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Generate a new app key: returns `(id, plaintext)`. Only the hash is stored;

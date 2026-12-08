@@ -528,7 +528,7 @@ fn apply_verdicts(
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 rusqlite::params![
                     v.id, account_id, (v.is_junk || v.is_phishing) as i32, v.is_phishing as i32,
-                    v.is_priority as i32, v.reason, model, classified_at, row_seq
+                    v.is_priority as i32, v.reason, model, classified_at, row_seq as i64
                 ],
             ).map_err(|e| e.to_string())?;
         }
