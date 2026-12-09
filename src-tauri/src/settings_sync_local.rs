@@ -348,7 +348,10 @@ fn apply_login(conn: &Connection, id: &str, v: &Value) -> Result<(), String> {
     }
     let lg = login::LoginId::new_unchecked(id);
     match serde_json::from_value::<Option<sync_state::MailServerSettings>>(v["mail"].clone()).map_err(s)? {
-        Some(m) => sync_state::save_mail_settings(conn, &lg, &m).map_err(s)?,
+        Some(m) => {
+            sync_state::save_mail_settings(conn, &lg, &m).map_err(s)?;
+            sync_state::save_folder_roles(conn, &lg, &m.folder_roles).map_err(s)?;
+        }
         None => { conn.execute("DELETE FROM mail_server_settings WHERE account_id = ?1", [id]).map_err(s)?; }
     }
     match serde_json::from_value::<Option<sync_state::DavSettings>>(v["caldav"].clone()).map_err(s)? {

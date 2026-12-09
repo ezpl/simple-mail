@@ -778,8 +778,65 @@ pub async fn idle_wait(
 /// provides them, which works regardless of the folder's display language.
 /// Falls back to English name matching via `map_folder_name` for servers
 /// that don't advertise attributes. User folders map to `imap:<name>`.
-pub async fn list_folders(session: &mut ImapSession) -> Result<Vec<(String, String)>> {
-    Ok(folder_tree(&list_mailboxes(session).await?).0)
+/// `chosen` is the account's standard-folder choice, role to server name.
+pub async fn list_folders(session: &mut ImapSession, chosen: &FolderRoles) -> Result<Vec<(String, String)>> {
+    Ok(folder_tree(&list_mailboxes(session).await?, chosen).0)
+}
+
+/// Standard folder role to the server mailbox chosen for it.
+pub type FolderRoles = std::collections::BTreeMap<String, String>;
+
+/// The roles a server mailbox can be chosen for.
+pub const STANDARD_ROLES: [&str; 5] = ["sent", "drafts", "deleted", "junk", "archive"];
+
+/// A mailbox that can hold a standard role: selectable, not Inbox, not hidden or virtual.
+fn can_hold_role(b: &Mailbox) -> bool {
+    !b.noselect && !matches!(b.role, Some("") | Some("inbox"))
+}
+
+/// The roles after the account's choice: a chosen mailbox takes its role from every other; a choice naming a
+/// mailbox the server no longer lists is ignored, so that role is found automatically.
+fn chosen_roles(boxes: &[Mailbox], chosen: &FolderRoles) -> Vec<Option<&'static str>> {
+    let mut roles: Vec<_> = boxes.iter().map(|b| b.role).collect();
+    for role in STANDARD_ROLES {
+        let Some(name) = chosen.get(role) else { continue };
+        let Some(i) = boxes.iter().position(|b| &b.name == name && can_hold_role(b)) else { continue };
+        for r in roles.iter_mut().filter(|r| **r == Some(role)) {
+            *r = None;
+        }
+        roles[i] = Some(role);
+    }
+    roles
+}
+
+/// The mailboxes offered for the standard folders as (server name, label), and the mailbox each role falls to
+/// automatically given the other choices. A label is the folder's name, or its full path where names repeat.
+pub fn standard_folder_choices(boxes: &[Mailbox], chosen: &FolderRoles) -> (Vec<(String, String)>, FolderRoles) {
+    let offered: Vec<&Mailbox> = boxes.iter().filter(|b| can_hold_role(b)).collect();
+    let leaf = |b: &Mailbox| {
+        let name = match b.delimiter.as_deref().filter(|d| !d.is_empty()) {
+            Some(d) => b.name.rsplit(d).next().unwrap_or(&b.name),
+            None => b.name.as_str(),
+        };
+        decode_mailbox_name(name)
+    };
+    let list = offered
+        .iter()
+        .map(|b| {
+            let short = leaf(b);
+            let repeats = offered.iter().filter(|o| leaf(o) == short).count() > 1;
+            (b.name.clone(), if repeats { decode_mailbox_name(&b.name) } else { short })
+        })
+        .collect();
+    let mut automatic = FolderRoles::new();
+    for role in STANDARD_ROLES {
+        let mut others = chosen.clone();
+        others.remove(role);
+        if let Some((name, _)) = folder_tree(boxes, &others).0.into_iter().find(|(_, l)| l == role) {
+            automatic.insert(role.to_string(), name);
+        }
+    }
+    (list, automatic)
 }
 
 /// One LIST entry, reduced to what folder mapping needs.
@@ -852,11 +909,13 @@ pub async fn list_mailboxes(session: &mut ImapSession) -> Result<Vec<Mailbox>> {
 
 /// Map mailboxes to local ids and build the user-folder tree. A second mailbox
 /// with a taken role becomes a user folder rather than vanishing.
-pub fn folder_tree(boxes: &[Mailbox]) -> (Vec<(String, String)>, Vec<FolderNode>) {
+/// `chosen` is the account's standard-folder choice; a mailbox that loses its role becomes a user folder.
+pub fn folder_tree(boxes: &[Mailbox], chosen: &FolderRoles) -> (Vec<(String, String)>, Vec<FolderNode>) {
+    let roles = chosen_roles(boxes, chosen);
     let mut taken = std::collections::HashSet::new();
     let mut mapping = Vec::new();
-    for b in boxes {
-        let local = match b.role {
+    for (b, role) in boxes.iter().zip(&roles) {
+        let local = match *role {
             Some("") => String::new(),
             Some(role) if !b.noselect && taken.insert(role) => role.to_string(),
             _ if b.noselect => String::new(),
@@ -1177,7 +1236,7 @@ mod tests {
             mb("[Gmail]", Some("/"), true, None),
             mb("[Gmail]/All Mail", Some("/"), false, Some("")),
             mb("Flat", None, false, None),
-        ]);
+        ], &Default::default());
         assert_eq!(nodes, vec![
             node("imap:INBOX.Kunder", "Kunder", "inbox", true),
             node("imap:Prosjekter", "Prosjekter", "", false),
@@ -1191,6 +1250,34 @@ mod tests {
         assert_eq!(local("Prosjekter"), "");
         assert_eq!(local("[Gmail]/All Mail"), "");
         assert_eq!(local("Prosjekter/Hytta/T&APg-mmer"), "imap:Prosjekter/Hytta/T&APg-mmer");
+
+        // Two mailboxes fit Junk: the first listed wins until the account chooses the other, which then takes the
+        // role with its subfolders while the first becomes an ordinary folder. A choice no longer listed is ignored.
+        let boxes = [
+            mb("INBOX", Some("/"), false, Some("inbox")),
+            mb("Junk", Some("/"), false, Some("junk")),
+            mb("Spam", Some("/"), false, Some("junk")),
+            mb("Spam/Nyhetsbrev", Some("/"), false, None),
+        ];
+        let local = |mapping: &[(String, String)], n: &str| mapping.iter().find(|(m, _)| m == n).unwrap().1.clone();
+
+        let (mapping, nodes) = folder_tree(&boxes, &Default::default());
+        assert_eq!((local(&mapping, "Junk"), local(&mapping, "Spam")), ("junk".into(), "imap:Spam".into()));
+        assert_eq!(nodes[1], node("imap:Spam/Nyhetsbrev", "Nyhetsbrev", "imap:Spam", true));
+
+        let chosen = [("junk".to_string(), "Spam".to_string())].into();
+        let (mapping, nodes) = folder_tree(&boxes, &chosen);
+        assert_eq!((local(&mapping, "Junk"), local(&mapping, "Spam")), ("imap:Junk".into(), "junk".into()));
+        assert_eq!(nodes, vec![
+            node("imap:Junk", "Junk", "", true),
+            node("imap:Spam/Nyhetsbrev", "Nyhetsbrev", "junk", true),
+        ]);
+        let (list, automatic) = super::standard_folder_choices(&boxes, &chosen);
+        assert_eq!(list.len(), 3, "Inbox is not offered");
+        assert_eq!(automatic.get("junk").map(String::as_str), Some("Junk"));
+
+        let gone = [("junk".to_string(), "Søppel".to_string())].into();
+        assert_eq!(local(&folder_tree(&boxes, &gone).0, "Junk"), "junk");
     }
 
     /// Verbatim from a live `imap.mail.com:993` LOGIN — the failure that got
@@ -1288,6 +1375,7 @@ mod tests {
             smtp_password: String::new(),
             smtp_security: String::new(),
             sync_interval_minutes: 5,
+            folder_roles: Default::default(),
         };
 
         let started = std::time::Instant::now();

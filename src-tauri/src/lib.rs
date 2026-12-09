@@ -1580,7 +1580,7 @@ fn update_email_read(
         if let (Some(uid), Some(folder), Some(settings)) = (uid, folder, settings) {
             let outcome = async {
                 let mut session = imap_client::connect(&settings).await?;
-                let remote_folders = imap_client::list_folders(&mut session).await.unwrap_or_default();
+                let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
                 let imap_folder = remote_folders.iter()
                     .find(|(_, mapped)| *mapped == folder)
                     .map(|(name, _)| name.clone());
@@ -1659,7 +1659,7 @@ fn update_email_starred(
         if let (Some(uid), Some(folder), Some(settings)) = (uid, folder, settings) {
             let outcome = async {
                 let mut session = imap_client::connect(&settings).await?;
-                let remote_folders = imap_client::list_folders(&mut session).await.unwrap_or_default();
+                let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
                 let imap_folder = remote_folders.iter()
                     .find(|(_, mapped)| *mapped == folder)
                     .map(|(name, _)| name.clone());
@@ -1745,7 +1745,7 @@ fn update_email_replied(
         if let (Some(uid), Some(folder), Some(settings)) = (uid, folder, settings) {
             let outcome = async {
                 let mut session = imap_client::connect(&settings).await?;
-                let remote_folders = imap_client::list_folders(&mut session).await.unwrap_or_default();
+                let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
                 let imap_folder = remote_folders.iter()
                     .find(|(_, mapped)| *mapped == folder)
                     .map(|(name, _)| name.clone());
@@ -2088,9 +2088,10 @@ async fn sync_mail(
             log::error!("Failed to list IMAP folders for account {}: {:#}", account_id, e);
             format!("Failed to list IMAP folders: {:#}", e)
         })?;
-    let (remote_folders, own_folders) = imap_client::folder_tree(&mailboxes);
+    let (remote_folders, own_folders) = imap_client::folder_tree(&mailboxes, &settings.folder_roles);
     let folders_to_sync = {
         let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+        sync_state::follow_mailboxes(&mut conn, &account_id, &remote_folders).map_err(|e| e.to_string())?;
         store_own_folders(&mut conn, &account_id, &own_folders).map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare("SELECT id, name FROM folders WHERE account_id = ?1 AND selectable = 1 ORDER BY rowid")
@@ -2398,7 +2399,7 @@ async fn sync_mail(
             }
 
             // Save updated sync state
-            sync_state::save_imap_folder_state(&tx, &account_id, local_id, &sync_result.new_state).ok();
+            sync_state::save_imap_folder_state(&tx, &account_id, local_id, &imap_name, &sync_result.new_state).ok();
 
             tx.commit().map_err(|e| e.to_string())?;
         }
@@ -2566,10 +2567,73 @@ async fn create_folder(
     let listed = imap_client::list_mailboxes(&mut session).await.map_err(|e| format!("{e:#}"));
     let _ = session.logout().await;
     let created = created?;
-    let (_, nodes) = imap_client::folder_tree(&listed?);
+    let (_, nodes) = imap_client::folder_tree(&listed?, &settings.folder_roles);
     let mut conn = state.db.lock().map_err(|e| e.to_string())?;
     store_own_folders(&mut conn, login.as_str(), &nodes).map_err(|e| e.to_string())?;
     Ok((query_folders(&conn, &login), format!("{}{}", imap_client::OWN_FOLDER_PREFIX, created)))
+}
+
+// ── Standard folders ────────
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StandardFolderChoices {
+    /// (server name, label) of every mailbox that can be chosen.
+    mailboxes: Vec<(String, String)>,
+    /// Role to the chosen server name.
+    chosen: imap_client::FolderRoles,
+    /// Role to the server name automatic detection gives.
+    automatic: imap_client::FolderRoles,
+}
+
+fn login_and_settings(state: &AppState, account_id: &str) -> Result<(login::LoginId, sync_state::MailServerSettings), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let login = login::resolve(&conn, account_id).map_err(|e| e.to_string())?;
+    let settings = sync_state::load_mail_settings(&conn, &login)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "No mail server settings configured for this account".to_string())?;
+    Ok((login, settings))
+}
+
+/// The server mailboxes the account's standard folders can be chosen from, the choice and what automatic gives.
+#[tauri::command]
+async fn standard_folder_choices(state: tauri::State<'_, AppState>, account_id: String) -> Result<StandardFolderChoices, String> {
+    let (_, settings) = login_and_settings(&state, &account_id)?;
+    let mut session = imap_client::connect(&settings).await.map_err(|e| format!("{e:#}"))?;
+    let listed = imap_client::list_mailboxes(&mut session).await.map_err(|e| format!("{e:#}"));
+    let _ = session.logout().await;
+    let (mailboxes, automatic) = imap_client::standard_folder_choices(&listed?, &settings.folder_roles);
+    Ok(StandardFolderChoices { mailboxes, chosen: settings.folder_roles, automatic })
+}
+
+/// Choose the server mailbox for one standard folder, or None for automatic. A mailbox holds one role: choosing it
+/// here clears it from another role. Stored mail follows its mailbox to the new local folder at once.
+#[tauri::command]
+async fn set_standard_folder(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    role: String,
+    mailbox: Option<String>,
+) -> Result<(), String> {
+    if !imap_client::STANDARD_ROLES.contains(&role.as_str()) {
+        return Err(format!("{role} is not a standard folder"));
+    }
+    let (login, mut settings) = login_and_settings(&state, &account_id)?;
+    settings.folder_roles.retain(|r, m| *r != role && Some(&*m) != mailbox.as_ref());
+    if let Some(m) = mailbox {
+        settings.folder_roles.insert(role, m);
+    }
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        sync_state::save_folder_roles(&conn, &login, &settings.folder_roles).map_err(|e| e.to_string())?;
+    }
+    let mut session = imap_client::connect(&settings).await.map_err(|e| format!("{e:#}"))?;
+    let listed = imap_client::list_mailboxes(&mut session).await.map_err(|e| format!("{e:#}"));
+    let _ = session.logout().await;
+    let (mapping, nodes) = imap_client::folder_tree(&listed?, &settings.folder_roles);
+    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+    sync_state::follow_mailboxes(&mut conn, login.as_str(), &mapping).map_err(|e| e.to_string())?;
+    store_own_folders(&mut conn, login.as_str(), &nodes).map_err(|e| e.to_string())
 }
 
 // ── Empty folder (permanently delete all emails in a folder) ────────
@@ -2638,7 +2702,7 @@ fn empty_folder(
             if !uids.is_empty() {
                 let outcome = async {
                     let mut session = imap_client::connect(&settings).await?;
-                    let remote_folders = imap_client::list_folders(&mut session).await.unwrap_or_default();
+                    let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
                     let imap_folder = remote_folders.iter()
                         .find(|(_, mapped)| *mapped == folder_for_task)
                         .map(|(name, _)| name.clone());
@@ -2825,7 +2889,7 @@ fn delete_draft(
             use futures::TryStreamExt;
             let outcome = async {
                 let mut session = imap_client::connect(&settings).await?;
-                let remote_folders = imap_client::list_folders(&mut session).await.unwrap_or_default();
+                let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
                 if let Some((name, _)) = remote_folders.iter().find(|(_, mapped)| mapped == "drafts") {
                     session.select(name).await?;
                     let uid_set = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
@@ -2956,7 +3020,7 @@ async fn fetch_email_body(
         })?;
 
     // Map folder ID back to IMAP name
-    let remote_folders = imap_client::list_folders(&mut session)
+    let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles)
         .await
         .map_err(|e| {
             log::error!("Failed to list IMAP folders while fetching body for email {}: {}", email_id, e);
@@ -3145,7 +3209,7 @@ async fn fetch_previews_around(
         .await
         .map_err(|e| format!("IMAP connect failed: {:#}", e))?;
 
-    let remote_folders = imap_client::list_folders(&mut session)
+    let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles)
         .await
         .map_err(|e| e.to_string())?;
     let imap_name = remote_folders.iter()
@@ -3320,7 +3384,7 @@ async fn load_attachment_bytes(
         .await
         .map_err(|e| format!("IMAP connect failed: {:#}", e))?;
 
-    let remote_folders = imap_client::list_folders(&mut session)
+    let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles)
         .await
         .map_err(|e| e.to_string())?;
     let imap_name = remote_folders.iter()
@@ -7778,6 +7842,8 @@ pub fn run() {
             delete_email,
             empty_folder,
             create_folder,
+            standard_folder_choices,
+            set_standard_folder,
             move_email,
             save_draft,
             delete_draft,

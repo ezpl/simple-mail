@@ -168,7 +168,7 @@ async fn run_loop(
             }
         };
 
-        let remote_folders = match imap_client::list_folders(&mut session).await {
+        let remote_folders = match imap_client::list_folders(&mut session, &settings.folder_roles).await {
             Ok(f) => f,
             Err(e) => {
                 log::warn!("offline_worker [{}]: list_folders failed: {}", account_id, e);

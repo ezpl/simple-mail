@@ -4350,6 +4350,7 @@
     onDeleteAccount={handleDeleteAccount}
     onAddAccount={handleAddAccount}
     onReorderAccounts={handleReorderAccounts}
+    onFoldersChanged={(id) => void handleSyncAccount(id)}
     onCompleteRequiredSetup={handleCompleteRequiredSetup}
     onClose={handleCloseSettings}
   />

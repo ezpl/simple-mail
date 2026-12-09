@@ -1089,3 +1089,26 @@ export async function unsubscribeTarget(emailId: string): Promise<string> {
   if (!inv) return '';
   return (await inv('unsubscribe_target', { emailId })) as string;
 }
+
+/** The server mailboxes an account's standard folders can be chosen from, as [server name, label]; the role to
+ * the chosen server name; and the role to what automatic detection gives. */
+export interface StandardFolderChoices {
+  mailboxes: [string, string][];
+  chosen: Record<string, string>;
+  automatic: Record<string, string>;
+}
+
+export async function standardFolderChoices(accountId: string): Promise<StandardFolderChoices | null> {
+  if (!isTauri()) return null;
+  const inv = await getInvoke();
+  if (!inv) return null;
+  return (await inv('standard_folder_choices', { accountId })) as StandardFolderChoices;
+}
+
+/** Choose the server mailbox for a standard folder role, or null for automatic. */
+export async function setStandardFolder(accountId: string, role: string, mailbox: string | null): Promise<void> {
+  if (!isTauri()) return;
+  const inv = await getInvoke();
+  if (!inv) return;
+  await inv('set_standard_folder', { accountId, role, mailbox });
+}

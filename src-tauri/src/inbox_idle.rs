@@ -91,7 +91,7 @@ async fn watch_session(
     retry: &mut Duration,
 ) -> anyhow::Result<()> {
     let mut session = imap_client::connect(settings).await?;
-    let inbox = imap_client::list_folders(&mut session).await?
+    let inbox = imap_client::list_folders(&mut session, &settings.folder_roles).await?
         .into_iter()
         .find(|(_, mapped)| mapped == "inbox")
         .map(|(name, _)| name)

@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { getVersion } from '@tauri-apps/api/app';
   import type { Account, MailServerSettings, CalDavSettings, CardDavSettings, Theme, AiConfigInput, AccountAiFeatures } from '$lib/types';
+  import { standardFolderChoices, setStandardFolder, type StandardFolderChoices } from '$lib/data/dataService';
   import { discoverMailSettings, testImapConnection, testSmtpConnection, listCalDavCalendars, setCalDavCalendarChoice, type ServerCalendar, googleSignInAvailable, googleSignIn, GOOGLE_TOKEN_PREFIX, userDisplayName } from '$lib/data/dataService';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { mailView, setThreaded, setConversationOrder, type ConversationOrder } from '$lib/mailView.svelte';
@@ -97,6 +98,8 @@
     onDeleteAccount: (accountId: string) => void;
     onAddAccount: (account: { name: string; email: string; initials: string; color: string; avatarUrl?: string }) => Account | Promise<Account>;
     onReorderAccounts?: (orderedIds: string[]) => void | Promise<void>;
+    /** An account's folders changed on this PC; sync it and show the result. */
+    onFoldersChanged?: (accountId: string) => void;
     onCompleteRequiredSetup?: () => void | Promise<void>;
     onClose: () => void;
   }
@@ -122,9 +125,59 @@
     onDeleteAccount,
     onAddAccount,
     onReorderAccounts,
+    onFoldersChanged,
     onCompleteRequiredSetup,
     onClose,
   }: Props = $props();
+
+  // ── Standard folders: which server mailbox is Sent, Drafts, Deleted, Junk and Archive ──
+  const STANDARD_ROLES = ['sent', 'drafts', 'deleted', 'junk', 'archive'] as const;
+  let folderChoices = $state<StandardFolderChoices | null>(null);
+  let folderChoicesFor = '';
+
+  async function loadFolderChoices(accountId: string) {
+    folderChoicesFor = accountId;
+    folderChoices = null;
+    try {
+      const found = await standardFolderChoices(accountId);
+      if (folderChoicesFor === accountId) folderChoices = found;
+    } catch (e) {
+      console.warn('Standard folders could not be listed:', e);
+    }
+  }
+
+  function standardFolderOptions(role: string): { value: unknown; label: string }[] {
+    const c = folderChoices;
+    if (!c) return [];
+    const auto = c.mailboxes.find(([name]) => name === c.automatic[role])?.[1] ?? c.automatic[role];
+    return [
+      { value: '', label: auto ? t('settings.automaticFolder', { folder: auto }) : t('settings.automatic') },
+      ...c.mailboxes.map(([name, label]) => ({ value: name, label })),
+    ];
+  }
+
+  function chosenFolder(role: string): string {
+    const c = folderChoices;
+    const name = c?.chosen[role];
+    return name && c.mailboxes.some(([n]) => n === name) ? name : '';
+  }
+
+  async function chooseStandardFolder(accountId: string, role: string, value: unknown) {
+    try {
+      await setStandardFolder(accountId, role, (value as string) || null);
+    } catch (e) {
+      accountFormError = t('settings.saveFailed', { error: e instanceof Error ? e.message : String(e) });
+    }
+    await loadFolderChoices(accountId);
+    onFoldersChanged?.(accountId);
+  }
+
+  $effect(() => {
+    const acct = selectedAccount;
+    if (acct && acct.serverSettings?.protocol === 'imap' && acct.serverSettings.incomingServer && acct.id !== folderChoicesFor) {
+      void loadFolderChoices(acct.id);
+    }
+  });
 
   function moveAccount(accountId: string, direction: -1 | 1) {
     const idx = accounts.findIndex(a => a.id === accountId);
@@ -2917,6 +2970,28 @@
               </label>
             </div>
           </section>
+
+          {#if folderChoices && selectedAccount && accountForm.protocol === 'imap'}
+            {@const accountId = selectedAccount.id}
+            <section class="settings-section">
+              <h4 class="section-title">{t('settings.standardFolders')}</h4>
+              <div class="detail-form">
+                {#each STANDARD_ROLES as role (role)}
+                  <label class="form-row">
+                    <span class="form-label">{t(`folders.${role}`)}</span>
+                    <div class="form-select">
+                      <Select
+                        value={chosenFolder(role)}
+                        options={standardFolderOptions(role)}
+                        ariaLabel={t(`folders.${role}`)}
+                        onchange={(v) => chooseStandardFolder(accountId, role, v)}
+                      />
+                    </div>
+                  </label>
+                {/each}
+              </div>
+            </section>
+          {/if}
 
           <!-- Offline download toggle (per-account; requires app-wide storage quota) -->
           <section class="settings-section">

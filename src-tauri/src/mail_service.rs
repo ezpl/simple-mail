@@ -69,7 +69,7 @@ pub async fn mark_original_replied(
 
     let outcome = async {
         let mut session = imap_client::connect(&settings).await?;
-        let remote = imap_client::list_folders(&mut session).await.unwrap_or_default();
+        let remote = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
         let imap_folder = remote.iter().find(|(_, m)| *m == folder).map(|(n, _)| n.clone());
         if let Some(imap_folder) = imap_folder {
             let flags = &[async_imap::types::Flag::Answered];
@@ -212,7 +212,7 @@ pub fn move_email(
         if let (Some(uid), Some(settings)) = (uid, settings) {
             let outcome = async {
                 let mut session = imap_client::connect(&settings).await?;
-                let remote_folders = imap_client::list_folders(&mut session).await.unwrap_or_default();
+                let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
 
                 let source_imap = remote_folders.iter()
                     .find(|(_, mapped)| *mapped == current_folder)
@@ -330,7 +330,7 @@ pub fn delete_email(
         if let (Some(uid), Some(settings)) = (uid, settings) {
             let outcome = async {
                 let mut session = imap_client::connect(&settings).await?;
-                let remote_folders = imap_client::list_folders(&mut session).await.unwrap_or_default();
+                let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
                 let source_imap = remote_folders.iter()
                     .find(|(_, mapped)| *mapped == folder_clone)
                     .map(|(name, _)| name.clone());
@@ -418,7 +418,7 @@ pub async fn save_to_sent(
 ) {
     match imap_client::connect(settings).await {
         Ok(mut session) => {
-            let remote_folders = imap_client::list_folders(&mut session).await.unwrap_or_default();
+            let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
             let sent_imap_name = remote_folders.iter()
                 .find(|(_, mapped)| mapped == "sent")
                 .map(|(name, _)| name.clone());
@@ -722,7 +722,7 @@ pub async fn upload_draft(
         .map_err(|e| format!("IMAP connect failed: {}", e))?;
 
     let result = async {
-        let remote_folders = imap_client::list_folders(&mut session).await.unwrap_or_default();
+        let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
         let drafts_folder = match remote_folders.iter().find(|(_, mapped)| mapped == "drafts") {
             Some((name, _)) => name.clone(),
             None => {

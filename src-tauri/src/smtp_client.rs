@@ -524,7 +524,7 @@ pub async fn reconcile_sending(
         }
     };
 
-    let remote_folders = crate::imap_client::list_folders(&mut session).await.unwrap_or_default();
+    let remote_folders = crate::imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
     let sent_folder = remote_folders
         .iter()
         .find(|(_, mapped)| mapped == "sent")
@@ -596,6 +596,7 @@ mod send_tests {
             smtp_password: "pw".into(),
             smtp_security: "none".into(),
             sync_interval_minutes: 5,
+            folder_roles: Default::default(),
         }
     }
 
