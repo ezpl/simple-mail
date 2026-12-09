@@ -112,6 +112,7 @@
     "messageId": "ID del mensaje",
     "auth": "Auth",
     "authWarning": "Advertencia de autenticación: {results}",
+    "senderUnverified": "Remitente no verificado",
     "winmailConverted": "Este mensaje se convirtió desde el formato winmail.dat de Outlook.",
     "winmailAdmin": "La organización del remitente puede pedir a su administrador de correo que desactive winmail.dat (TNEF/formato de texto enriquecido) para el correo externo en su servidor.",
     "loadingMessage": "Cargando mensaje…",

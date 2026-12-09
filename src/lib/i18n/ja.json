@@ -112,6 +112,7 @@
     "messageId": "メッセージID",
     "auth": "認証",
     "authWarning": "認証警告: {results}",
+    "senderUnverified": "送信者は確認されていません",
     "winmailConverted": "このメッセージは Outlook の winmail.dat 形式から変換されました。",
     "winmailAdmin": "送信者の組織は、メール管理者にサーバーで外部宛てメールの winmail.dat（TNEF/リッチテキスト形式）を無効にしてもらうことができます。",
     "loadingMessage": "メッセージを読み込み中…",

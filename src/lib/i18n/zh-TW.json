@@ -112,6 +112,7 @@
     "messageId": "郵件 ID",
     "auth": "驗證",
     "authWarning": "身分驗證警告：{results}",
+    "senderUnverified": "寄件者未經驗證",
     "winmailConverted": "此郵件已從 Outlook 的 winmail.dat 格式轉換。",
     "winmailAdmin": "寄件者的組織可以請郵件管理員在伺服器上對外部郵件關閉 winmail.dat（TNEF/RTF 格式）。",
     "loadingMessage": "正在載入郵件…",

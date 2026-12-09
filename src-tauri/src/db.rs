@@ -633,6 +633,9 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     // Attachment rows from an earlier extractor are listed again once (one-time, flagged)
     migrate_relist_attachments(conn);
 
+    // Stored authentication summaries are read again from the stored headers (one-time, flagged)
+    migrate_auth_results(conn);
+
     // Add message_id column to outbox_queue (idempotent) — used to reconcile
     // "sending"-state rows after a crash by searching the Sent folder.
     conn.execute_batch("ALTER TABLE outbox_queue ADD COLUMN message_id TEXT NOT NULL DEFAULT ''").ok();
@@ -1143,6 +1146,39 @@ fn migrate_calendar_refetch(conn: &Connection) {
         "INSERT OR REPLACE INTO settings (key, value) VALUES ('calendar_refetched_for_organiser', '1')",
         [],
     ).ok();
+}
+
+/// One-time migration: the authentication summary of every message with stored headers is derived
+/// again, so only the receiving server's results count. Messages stored without their headers keep
+/// the summary they have.
+fn migrate_auth_results(conn: &Connection) {
+    let done = conn
+        .query_row("SELECT value FROM settings WHERE key = 'auth_results_receiving_side'", [], |row| row.get::<_, String>(0))
+        .is_ok_and(|v| v == "1");
+    if done { return; }
+    let rows: rusqlite::Result<Vec<(String, String, String)>> = conn
+        .prepare(
+            "SELECT e.id, e.raw_headers, COALESCE(m.incoming_server, l.incoming_server, '')
+             FROM emails e
+             LEFT JOIN mail_server_settings m ON m.account_id = e.account_id
+             LEFT JOIN accounts a ON a.id = e.account_id
+             LEFT JOIN mail_server_settings l ON l.account_id = a.login_id
+             WHERE e.raw_headers != ''",
+        )
+        .and_then(|mut stmt| {
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect();
+            rows
+        });
+    let Ok(rows) = rows else { return };
+    let Ok(tx) = conn.unchecked_transaction() else { return };
+    for (id, headers, host) in &rows {
+        let summary = crate::imap_client::extract_auth_results(headers, host);
+        tx.execute("UPDATE emails SET auth_results = ?2 WHERE id = ?1", rusqlite::params![id, summary]).ok();
+    }
+    tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('auth_results_receiving_side', '1')", []).ok();
+    if tx.commit().is_ok() {
+        log::info!("migrate_auth_results: derived {} summaries again from stored headers", rows.len());
+    }
 }
 
 /// One-time migration: attachment rows of messages holding a winmail.dat (listed whole, not its

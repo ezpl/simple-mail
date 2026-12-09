@@ -188,7 +188,7 @@ async fn run_loop(
                 let _ = session.logout().await;
                 return;
             }
-            r = imap_client::fetch_bodies_full_batch(&mut session, &imap_name, &uids) => {
+            r = imap_client::fetch_bodies_full_batch(&mut session, &imap_name, &uids, &settings.incoming_server) => {
                 match r {
                     Ok(v) => v,
                     Err(e) => {

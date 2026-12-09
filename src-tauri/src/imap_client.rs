@@ -387,6 +387,7 @@ pub async fn sync_folder(
     imap_folder: &str,
     local_folder: &str,
     is_gmail: bool,
+    imap_host: &str,
     progress: &(dyn Fn(usize, usize) + Sync),
 ) -> Result<SyncResult> {
     const FETCH_PAGE_SIZE: usize = 100;
@@ -539,7 +540,7 @@ pub async fn sync_folder(
                             let raw = String::from_utf8_lossy(raw_bytes);
                             let preview = extract_preview(&raw);
                             let html = extract_html_body(&raw);
-                            let auth = extract_auth_results(&raw);
+                            let auth = extract_auth_results(&raw, imap_host);
                             let attach_meta = extract_attachment_meta(&raw);
                             let has_attach = !attach_meta.is_empty();
                             if let Some(&idx) = uid_to_idx.get(&uid) {
@@ -661,7 +662,7 @@ pub async fn sync_folder(
 
 /// Fetch the full RFC 822 body for a single message by UID.
 /// Returns `(html_body, plain_text_preview, auth_results, has_attachment, attachments)`.
-pub async fn fetch_body(session: &mut ImapSession, imap_folder: &str, uid: u32) -> Result<(String, String, String, bool, Vec<AttachmentMeta>)> {
+pub async fn fetch_body(session: &mut ImapSession, imap_folder: &str, uid: u32, imap_host: &str) -> Result<(String, String, String, bool, Vec<AttachmentMeta>)> {
     session.select(imap_folder).await?;
 
     let uid_str = uid.to_string();
@@ -672,7 +673,7 @@ pub async fn fetch_body(session: &mut ImapSession, imap_folder: &str, uid: u32) 
             let raw = String::from_utf8_lossy(body).to_string();
             let html = extract_html_body(&raw);
             let preview = extract_preview(&raw);
-            let auth = extract_auth_results(&raw);
+            let auth = extract_auth_results(&raw, imap_host);
             let attachments = extract_attachment_meta(&raw);
             let has_attach = !attachments.is_empty();
             return Ok((html, preview, auth, has_attach, attachments));
@@ -707,6 +708,7 @@ pub async fn fetch_bodies_full_batch(
     session: &mut ImapSession,
     imap_folder: &str,
     uids: &[u32],
+    imap_host: &str,
 ) -> Result<Vec<(u32, String, String, String, bool, Vec<AttachmentMeta>)>> {
     if uids.is_empty() { return Ok(Vec::new()); }
 
@@ -726,7 +728,7 @@ pub async fn fetch_bodies_full_batch(
                         let raw = String::from_utf8_lossy(raw_bytes);
                         let html = extract_html_body(&raw);
                         let preview = extract_preview(&raw);
-                        let auth = extract_auth_results(&raw);
+                        let auth = extract_auth_results(&raw, imap_host);
                         let attach_meta = extract_attachment_meta(&raw);
                         let has_attach = !attach_meta.is_empty();
                         results.push((uid, html, preview, auth, has_attach, attach_meta));
@@ -1975,42 +1977,202 @@ fn decode_charset(charset: &str, bytes: &[u8]) -> String {
     }
 }
 
-/// Extract SPF, DKIM, and DMARC results from the Authentication-Results header.
-/// Returns a compact summary like "spf=pass dkim=pass dmarc=pass" or empty string if absent.
 /// The header section of a raw RFC 822 message: everything before the first
 /// blank line. A message with no body separator is all header.
-fn extract_raw_headers(raw: &str) -> &str {
+pub(crate) fn extract_raw_headers(raw: &str) -> &str {
     let end = [raw.find("\r\n\r\n"), raw.find("\n\n")].into_iter().flatten().min();
     end.map_or(raw, |i| &raw[..i])
 }
 
-fn extract_auth_results(raw: &str) -> String {
-    if let Some(msg) = mail_parser::MessageParser::default().parse(raw.as_bytes()) {
-        // mail_parser gives us header values; Authentication-Results may appear multiple times
-        let mut parts: Vec<String> = Vec::new();
-        for hdr in msg.headers() {
-            if hdr.name().to_string().eq_ignore_ascii_case("authentication-results") {
-                if let mail_parser::HeaderValue::Text(val) = hdr.value() {
-                    // Parse out spf=, dkim=, dmarc= results from the header value
-                    let text = val.to_lowercase();
-                    for protocol in &["spf", "dkim", "dmarc"] {
-                        if let Some(pos) = text.find(&format!("{}=", protocol)) {
-                            let after = &text[pos..];
-                            // Extract "protocol=result" — result is the next token
-                            let result_str: String = after.chars()
-                                .take_while(|c| !c.is_whitespace() && *c != ';')
-                                .collect();
-                            if !parts.iter().any(|p| p.starts_with(protocol)) {
-                                parts.push(result_str);
-                            }
-                        }
-                    }
-                }
+/// Unfolded header fields of a header block, topmost first, names lower-cased.
+fn header_fields(block: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in block.lines() {
+        if line.starts_with([' ', '\t']) {
+            if let Some((_, v)) = out.last_mut() {
+                v.push(' ');
+                v.push_str(line.trim());
             }
+        } else if let Some((name, value)) = line.split_once(':') {
+            out.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
         }
-        return parts.join(" ");
     }
-    String::new()
+    out
+}
+
+/// The organisation-level domain of a host name ("mx1.mail.example.co.uk" → "example.co.uk").
+/// None for an IP literal or a single-label name.
+fn registrable_domain(host: &str) -> Option<String> {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.parse::<std::net::IpAddr>().is_ok() { return None; }
+    let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
+    let n = labels.len();
+    if n < 2 { return None; }
+    let two_level_suffix = n >= 3 && labels[n - 1].len() == 2
+        && matches!(labels[n - 2], "co" | "com" | "net" | "org" | "gov" | "ac" | "edu");
+    Some(labels[n - if two_level_suffix { 3 } else { 2 }..].join("."))
+}
+
+/// The word following `key` in a Received header, stripped of brackets.
+fn received_word(received: &str, key: &str) -> Option<String> {
+    let mut words = received.split_whitespace();
+    while let Some(w) = words.next() {
+        if w.eq_ignore_ascii_case(key) {
+            return words.next().map(|s| s.trim_matches(|c| "[]();".contains(c)).to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+/// Methods taken from one Authentication-Results value, with the authserv-id when it names one.
+/// Each item after a `;` is a result; the first item is the authserv-id unless it is a result.
+fn auth_items(value: &str) -> (Option<String>, Vec<(String, String)>) {
+    let mut id = None;
+    let mut results = Vec::new();
+    for (i, item) in value.split(';').map(str::trim).enumerate() {
+        let lower = item.to_ascii_lowercase();
+        if i == 0 && !lower.contains('=') {
+            id = lower.split_whitespace().next().map(str::to_string);
+            continue;
+        }
+        let Some((method, rest)) = lower.split_once('=') else { continue };
+        if !matches!(method.trim(), "spf" | "dkim" | "dmarc") { continue; }
+        let result: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        if !result.is_empty() { results.push((method.trim().to_string(), result)); }
+    }
+    (id, results)
+}
+
+/// SPF, DKIM and DMARC results as the receiving server recorded them (RFC 8601), as a compact
+/// summary like "spf=pass dkim=pass dmarc=pass"; empty when the receiving server recorded none.
+///
+/// A sender's own server may write Authentication-Results before the message leaves (Microsoft 365
+/// writes "dkim=none … dmarc=none"); those lie below the Received header of the hop into the
+/// receiving organisation and are ignored. Above that hop, headers whose authserv-id shares the
+/// IMAP host's domain are trusted; failing that, the topmost one and any with its authserv-id.
+/// ARC-Authentication-Results (highest i=) is read only when no Authentication-Results is trusted.
+/// Several DKIM results: pass wins.
+pub(crate) fn extract_auth_results(raw: &str, imap_host: &str) -> String {
+    let own_domain = registrable_domain(imap_host);
+    let mut own: Vec<String> = own_domain.iter().cloned().collect();
+    let mut ar: Vec<String> = Vec::new();
+    let mut arc: Vec<(u32, String)> = Vec::new();
+    for (name, value) in header_fields(extract_raw_headers(raw)) {
+        match name.as_str() {
+            "received" => {
+                let by = received_word(&value, "by").and_then(|b| registrable_domain(&b));
+                let from = received_word(&value, "from");
+                let foreign = match from.as_deref().map(|f| (f.parse::<std::net::IpAddr>(), f)) {
+                    Some((Ok(ip), _)) => match ip {
+                        std::net::IpAddr::V4(v4) => !(v4.is_loopback() || v4.is_private() || v4.is_link_local()),
+                        std::net::IpAddr::V6(v6) => !v6.is_loopback(),
+                    },
+                    Some((Err(_), f)) => registrable_domain(f).is_some_and(|d| !own.contains(&d) && by.as_ref() != Some(&d)),
+                    None => false,
+                };
+                if foreign { break; }
+                own.extend(by);
+            }
+            "authentication-results" => ar.push(value),
+            "arc-authentication-results" => {
+                let (first, rest) = value.split_once(';').unwrap_or((&value, ""));
+                let i = first.trim().strip_prefix("i=").and_then(|n| n.trim().parse().ok()).unwrap_or(0);
+                arc.push((i, rest.to_string()));
+            }
+            _ => {}
+        }
+    }
+
+    let parsed: Vec<_> = ar.iter().map(|v| auth_items(v)).collect();
+    let matching: Vec<&Vec<(String, String)>> = parsed.iter()
+        .filter(|(id, _)| own_domain.is_some() && id.as_deref().and_then(registrable_domain) == own_domain)
+        .map(|(_, r)| r)
+        .collect();
+    let trusted: Vec<&Vec<(String, String)>> = if !matching.is_empty() {
+        matching
+    } else if let Some((top_id, _)) = parsed.first() {
+        parsed.iter().enumerate()
+            .filter(|(i, (id, _))| *i == 0 || (top_id.is_some() && id == top_id))
+            .map(|(_, (_, r))| r)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let arc_items;
+    let trusted = if trusted.is_empty() {
+        match arc.iter().max_by_key(|(i, _)| *i) {
+            Some((_, v)) => { arc_items = auth_items(v).1; vec![&arc_items] }
+            None => return String::new(),
+        }
+    } else {
+        trusted
+    };
+
+    let mut parts = Vec::new();
+    for method in ["spf", "dkim", "dmarc"] {
+        let mut results = trusted.iter().flat_map(|r| r.iter()).filter(|(m, _)| m == method).map(|(_, r)| r.as_str());
+        let first = results.next();
+        let chosen = if method == "dkim" && first != Some("pass") {
+            results.find(|r| *r == "pass").or(first)
+        } else {
+            first
+        };
+        if let Some(r) = chosen { parts.push(format!("{method}={r}")); }
+    }
+    parts.join(" ")
+}
+
+#[cfg(test)]
+mod auth_results_tests {
+    use super::extract_auth_results;
+
+    const HOST: &str = "imap.receiver.example";
+    const BORDER: &str = "Received: from mail.sender.test (mail.sender.test [203.0.113.5])\r\n by mx1.receiver.example with ESMTPS; Mon, 7 Dec 2026 10:00:00 +0000\r\n";
+    const M365_SENDER: &str = "Authentication-Results: dkim=none (message not signed)\r\n header.d=none;dmarc=none action=none header.from=sender.test;\r\n";
+
+    fn msg(headers: &str) -> String { format!("{headers}Subject: x\r\n\r\nbody\r\n") }
+
+    #[test]
+    fn sender_side_m365_header_below_the_receiving_one_is_ignored() {
+        let raw = msg(&format!("Authentication-Results: mx1.receiver.example; spf=pass smtp.mailfrom=sender.test;\r\n dkim=pass header.d=sender.test; dmarc=pass header.from=sender.test\r\n{BORDER}{M365_SENDER}"));
+        assert_eq!(extract_auth_results(&raw, HOST), "spf=pass dkim=pass dmarc=pass");
+    }
+
+    #[test]
+    fn receiving_header_without_authserv_match_falls_back_to_the_topmost() {
+        let raw = msg(&format!("Authentication-Results: spf=pass (sender IP is 203.0.113.5) smtp.mailfrom=sender.test; dkim=pass (signature was verified) header.d=sender.test;dmarc=pass action=none header.from=sender.test;compauth=pass reason=100\r\n{M365_SENDER}{BORDER}"));
+        assert_eq!(extract_auth_results(&raw, "outlook.office365.com"), "spf=pass dkim=pass dmarc=pass");
+    }
+
+    #[test]
+    fn a_real_failure_is_kept() {
+        let raw = msg(&format!("Authentication-Results: mx1.receiver.example; spf=fail smtp.mailfrom=sender.test; dkim=fail header.d=sender.test; dmarc=fail header.from=sender.test\r\n{BORDER}"));
+        assert_eq!(extract_auth_results(&raw, HOST), "spf=fail dkim=fail dmarc=fail");
+    }
+
+    #[test]
+    fn only_a_sender_side_header_gives_no_summary() {
+        let raw = msg(&format!("{BORDER}{M365_SENDER}"));
+        assert_eq!(extract_auth_results(&raw, HOST), "");
+    }
+
+    #[test]
+    fn folded_header_is_read_whole() {
+        let raw = msg(&format!("Authentication-Results: mx1.receiver.example;\r\n\tspf=softfail\r\n\t smtp.mailfrom=sender.test;\r\n\tdkim=none;\r\n\tdmarc=none\r\n{BORDER}"));
+        assert_eq!(extract_auth_results(&raw, HOST), "spf=softfail dkim=none dmarc=none");
+    }
+
+    #[test]
+    fn several_dkim_results_pass_wins() {
+        let raw = msg(&format!("Authentication-Results: mx1.receiver.example; dkim=fail header.d=old.test; dkim=pass header.d=sender.test; spf=pass\r\n{BORDER}"));
+        assert_eq!(extract_auth_results(&raw, HOST), "spf=pass dkim=pass");
+    }
+
+    #[test]
+    fn arc_is_read_only_without_a_trusted_header() {
+        let raw = msg(&format!("ARC-Authentication-Results: i=1; relay.test; spf=fail\r\nARC-Authentication-Results: i=2; mx1.receiver.example; spf=pass; dkim=pass\r\n{BORDER}"));
+        assert_eq!(extract_auth_results(&raw, HOST), "spf=pass dkim=pass");
+    }
 }
 
 /// Extract HTML body from raw RFC 822 message.

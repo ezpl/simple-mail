@@ -2166,7 +2166,7 @@ async fn sync_mail(
         log::info!("sync_mail [{}]: syncing local '{}' ↔ remote '{}'", account_id, local_id, imap_name);
 
         let sync_result = match imap_client::sync_folder(
-            &mut session, prev_state, local_uids, &account_id, &imap_name, local_id, is_gmail,
+            &mut session, prev_state, local_uids, &account_id, &imap_name, local_id, is_gmail, &settings.incoming_server,
             &|fetched, to_fetch| report(done, fetched, to_fetch),
         )
         .await
@@ -2968,7 +2968,7 @@ async fn fetch_email_body(
         .unwrap_or_else(|| imap_folder.clone());
 
     let (body, preview, auth_results, has_attachment, attachment_meta) =
-        imap_client::fetch_body(&mut session, &imap_name, uid)
+        imap_client::fetch_body(&mut session, &imap_name, uid, &settings.incoming_server)
         .await
         .map_err(|e| {
             log::error!(
@@ -3153,7 +3153,7 @@ async fn fetch_previews_around(
         .map(|(name, _)| name.clone())
         .unwrap_or_else(|| anchor_folder.clone());
 
-    let fetched = imap_client::fetch_bodies_full_batch(&mut session, &imap_name, &uids)
+    let fetched = imap_client::fetch_bodies_full_batch(&mut session, &imap_name, &uids, &settings.incoming_server)
         .await
         .unwrap_or_default();
 

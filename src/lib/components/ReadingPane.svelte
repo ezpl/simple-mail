@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { untrack } from 'svelte';
+  import { authVerdict } from '$lib/authVerdict';
   import { SvelteMap } from 'svelte/reactivity';
   import type { Email } from '$lib/types';
   import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
@@ -607,9 +608,11 @@
 <!-- What a message carries besides its body: warnings, attachments, an invitation and the reply mark. -->
 {#snippet messageExtras(m: Email)}
   {@const open = m.id === email?.id}
-  {#if m.authResults && !(open && showAllHeaders)}
-    {@const hasFailure = m.authResults.includes('=fail') || m.authResults.includes('=softfail') || m.authResults.includes('=none')}
-    {#if hasFailure}
+  {#if m.authResults && !(open && showAllHeaders) && !isOwn(m)}
+    {@const verdict = authVerdict(m.authResults)}
+    {#if verdict === 'unverified'}
+      <div class="auth-unverified" data-tooltip={m.authResults}>{t('readingPane.senderUnverified')}</div>
+    {:else if verdict === 'warning'}
       <div class="auth-warning" data-tooltip={m.authResults}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
@@ -1701,6 +1704,12 @@
 
   .auth-warning svg {
     flex-shrink: 0;
+  }
+
+  .auth-unverified {
+    padding: 4px 10px;
+    font-size: 12px;
+    color: var(--text-secondary);
   }
 
   /* ── Replied banner ── */

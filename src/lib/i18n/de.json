@@ -112,6 +112,7 @@
     "messageId": "Nachrichten-ID",
     "auth": "Auth",
     "authWarning": "Authentifizierungswarnung: {results}",
+    "senderUnverified": "Absender nicht bestätigt",
     "winmailConverted": "Diese Nachricht wurde aus dem winmail.dat-Format von Outlook umgewandelt.",
     "winmailAdmin": "Die Organisation des Absenders kann winmail.dat (TNEF/Rich-Text-Format) für externe Mails von ihrem Mail-Administrator auf dem Server abschalten lassen.",
     "loadingMessage": "Nachricht wird geladen…",
