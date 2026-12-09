@@ -101,9 +101,14 @@
     onStarMenu?: (email: Email, ev: MouseEvent) => void;
     /** A due reminder was marked done: the star goes. */
     onReminderDone?: (email: Email) => void;
+    /** Show the AI Draft button in the reply box; the text arrives through `insertAiDraft`. */
+    aiDraftEnabled?: boolean;
+    /** A draft is being generated; a press meanwhile is ignored. */
+    aiDraftBusy?: boolean;
+    onAiDraft?: (email: Email) => void;
   }
 
-  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored, onSetSenderPicture, onToggleStar, onStarMenu, onReminderDone }: Props = $props();
+  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored, onSetSenderPicture, onToggleStar, onStarMenu, onReminderDone, aiDraftEnabled = false, aiDraftBusy = false, onAiDraft }: Props = $props();
 
   // The sender whose avatar was clicked, waiting for the file picker.
   let pictureInput = $state<HTMLInputElement>(undefined!);
@@ -286,7 +291,9 @@
     const target = replyTarget;
     if (inConversation && target && !target.body && target.folder !== 'drafts' && target.id !== email?.id) untrack(() => onNeedBody?.(target));
   });
-  let canQuickReply = $derived(!!replyTarget && !!replyFrom && (!!replyText.trim() || (replyFormatted && /<img\b/i.test(replyHtml)))
+  // A sender flagged no-reply is not answered from here, as the command bar's Reply.
+  let replyBlocked = $derived(!!replyTarget?.noReply);
+  let canQuickReply = $derived(!!replyTarget && !!replyFrom && !replyBlocked && (!!replyText.trim() || (replyFormatted && /<img\b/i.test(replyHtml)))
     && (!!replyTarget.body || (replyTarget.id === email?.id && bodyFailed)));
 
   // "Larsen, Glenn" and "Glenn R. Larsen (Odal)" both answer to Glenn; an address alone to its local part.
@@ -309,7 +316,26 @@
     html: replyFormatted ? replyHtml : undefined,
   });
   function clearReply() {
-    replyHtml = ''; replyFiles = []; replyFormatted = false; askPlain = false;
+    replyHtml = ''; replyFiles = []; replyFormatted = false; askPlain = false; heldAiDraft = null;
+  }
+
+  // An AI draft for the reply box: it fills an empty box at once, and replaces typed text only after a confirm.
+  let heldAiDraft = $state<string | null>(null);
+  /** Put a generated draft (sanitised HTML) into the reply box, if it still answers `replyToId`. */
+  export function insertAiDraft(replyToId: string, html: string) {
+    if (replyTarget?.id !== replyToId) return;
+    if (replyText.trim()) { heldAiDraft = html; return; }
+    applyAiDraft(html);
+  }
+  function applyAiDraft(html: string) {
+    if (hasFormatting(html)) { replyHtml = html; replyFormatted = true; }
+    else { replyHtml = textToHtml(htmlToPlainText(html).trim()); replyFormatted = false; }
+    askPlain = false; heldAiDraft = null;
+    replyEditor?.focus();
+  }
+  function requestAiDraft() {
+    if (aiDraftBusy || !replyTarget) return;
+    onAiDraft?.(replyTarget);
   }
   function sendQuickReply() {
     if (!replyTarget || !canQuickReply) return;
@@ -1046,7 +1072,7 @@
                 variant="compact"
                 toolbar={replyFormatted}
                 plain={!replyFormatted}
-                placeholder={replyToName ? t('readingPane.replyToName', { name: replyToName }) : t('compose.reply')}
+                placeholder={replyBlocked ? t('commandBar.noReply') : replyToName ? t('readingPane.replyToName', { name: replyToName }) : t('compose.reply')}
                 ariaLabel={t('compose.reply')}
                 onFormatted={() => { replyFormatted = true; askPlain = false; }}
                 onkeydown={replyKeydown}
@@ -1058,6 +1084,13 @@
                 <span>{t('compose.removeFormattingAsk')}</span>
                 <button type="button" class="part-toggle" onclick={() => (askPlain = false)}>{t('common.cancel')}</button>
                 <button type="button" class="part-toggle" onclick={confirmPlain}>{t('compose.removeFormatting')}</button>
+              </div>
+            {/if}
+            {#if heldAiDraft !== null}
+              <div class="quick-reply-ask" role="alertdialog" aria-label={t('readingPane.aiDraftReplaceAsk')}>
+                <span>{t('readingPane.aiDraftReplaceAsk')}</span>
+                <button type="button" class="part-toggle" onclick={() => (heldAiDraft = null)}>{t('common.cancel')}</button>
+                <button type="button" class="part-toggle" onclick={() => applyAiDraft(heldAiDraft ?? '')}>{t('readingPane.aiDraftReplace')}</button>
               </div>
             {/if}
             {#if replyFiles.length > 0}
@@ -1086,9 +1119,14 @@
               <button type="button" class="quick-reply-icon" aria-label={t('readingPane.replyInFullEditor')} title={t('readingPane.replyInFullEditor')} onclick={openFullReply}>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" /></svg>
               </button>
+              {#if aiDraftEnabled && !replyBlocked}
+                <button type="button" class="quick-reply-icon" class:busy={aiDraftBusy} aria-busy={aiDraftBusy} aria-disabled={aiDraftBusy} aria-label={t('compose.aiDraft')} title={t('commandBar.aiDraft')} onclick={requestAiDraft}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9.5 3.25a.75.75 0 0 1 .71.51l1.06 3.14a4 4 0 0 0 2.5 2.5l3.14 1.06a.75.75 0 0 1 0 1.42l-3.14 1.06a4 4 0 0 0-2.5 2.5l-1.06 3.14a.75.75 0 0 1-1.42 0l-1.06-3.14a4 4 0 0 0-2.5-2.5L1.59 11.88a.75.75 0 0 1 0-1.42l3.14-1.06a4 4 0 0 0 2.5-2.5L8.29 3.76a.75.75 0 0 1 .71-.51m8 10.5a.75.75 0 0 1 .71.51l.49 1.45a2 2 0 0 0 1.24 1.24l1.45.49a.75.75 0 0 1 0 1.42l-1.45.49a2 2 0 0 0-1.24 1.24l-.49 1.45a.75.75 0 0 1-1.42 0l-.49-1.45a2 2 0 0 0-1.24-1.24l-1.45-.49a.75.75 0 0 1 0-1.42l1.45-.49a2 2 0 0 0 1.24-1.24l.49-1.45a.75.75 0 0 1 .71-.51"/></svg>
+                </button>
+              {/if}
               <span class="quick-reply-spacer"></span>
               <div class="quick-reply-split">
-                <button type="button" class="quick-reply-send" disabled={!canQuickReply} onclick={sendQuickReply}>{replyAll ? t('compose.replyAll') : t('compose.reply')}</button>
+                <button type="button" class="quick-reply-send" disabled={!canQuickReply} data-tooltip={replyBlocked ? t('commandBar.noReply') : undefined} onclick={sendQuickReply}>{replyAll ? t('compose.replyAll') : t('compose.reply')}</button>
                 <button type="button" class="quick-reply-send quick-reply-caret" aria-label={t('readingPane.replyChoice')} aria-haspopup="menu" aria-expanded={replyMenuOpen}
                   onclick={(e) => { e.stopPropagation(); fromMenuOpen = false; replyMenuOpen = !replyMenuOpen; }}>
                   <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
@@ -1738,6 +1776,15 @@
   .quick-reply-icon.active {
     background: var(--bg-hover);
     color: var(--accent-text, var(--accent));
+  }
+
+  .quick-reply-icon.busy {
+    color: var(--accent-text, var(--accent));
+    cursor: progress;
+  }
+
+  .quick-reply-icon.busy svg {
+    animation: spin 1.2s linear infinite;
   }
 
   .quick-reply-actions {

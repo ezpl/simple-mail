@@ -145,6 +145,8 @@
     "conversation": "대화",
     "conversationSummary": "메시지 {count}개 · 보냄 {sent} · 받음 {received} · {people}",
     "replyInFullEditor": "전체 편집기에서 답장",
+    "aiDraftReplaceAsk": "텍스트를 AI 초안으로 바꿀까요?",
+    "aiDraftReplace": "바꾸기",
     "toggleView": "보기 전환",
     "chatView": "채팅 보기",
     "classicView": "클래식 보기",

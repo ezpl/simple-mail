@@ -145,6 +145,8 @@
     "conversation": "スレッド",
     "conversationSummary": "{count} 件のメッセージ · 送信 {sent} · 受信 {received} · {people}",
     "replyInFullEditor": "フルエディターで返信",
+    "aiDraftReplaceAsk": "テキストを AI 下書きに置き換えますか?",
+    "aiDraftReplace": "置き換え",
     "toggleView": "表示を切り替え",
     "chatView": "チャット表示",
     "classicView": "クラシック表示",

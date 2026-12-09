@@ -145,6 +145,8 @@
     "conversation": "Unterhaltung",
     "conversationSummary": "{count} Nachrichten · {sent} gesendet · {received} empfangen · {people}",
     "replyInFullEditor": "Im vollständigen Editor antworten",
+    "aiDraftReplaceAsk": "Text durch den AI-Entwurf ersetzen?",
+    "aiDraftReplace": "Ersetzen",
     "toggleView": "Ansicht wechseln",
     "chatView": "Chatansicht",
     "classicView": "Klassische Ansicht",

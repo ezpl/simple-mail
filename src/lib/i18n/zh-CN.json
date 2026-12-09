@@ -145,6 +145,8 @@
     "conversation": "会话",
     "conversationSummary": "{count} 封邮件 · 已发送 {sent} · 已接收 {received} · {people}",
     "replyInFullEditor": "在完整编辑器中回复",
+    "aiDraftReplaceAsk": "用 AI 草稿替换文本？",
+    "aiDraftReplace": "替换",
     "toggleView": "切换视图",
     "chatView": "聊天视图",
     "classicView": "经典视图",

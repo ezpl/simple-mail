@@ -346,6 +346,8 @@
   /** The email the composer asked an AI reply for; its `mail:draft-generated`
    * is poured into that composer instead of opening a new draft. */
   let aiDraftComposerTarget: string | null = null;
+  /** The email the chat view's reply box asked an AI reply for; its draft goes into that box. */
+  let aiDraftReplyBoxTarget: string | null = null;
 
   // Settings state pushed to SettingsView via props. Initial values are
   // loaded once in onMount; subsequent changes arrive over settings:* events.
@@ -3440,14 +3442,23 @@
    * The text arrives asynchronously via `mail:draft-generated`
    * (applyDraftGeneratedEcho) and lands in the open composer. */
   function handleAiDraft() {
+    requestAiDraft(composeReplyTo, false);
+  }
+
+  /** The same request from the chat view's reply box; the text lands in that box. */
+  function handleReplyBoxAiDraft(email: Email) {
+    requestAiDraft(email, true);
+  }
+
+  function requestAiDraft(email: Email | null, replyBox: boolean) {
     const acct = activeAccount;
-    const email = composeReplyTo;
     if (!acct || !email || aiDraftLoading) return;
     aiDraftLoading = true;
-    aiDraftComposerTarget = email.id;
+    if (replyBox) aiDraftReplyBoxTarget = email.id; else aiDraftComposerTarget = email.id;
     fireAiDraftReply(acct.id, email.id).catch((err) => {
       aiDraftLoading = false;
       aiDraftComposerTarget = null;
+      aiDraftReplyBoxTarget = null;
       syncErrors = [...syncErrors, `${t('compose.aiDraftFailed')}: ${err}`];
     });
   }
@@ -3462,6 +3473,11 @@
     if (aiDraftComposerTarget !== null && ev.inReplyTo === aiDraftComposerTarget) {
       aiDraftComposerTarget = null;
       if (composeReplyTo?.id === ev.inReplyTo) composePaneRef?.insertAiDraft(ev.bodyHtml);
+      return;
+    }
+    if (aiDraftReplyBoxTarget !== null && ev.inReplyTo === aiDraftReplyBoxTarget) {
+      aiDraftReplyBoxTarget = null;
+      readingPaneRef?.insertAiDraft(ev.inReplyTo, sanitizeComposeHtml(ev.bodyHtml));
       return;
     }
     if (ev.accountId !== activeAccountId) return;
@@ -4290,7 +4306,7 @@
     const f = folders?.find((x) => x.id === id);
     return f ? folderDisplayName(f) : id;
   }
-  let readingPaneRef = $state<{ focus: () => void; scroll: (delta: number) => void; toggleHeaders: () => void; opensAsChat: (m: Email, conv: Email[]) => boolean } | null>(null);
+  let readingPaneRef = $state<{ focus: () => void; scroll: (delta: number) => void; toggleHeaders: () => void; opensAsChat: (m: Email, conv: Email[]) => boolean; insertAiDraft: (replyToId: string, html: string) => void } | null>(null);
   let composePaneRef = $state<{ focus: () => void; insertAiDraft: (html: string) => void } | null>(null);
   let titleBarRef = $state<{ focusSearch: () => void } | null>(null);
 
@@ -4569,7 +4585,7 @@
                   {/if}
                 </div>
               {/if}
-              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} onSetSenderPicture={setSenderPicture} onToggleStar={handleToggleStar} onStarMenu={openStarMenu} onReminderDone={removeStar} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} /></div>
+              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} onSetSenderPicture={setSenderPicture} onToggleStar={handleToggleStar} onStarMenu={openStarMenu} onReminderDone={removeStar} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} aiDraftEnabled={aiDraftAvailable} aiDraftBusy={aiDraftLoading} onAiDraft={handleReplyBoxAiDraft} /></div>
             </div>
           {/if}
         {:else if activeNav === 'calendar'}

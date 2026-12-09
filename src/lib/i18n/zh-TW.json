@@ -145,6 +145,8 @@
     "conversation": "交談",
     "conversationSummary": "{count} 封郵件 · 已傳送 {sent} · 已接收 {received} · {people}",
     "replyInFullEditor": "在完整編輯器中回覆",
+    "aiDraftReplaceAsk": "以 AI 草稿取代文字？",
+    "aiDraftReplace": "取代",
     "toggleView": "切換檢視",
     "chatView": "聊天檢視",
     "classicView": "傳統檢視",

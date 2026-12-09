@@ -145,6 +145,8 @@
     "conversation": "Conversación",
     "conversationSummary": "{count} mensajes · {sent} enviados · {received} recibidos · {people}",
     "replyInFullEditor": "Responder en el editor completo",
+    "aiDraftReplaceAsk": "¿Reemplazar el texto por el borrador con AI?",
+    "aiDraftReplace": "Reemplazar",
     "toggleView": "Cambiar vista",
     "chatView": "Vista de chat",
     "classicView": "Vista clásica",
