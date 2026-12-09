@@ -2215,7 +2215,7 @@
             </div>
           </section>
 
-          <CollapsibleSection title={t('settings.blockedTypes')} summary={t('settings.blockedTypesCount', { count: blockedTypes.list.length })} storageKey="settings-blocked-types">
+          <CollapsibleSection title={t('settings.blockedTypes')} summary={t('settings.blockedTypesCount', { count: blockedTypes.list.length })}>
             {#snippet actions()}
               <button class="btn btn-secondary btn-sm" onclick={restoreBlockedTypes}>{t('settings.blockedTypesRestore')}</button>
             {/snippet}
@@ -2231,7 +2231,7 @@
             </div>
           </CollapsibleSection>
 
-          <CollapsibleSection title={t('settings.remoteImages')} summary={t('settings.remoteImagesCount', { count: remoteImages.senders.length + remoteImages.domains.length })} storageKey="settings-remote-images">
+          <CollapsibleSection title={t('settings.remoteImages')} summary={t('settings.remoteImagesCount', { count: remoteImages.senders.length + remoteImages.domains.length })}>
             <p class="dav-description">{t('settings.remoteImagesDesc')}</p>
             <div class="detail-form">
               {#if remoteImages.senders.length > 0 || remoteImages.domains.length > 0}

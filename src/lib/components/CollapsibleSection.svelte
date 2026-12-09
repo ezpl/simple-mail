@@ -1,26 +1,22 @@
 <script lang="ts">
   // A settings section that folds away: a header row with an arrow, the title and a muted summary,
-  // collapsed by default. Open or closed is remembered on this PC only.
+  // collapsed each time it is shown.
   import type { Snippet } from 'svelte';
 
   interface Props {
     title: string;
     summary?: string;
-    /** Key the open state is remembered under on this PC. */
-    storageKey: string;
     /** Small controls at the right of the header, such as a restore button. */
     actions?: Snippet;
     children: Snippet;
   }
 
-  let { title, summary = '', storageKey, actions, children }: Props = $props();
+  let { title, summary = '', actions, children }: Props = $props();
 
-  const key = () => `collapsible:${storageKey}`;
-  let open = $state(localStorage.getItem(key()) === 'open');
+  let open = $state(false);
 
   function toggle() {
     open = !open;
-    localStorage.setItem(key(), open ? 'open' : 'closed');
   }
 </script>
 
