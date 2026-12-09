@@ -239,6 +239,7 @@
   },
   "settings": {
     "general": "常规",
+    "localisation": "区域和语言",
     "appearance": "外观",
     "storage": "存储",
     "storageDescription": "分配用于存储已下载邮件正文的磁盘空间。启用每个账户的离线下载需要先设置此项。",

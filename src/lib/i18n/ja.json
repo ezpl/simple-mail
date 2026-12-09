@@ -239,6 +239,7 @@
   },
   "settings": {
     "general": "一般",
+    "localisation": "地域と言語",
     "appearance": "外観",
     "storage": "ストレージ",
     "storageDescription": "ダウンロードしたメールの本文を保存するディスク容量を割り当てます。アカウントごとのオフラインダウンロードを有効にするために必要です。",

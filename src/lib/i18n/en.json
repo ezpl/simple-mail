@@ -239,6 +239,7 @@
   },
   "settings": {
     "general": "General",
+    "localisation": "Localisation",
     "appearance": "Appearance",
     "storage": "Storage",
     "storageDescription": "Allocate disk space for storing downloaded email bodies. Required to enable per-account offline download.",

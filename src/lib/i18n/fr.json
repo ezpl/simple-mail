@@ -239,6 +239,7 @@
   },
   "settings": {
     "general": "Général",
+    "localisation": "Localisation",
     "appearance": "Apparence",
     "storage": "Stockage",
     "storageDescription": "Réservez de l'espace disque pour stocker les messages téléchargés. Requis pour activer le téléchargement hors ligne par compte.",

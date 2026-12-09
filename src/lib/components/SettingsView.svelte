@@ -131,7 +131,7 @@
     onReorderAccounts?.(reordered.map(a => a.id));
   }
 
-  let selectedTab = $state<'general' | 'accounts' | 'sync-server' | 'ai' | 'settings-sync'>('general');
+  let selectedTab = $state<'general' | 'mail' | 'localisation' | 'accounts' | 'sync-server' | 'ai' | 'settings-sync'>('general');
   let didInitTab = false;
 
   // ── Account selection & form ──
@@ -1030,13 +1030,13 @@
   let settingsPanelEl = $state<HTMLDivElement | null>(null);
 
   type NavItem =
-    | { kind: 'tab'; tab: 'general' | 'sync-server' | 'ai' }
+    | { kind: 'tab'; tab: 'general' | 'mail' | 'localisation' | 'sync-server' | 'ai' }
     | { kind: 'account'; accountId: string }
     | { kind: 'add-account' };
 
   let navOrder = $derived.by<NavItem[]>(() => {
     const items: NavItem[] = [];
-    if (!requireAccount) items.push({ kind: 'tab', tab: 'general' });
+    if (!requireAccount) items.push({ kind: 'tab', tab: 'general' }, { kind: 'tab', tab: 'mail' }, { kind: 'tab', tab: 'localisation' });
     for (const a of accounts) items.push({ kind: 'account', accountId: a.id });
     items.push({ kind: 'add-account' });
     if (!requireAccount) items.push({ kind: 'tab', tab: 'sync-server' });
@@ -1045,7 +1045,7 @@
   });
 
   function navIndexOfCurrent(): number {
-    if (selectedTab === 'general') return navOrder.findIndex(i => i.kind === 'tab' && i.tab === 'general');
+    if (selectedTab === 'general' || selectedTab === 'mail' || selectedTab === 'localisation') return navOrder.findIndex(i => i.kind === 'tab' && i.tab === selectedTab);
     if (selectedTab === 'sync-server') return navOrder.findIndex(i => i.kind === 'tab' && i.tab === 'sync-server');
     if (selectedTab === 'ai') return navOrder.findIndex(i => i.kind === 'tab' && i.tab === 'ai');
     if (showAddForm) return navOrder.findIndex(i => i.kind === 'add-account');
@@ -1080,7 +1080,7 @@
       saveAiConfig();
       return;
     }
-    if (modCtrl && keyS && selectedTab !== 'general' && selectedTab !== 'ai') {
+    if (modCtrl && keyS && (selectedTab === 'accounts' || selectedTab === 'sync-server' || selectedTab === 'settings-sync')) {
       e.preventDefault();
       saveFromHeader();
       return;
@@ -1615,6 +1615,28 @@
           </svg>
           {t('settings.general')}
         </button>
+        <button
+          class="settings-nav-item"
+          class:selected={selectedTab === 'mail'}
+          tabindex="-1"
+          onclick={() => { selectedTab = 'mail'; }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3 7l9 6 9-6" />
+          </svg>
+          {t('settings.mail')}
+        </button>
+        <button
+          class="settings-nav-item"
+          class:selected={selectedTab === 'localisation'}
+          tabindex="-1"
+          onclick={() => { selectedTab = 'localisation'; }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
+          </svg>
+          {t('settings.localisation')}
+        </button>
       {/if}
       <button
         class="settings-nav-item"
@@ -1740,6 +1762,10 @@
         <h3 class="settings-content-title">
           {#if selectedTab === 'general'}
             {t('settings.general')}
+          {:else if selectedTab === 'mail'}
+            {t('settings.mail')}
+          {:else if selectedTab === 'localisation'}
+            {t('settings.localisation')}
           {:else if selectedTab === 'sync-server'}
             {t('settings.localSyncServer')}
           {:else if selectedTab === 'ai'}
@@ -1829,6 +1855,172 @@
       <div class="settings-content-body">
         {#if selectedTab === 'general'}
           <div class="settings-tab-general">
+          <!-- ── Appearance (theme + accent color) ── -->
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.appearance')}</h4>
+            <div class="theme-picker">
+              <button
+                class="theme-option"
+                class:selected={theme === 'light'}
+                onclick={() => onChangeTheme('light')}
+              >
+                <div class="theme-preview light-preview">
+                  <div class="tp-sidebar"></div>
+                  <div class="tp-content">
+                    <div class="tp-line"></div>
+                    <div class="tp-line short"></div>
+                  </div>
+                </div>
+                <span class="theme-label">{t('settings.light')}</span>
+              </button>
+              <button
+                class="theme-option"
+                class:selected={theme === 'dark'}
+                onclick={() => onChangeTheme('dark')}
+              >
+                <div class="theme-preview dark-preview">
+                  <div class="tp-sidebar"></div>
+                  <div class="tp-content">
+                    <div class="tp-line"></div>
+                    <div class="tp-line short"></div>
+                  </div>
+                </div>
+                <span class="theme-label">{t('settings.dark')}</span>
+              </button>
+              <button
+                class="theme-option"
+                class:selected={theme === 'system'}
+                onclick={() => onChangeTheme('system')}
+              >
+                <div class="theme-preview system-preview">
+                  <div class="system-half-light">
+                    <div class="tp-sidebar"></div>
+                    <div class="tp-content">
+                      <div class="tp-line"></div>
+                      <div class="tp-line short"></div>
+                    </div>
+                  </div>
+                  <div class="system-half-dark">
+                    <div class="tp-content">
+                      <div class="tp-line"></div>
+                      <div class="tp-line short"></div>
+                    </div>
+                  </div>
+                </div>
+                <span class="theme-label">{t('settings.system')}</span>
+              </button>
+            </div>
+
+            <div class="settings-section-spacer"></div>
+            
+            <div class="accent-row">
+              <span class="form-label">{t('settings.colorTheme')}</span>
+              <button
+                type="button"
+                class="color-swatch-btn"
+                style="background: {accentSwatch(accentPreset(accentColor))}"
+                aria-label={t('settings.colorTheme')}
+                aria-haspopup="true"
+                aria-expanded={colorPickerOpen === 'accent'}
+                onclick={(e) => openColorPicker('accent', e, 3, 'below')}
+              ></button>
+              {#if colorPickerOpen === 'accent'}
+                <div class="color-picker-popup accent-popup" style="top:{colorPickerPos.top}px;left:{colorPickerPos.left}px">
+                  {#each ACCENT_PRESETS as c (c.id)}
+                    {@const label = t(`settings.${c.labelKey}`)}
+                    <button
+                      type="button"
+                      class="color-picker-cell"
+                      class:selected={accentColor === c.id}
+                      style="background: {accentSwatch(c)}"
+                      aria-label={label}
+                      data-tooltip={label}
+                      onclick={() => { onChangeAccentColor(c.id); colorPickerOpen = null; }}
+                    ></button>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          </section>
+
+          {#if appVersion}
+            <p class="app-version">{t('settings.version')} {appVersion}</p>
+          {/if}
+          </div>
+
+        {:else if selectedTab === 'mail'}
+          <div class="settings-tab-general">
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.mail')}</h4>
+            <div class="detail-form">
+              <div class="form-row toggle-row">
+                <button
+                  type="button"
+                  class="toggle-switch"
+                  class:on={mailView.threaded}
+                  aria-pressed={mailView.threaded}
+                  aria-label={t('settings.threadView')}
+                  onclick={() => setThreaded(!mailView.threaded)}
+                >
+                  <span class="toggle-knob"></span>
+                </button>
+                <span class="form-label toggle-label">{t('settings.threadView')}</span>
+              </div>
+              <div class="form-row">
+                <span class="form-label">{t('settings.conversationOrder')}</span>
+                <div class="form-select">
+                  <Select
+                    value={mailView.order}
+                    options={[
+                      { value: 'newestFirst', label: t('settings.newestAtTop') },
+                      { value: 'newestLast', label: t('settings.newestAtBottom') },
+                    ]}
+                    ariaLabel={t('settings.conversationOrder')}
+                    onchange={(v) => setConversationOrder(v as ConversationOrder)}
+                  />
+                </div>
+              </div>
+              <div class="form-row">
+                <span class="form-label">{t('sendDelay.delay')}</span>
+                <div class="form-select">
+                  <Select
+                    value={String(sendDelay.seconds ?? 0)}
+                    options={SEND_DELAY_CHOICES.map((s) => ({ value: String(s), label: s === 0 ? t('sendDelay.off') : t('sendDelay.seconds', { seconds: s }) }))}
+                    ariaLabel={t('sendDelay.delay')}
+                    onchange={(v) => setSendDelay(Number(v))}
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.remoteImages')}</h4>
+            <p class="dav-description">{t('settings.remoteImagesDesc')}</p>
+            <div class="detail-form">
+              {#if remoteImages.senders.length > 0 || remoteImages.domains.length > 0}
+                <div class="dav-users-list">
+                  {#each remoteImages.senders as sender (sender)}
+                    <div class="dav-user-row">
+                      <span class="dav-user-email">{sender}</span>
+                      <span class="dav-user-account">{t('settings.remoteImagesSender')}</span>
+                      <button class="btn btn-danger btn-sm" onclick={() => forgetSender(sender)}>{t('common.remove')}</button>
+                    </div>
+                  {/each}
+                  {#each remoteImages.domains as domain (domain)}
+                    <div class="dav-user-row">
+                      <span class="dav-user-email">{domain}</span>
+                      <span class="dav-user-account">{t('settings.remoteImagesDomain')}</span>
+                      <button class="btn btn-danger btn-sm" onclick={() => forgetDomain(domain)}>{t('common.remove')}</button>
+                    </div>
+                  {/each}
+                </div>
+              {:else}
+                <p class="dav-no-users">{t('settings.remoteImagesNone')}</p>
+              {/if}
+            </div>
+          </section>
+
           <!-- ── Storage (top section) ── -->
           <section class="settings-section">
             <h4 class="section-title">{t('settings.storage')}</h4>
@@ -1936,95 +2128,10 @@
               {/if}
             {/if}
           </section>
+          </div>
 
-          <!-- ── Appearance (theme + accent color) ── -->
-          <section class="settings-section">
-            <h4 class="section-title">{t('settings.appearance')}</h4>
-            <div class="theme-picker">
-              <button
-                class="theme-option"
-                class:selected={theme === 'light'}
-                onclick={() => onChangeTheme('light')}
-              >
-                <div class="theme-preview light-preview">
-                  <div class="tp-sidebar"></div>
-                  <div class="tp-content">
-                    <div class="tp-line"></div>
-                    <div class="tp-line short"></div>
-                  </div>
-                </div>
-                <span class="theme-label">{t('settings.light')}</span>
-              </button>
-              <button
-                class="theme-option"
-                class:selected={theme === 'dark'}
-                onclick={() => onChangeTheme('dark')}
-              >
-                <div class="theme-preview dark-preview">
-                  <div class="tp-sidebar"></div>
-                  <div class="tp-content">
-                    <div class="tp-line"></div>
-                    <div class="tp-line short"></div>
-                  </div>
-                </div>
-                <span class="theme-label">{t('settings.dark')}</span>
-              </button>
-              <button
-                class="theme-option"
-                class:selected={theme === 'system'}
-                onclick={() => onChangeTheme('system')}
-              >
-                <div class="theme-preview system-preview">
-                  <div class="system-half-light">
-                    <div class="tp-sidebar"></div>
-                    <div class="tp-content">
-                      <div class="tp-line"></div>
-                      <div class="tp-line short"></div>
-                    </div>
-                  </div>
-                  <div class="system-half-dark">
-                    <div class="tp-content">
-                      <div class="tp-line"></div>
-                      <div class="tp-line short"></div>
-                    </div>
-                  </div>
-                </div>
-                <span class="theme-label">{t('settings.system')}</span>
-              </button>
-            </div>
-
-            <div class="settings-section-spacer"></div>
-            
-            <div class="accent-row">
-              <span class="form-label">{t('settings.colorTheme')}</span>
-              <button
-                type="button"
-                class="color-swatch-btn"
-                style="background: {accentSwatch(accentPreset(accentColor))}"
-                aria-label={t('settings.colorTheme')}
-                aria-haspopup="true"
-                aria-expanded={colorPickerOpen === 'accent'}
-                onclick={(e) => openColorPicker('accent', e, 3, 'below')}
-              ></button>
-              {#if colorPickerOpen === 'accent'}
-                <div class="color-picker-popup accent-popup" style="top:{colorPickerPos.top}px;left:{colorPickerPos.left}px">
-                  {#each ACCENT_PRESETS as c (c.id)}
-                    {@const label = t(`settings.${c.labelKey}`)}
-                    <button
-                      type="button"
-                      class="color-picker-cell"
-                      class:selected={accentColor === c.id}
-                      style="background: {accentSwatch(c)}"
-                      aria-label={label}
-                      data-tooltip={label}
-                      onclick={() => { onChangeAccentColor(c.id); colorPickerOpen = null; }}
-                    ></button>
-                  {/each}
-                </div>
-              {/if}
-            </div>
-          </section>
-
+        {:else if selectedTab === 'localisation'}
+          <div class="settings-tab-general">
           <!-- ── Language Section ── -->
           <section class="settings-section">
             <h4 class="section-title">{t('settings.language')}</h4>
@@ -2070,77 +2177,6 @@
             </div>
           </section>
 
-          <section class="settings-section">
-            <h4 class="section-title">{t('settings.mail')}</h4>
-            <div class="detail-form">
-              <div class="form-row toggle-row">
-                <button
-                  type="button"
-                  class="toggle-switch"
-                  class:on={mailView.threaded}
-                  aria-pressed={mailView.threaded}
-                  aria-label={t('settings.threadView')}
-                  onclick={() => setThreaded(!mailView.threaded)}
-                >
-                  <span class="toggle-knob"></span>
-                </button>
-                <span class="form-label toggle-label">{t('settings.threadView')}</span>
-              </div>
-              <div class="form-row">
-                <span class="form-label">{t('settings.conversationOrder')}</span>
-                <div class="form-select">
-                  <Select
-                    value={mailView.order}
-                    options={[
-                      { value: 'newestFirst', label: t('settings.newestAtTop') },
-                      { value: 'newestLast', label: t('settings.newestAtBottom') },
-                    ]}
-                    ariaLabel={t('settings.conversationOrder')}
-                    onchange={(v) => setConversationOrder(v as ConversationOrder)}
-                  />
-                </div>
-              </div>
-              <div class="form-row">
-                <span class="form-label">{t('sendDelay.delay')}</span>
-                <div class="form-select">
-                  <Select
-                    value={String(sendDelay.seconds ?? 0)}
-                    options={SEND_DELAY_CHOICES.map((s) => ({ value: String(s), label: s === 0 ? t('sendDelay.off') : t('sendDelay.seconds', { seconds: s }) }))}
-                    ariaLabel={t('sendDelay.delay')}
-                    onchange={(v) => setSendDelay(Number(v))}
-                  />
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section class="settings-section">
-            <h4 class="section-title">{t('settings.remoteImages')}</h4>
-            <p class="dav-description">{t('settings.remoteImagesDesc')}</p>
-            <div class="detail-form">
-              {#if remoteImages.senders.length > 0 || remoteImages.domains.length > 0}
-                <div class="dav-users-list">
-                  {#each remoteImages.senders as sender (sender)}
-                    <div class="dav-user-row">
-                      <span class="dav-user-email">{sender}</span>
-                      <span class="dav-user-account">{t('settings.remoteImagesSender')}</span>
-                      <button class="btn btn-danger btn-sm" onclick={() => forgetSender(sender)}>{t('common.remove')}</button>
-                    </div>
-                  {/each}
-                  {#each remoteImages.domains as domain (domain)}
-                    <div class="dav-user-row">
-                      <span class="dav-user-email">{domain}</span>
-                      <span class="dav-user-account">{t('settings.remoteImagesDomain')}</span>
-                      <button class="btn btn-danger btn-sm" onclick={() => forgetDomain(domain)}>{t('common.remove')}</button>
-                    </div>
-                  {/each}
-                </div>
-              {:else}
-                <p class="dav-no-users">{t('settings.remoteImagesNone')}</p>
-              {/if}
-            </div>
-          </section>
-
           {#snippet regionalRow(key: 'dateFormat' | 'hour12' | 'firstDay' | 'firstWeek', label: string)}
             <div class="form-row">
               <span class="form-label">{label}</span>
@@ -2157,10 +2193,6 @@
               </div>
             </div>
           {/snippet}
-
-          {#if appVersion}
-            <p class="app-version">{t('settings.version')} {appVersion}</p>
-          {/if}
           </div>
 
         {:else if selectedTab === 'sync-server'}

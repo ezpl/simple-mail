@@ -239,6 +239,7 @@
   },
   "settings": {
     "general": "General",
+    "localisation": "Localización",
     "appearance": "Apariencia",
     "storage": "Almacenamiento",
     "storageDescription": "Asigne espacio en disco para almacenar cuerpos de correo descargados. Requerido para habilitar la descarga sin conexión por cuenta.",

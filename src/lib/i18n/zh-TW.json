@@ -239,6 +239,7 @@
   },
   "settings": {
     "general": "一般",
+    "localisation": "地區和語言",
     "appearance": "外觀",
     "storage": "儲存空間",
     "storageDescription": "配置用於儲存已下載郵件內文的磁碟空間。啟用每個帳戶的離線下載需要先設定此項。",

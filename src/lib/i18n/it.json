@@ -239,6 +239,7 @@
   },
   "settings": {
     "general": "Generale",
+    "localisation": "Localizzazione",
     "appearance": "Aspetto",
     "storage": "Archiviazione",
     "storageDescription": "Assegna spazio su disco per memorizzare i corpi dei messaggi scaricati. Necessario per abilitare il download offline per account.",

@@ -239,6 +239,7 @@
   },
   "settings": {
     "general": "Allgemein",
+    "localisation": "Lokalisierung",
     "appearance": "Darstellung",
     "storage": "Speicher",
     "storageDescription": "Legen Sie Speicherplatz zum Ablegen heruntergeladener Nachrichteninhalte fest. Erforderlich, um den Offline-Download pro Konto zu aktivieren.",
