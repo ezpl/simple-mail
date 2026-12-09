@@ -1555,7 +1555,7 @@
   function handleCreateSyncProfile() {
     if (syncNew.passphrase !== syncNew.repeat) { syncError = t('settingsSync.passphraseMismatch'); return; }
     void syncAction(async () => {
-      await createSyncProfile(syncNew.name, syncNew.passphrase, syncNew.accountIds, syncNew.carrier);
+      await createSyncProfile(syncNew.name.trim() || t('settingsSync.namePlaceholder'), syncNew.passphrase, syncNew.accountIds, syncNew.carrier);
       syncNew = { name: '', passphrase: '', repeat: '', accountIds: [], carrier: '' };
       await runSettingsSync();
     });
@@ -2318,7 +2318,7 @@
               <p class="dav-description">{t('settingsSync.carrierHint')}</p>
               <div>
                 <button class="btn btn-primary btn-sm" onclick={handleCreateSyncProfile}
-                  disabled={syncBusy || !syncNew.name.trim() || !syncNew.passphrase || syncNew.accountIds.length === 0}>{t('settingsSync.create')}</button>
+                  disabled={syncBusy || !syncNew.passphrase || syncNew.accountIds.length === 0}>{t('settingsSync.create')}</button>
               </div>
             </div>
           </section>
