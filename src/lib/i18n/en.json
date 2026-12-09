@@ -201,7 +201,7 @@
     "insertEmoji": "Insert emoji",
     "codeLanguage": "Language",
     "plainText": "Plain text",
-    "formatCode": "Format code (Ctrl+Alt+F)",
+    "formatCode": "Format code (Shift+Alt+F)",
     "formatUnavailable": "Formatting is not available for this language",
     "formatFailed": "Not formatted: the code has errors",
     "strikethrough": "Strikethrough",

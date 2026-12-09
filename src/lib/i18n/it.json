@@ -201,7 +201,7 @@
     "insertEmoji": "Inserisci emoji",
     "codeLanguage": "Linguaggio",
     "plainText": "Testo normale",
-    "formatCode": "Formatta codice (Ctrl+Alt+F)",
+    "formatCode": "Formatta codice (Shift+Alt+F)",
     "formatUnavailable": "Formattazione non disponibile per questo linguaggio",
     "formatFailed": "Non formattato: il codice contiene errori",
     "strikethrough": "Barrato",

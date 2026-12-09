@@ -313,13 +313,16 @@
     const r = caretRange();
     if (!r) return;
 
-    if (mod && e.altKey && e.key.toLowerCase() === 'f') {
+    // Shift+Alt+F or Ctrl+Alt+F formats the code block. Matched on the physical key: with Shift or
+    // AltGr (Ctrl+Alt on Norwegian and other layouts) the key's character is not "f".
+    if (e.code === 'KeyF' && e.altKey && e.shiftKey !== mod) {
       const pre = closestIn(r.startContainer, 'pre');
       if (pre) {
         e.preventDefault();
+        e.stopPropagation();
         void formatBlockCode(pre);
+        return;
       }
-      return;
     }
 
     if (e.key === 'Enter' && !mod && !e.shiftKey && !e.altKey) {

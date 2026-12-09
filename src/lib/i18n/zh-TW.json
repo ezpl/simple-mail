@@ -201,7 +201,7 @@
     "insertEmoji": "插入表情符號",
     "codeLanguage": "語言",
     "plainText": "純文字",
-    "formatCode": "格式化程式碼 (Ctrl+Alt+F)",
+    "formatCode": "格式化程式碼 (Shift+Alt+F)",
     "formatUnavailable": "此語言無法格式化",
     "formatFailed": "未格式化: 程式碼有錯誤",
     "strikethrough": "刪除線",

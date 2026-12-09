@@ -771,7 +771,7 @@
       }
 
       // ── Find: Ctrl+F ──
-      if (mod && e.key === 'f' && !e.shiftKey) { e.preventDefault(); prevSearchFocus = { focusedPane, calInnerPane, selectedEmailId, selectedContactId, activeNav }; titleBarRef?.focusSearch(); return; }
+      if (mod && e.key === 'f' && !e.shiftKey && !e.altKey) { e.preventDefault(); prevSearchFocus = { focusedPane, calInnerPane, selectedEmailId, selectedContactId, activeNav }; titleBarRef?.focusSearch(); return; }
 
       // ── Print: Ctrl+P ──
       if (mod && e.key === 'p') { e.preventDefault(); handlePrint(); return; }

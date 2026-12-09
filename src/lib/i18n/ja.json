@@ -201,7 +201,7 @@
     "insertEmoji": "絵文字を挿入",
     "codeLanguage": "言語",
     "plainText": "プレーンテキスト",
-    "formatCode": "コードを整形 (Ctrl+Alt+F)",
+    "formatCode": "コードを整形 (Shift+Alt+F)",
     "formatUnavailable": "この言語は整形できません",
     "formatFailed": "整形できません: コードにエラーがあります",
     "strikethrough": "取り消し線",
