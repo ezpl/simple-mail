@@ -1967,6 +1967,11 @@ pub(crate) fn strip_html_tags(html: &str) -> String {
                     .collect();
                 let is_self_closing = tag_buf.trim_end().ends_with('/');
 
+                // A line break or block boundary separates words: "Hei<br>Da" reads "Hei Da".
+                if !skip_verbatim && hidden_stack.is_empty() && is_break_tag(&name) {
+                    out.push(' ');
+                }
+
                 if !name.is_empty() {
                     if is_closing {
                         // Pop the innermost matching hidden element.
@@ -2001,6 +2006,17 @@ fn is_hidden_tag(tag_lower: &str) -> bool {
         || normalized.contains("mso-hide:all")
         || normalized.contains("hidden=\"true\"")
         || normalized.contains("hidden=true")
+}
+
+/// Elements whose start or end separates the text around them.
+fn is_break_tag(name: &str) -> bool {
+    matches!(name, "br" | "p" | "div" | "li" | "tr" | "td" | "th" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote")
+}
+
+/// The list preview of a stored HTML body, or None when it holds no visible text.
+pub(crate) fn preview_of_html(html: &str) -> Option<String> {
+    let cleaned = clean_preview(&strip_html_tags(html));
+    has_visible_text(&cleaned).then_some(cleaned)
 }
 
 /// Collapse whitespace and truncate to ~200 chars for the message list.

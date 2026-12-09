@@ -672,6 +672,9 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     // prefetch re-fetches them with the improved extractor.
     migrate_clear_spacer_previews(conn);
 
+    // Previews joined lines without a space ("HeiDa"); rebuild them from stored bodies.
+    migrate_space_preview_line_breaks(conn);
+
     // Normalize double-escaped IMAP quoted-string labels stored before the
     // unescape fix.
     migrate_normalize_escaped_labels(conn);
@@ -886,6 +889,31 @@ fn migrate_normalize_escaped_labels(conn: &Connection) {
         "INSERT OR REPLACE INTO settings (key, value) VALUES ('labels_unescape_normalized', '1')",
         [],
     ).ok();
+}
+
+/// One-time, per PC: rebuild the previews of messages with a stored body, so line breaks and block
+/// boundaries read as spaces. Messages without a stored body keep their preview.
+fn migrate_space_preview_line_breaks(conn: &Connection) {
+    const FLAG: &str = "preview_line_breaks_spaced";
+    if conn.query_row("SELECT value FROM settings WHERE key = ?1", [FLAG], |r| r.get::<_, String>(0)).is_ok_and(|v| v == "1") {
+        return;
+    }
+    let rows: Vec<(String, String, String)> = conn
+        .prepare("SELECT id, body, preview FROM emails WHERE body != '' AND preview != ''")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap_or_default();
+    let mut changed = 0usize;
+    for (id, body, old) in rows {
+        if let Some(new) = crate::imap_client::preview_of_html(&body) {
+            if new != old && conn.execute("UPDATE emails SET preview = ?1 WHERE id = ?2", rusqlite::params![new, id]).is_ok() {
+                changed += 1;
+            }
+        }
+    }
+    log::info!("migrate_space_preview_line_breaks: rebuilt {} preview(s)", changed);
+    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, '1')", [FLAG]).ok();
 }
 
 /// One-time: clear cached preview strings that contain fewer than three

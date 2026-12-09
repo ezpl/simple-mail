@@ -3172,7 +3172,9 @@
    *  document: an element of the live one loads its images and runs handlers
    *  even while detached. */
   function stripHtmlPreview(html: string): string {
-    const doc = new DOMParser().parseFromString(html, 'text/html');
+    // A line break or block boundary separates words: "Hei<br>Da" reads "Hei Da".
+    const spaced = html.replace(/<\/?(br|p|div|li|tr|td|th|h[1-6]|blockquote)\b[^>]*>/gi, '$& ');
+    const doc = new DOMParser().parseFromString(spaced, 'text/html');
     return (doc.body.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 150);
   }
 

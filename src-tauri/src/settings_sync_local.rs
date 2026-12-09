@@ -18,7 +18,7 @@ const PC_ID_KEY: &str = "settings_sync_pc_id";
 const PER_PC_SETTINGS: &[&str] = &[
     "schema_version", "storage_quota_bytes", "passwords_encrypted", "cid_bodies_cleared",
     "calendar_refetched_for_organiser", "attachment_rows_relisted", "contacts_multivalue_migrated",
-    "gmail_all_mail_repaired", "spacer_previews_cleared", "labels_unescape_normalized",
+    "gmail_all_mail_repaired", "spacer_previews_cleared", "labels_unescape_normalized", "preview_line_breaks_spaced",
     "logins_extracted", "placeholder_calendars_dropped", "winmail_bodies_cleared", "lastAccountId", "lastFolder",
     "tasks.selectedList", "tasks.showCompleted",
     // Whole-window zoom depends on this PC's screen; message-text zoom travels.
