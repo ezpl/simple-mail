@@ -3,7 +3,10 @@
   import { untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import type { Email } from '$lib/types';
-  import { formatFullDate, formatRegional, formatTime } from '$lib/utils';
+  import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
+  import { formatDate, formatFullDate, formatRegional, formatTime } from '$lib/utils';
+  import { learnedSignature, refreshLearnedSignature } from '$lib/learnedSignatures.svelte';
+  import { replySubject, type QuickReplyOptions } from '$lib/replyBody';
   import { isCalendarAttachment, shouldForceSaveAs } from '$lib/utils/attachments';
   import { ensureReadableTextColors } from '$lib/readableColors';
   import { buildMailDocument, hasRemoteContent, isHtmlDocument, unwrapHtmlDocument } from '$lib/emailBody';
@@ -50,16 +53,22 @@
     /** A conversation message without its body came into view. */
     onNeedBody?: (email: Email) => void;
     /** Send the typed text as a reply to the message. */
-    onQuickReply?: (email: Email, text: string) => void;
-    /** Continue the reply, typed text included, in the full composer. */
-    onFullReply?: (email: Email, text: string) => void;
+    onQuickReply?: (email: Email, text: string, options: QuickReplyOptions) => void;
+    /** Continue the reply, typed text and files included, in the full composer. */
+    onFullReply?: (email: Email, text: string, options: QuickReplyOptions) => void;
     /** Leave the mailing list the message came from; resolves once done. */
     onUnsubscribe?: (email: Email) => Promise<boolean>;
     /** Reverse the conversation order (a stored setting). */
     onToggleOrder?: () => void;
+    /** The stored view choice: conversations the user has written in read as a chat. */
+    chatView?: boolean;
+    /** The view was switched on a conversation; the choice is remembered. */
+    onToggleView?: (chat: boolean) => void;
+    /** The accounts a reply can be sent from, the active one first. */
+    sendAccounts?: { id: string; email: string }[];
   }
 
-  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder }: Props = $props();
+  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [] }: Props = $props();
 
   // Messages whose list was left this session; their link goes.
   let unsubscribedIds = $state(new Set<string>());
@@ -85,10 +94,23 @@
     }
   }
 
-  let orderedConversation = $derived(conversation.length > 1 ? (newestFirst ? [...conversation].reverse() : conversation) : []);
-  let inConversation = $derived(!!email && orderedConversation.some((m) => m.id === email.id));
-
   const isOwn = (m: Email) => ownAddresses.includes(m.from.email.toLowerCase());
+
+  // A conversation reads as a chat when the user has written in it and the stored choice is chat;
+  // the view toggle overrides that per conversation for this session and becomes the stored choice.
+  let thread = $derived(conversation.length > 1 ? conversation : []);
+  let isThread = $derived(!!email && thread.some((m) => m.id === email.id));
+  let conversationKey = $derived(thread.map((m) => m.id).sort()[0] ?? '');
+  const viewChoice = new SvelteMap<string, boolean>();
+  let chatOn = $derived(isThread && (viewChoice.get(conversationKey) ?? (chatView && thread.some(isOwn))));
+  function toggleView() {
+    const next = !chatOn;
+    viewChoice.set(conversationKey, next);
+    onToggleView?.(next);
+  }
+
+  let orderedConversation = $derived(chatOn ? (newestFirst ? [...thread].reverse() : thread) : []);
+  let inConversation = $derived(chatOn);
   const senderName = (m: Email) => m.from.name || m.from.email;
   const recipientNames = (m: Email) => [...m.to, ...(m.cc ?? [])].map((r) => r.name || r.email).join(', ');
   let summary = $derived.by(() => {
@@ -158,24 +180,85 @@
     untrack(() => scrollEl?.querySelector<HTMLElement>(`[data-card-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' }));
   });
 
-  // ── Quick reply ──
+  // Each sender's signature is learned from their stored mail, again whenever a newer message shows up.
+  $effect(() => {
+    if (!inConversation) return;
+    const newest = new Map<string, string>();
+    for (const m of thread) newest.set(m.from.email.toLowerCase(), `${m.id}:${m.body ? 1 : 0}`);
+    untrack(() => { for (const [address, key] of newest) refreshLearnedSignature(address, key); });
+  });
+  const senderOf = (m: Email) => ({ name: m.from.name, email: m.from.email });
+
+  // ── Reply box: answers the newest message ──
   let replyText = $state('');
-  let conversationKey = $derived(orderedConversation.map((m) => m.id).sort()[0] ?? '');
+  let replyAll = $state(true);
+  let replyFiles = $state<QuickReplyOptions['attachments']>([]);
+  let replyMenuOpen = $state(false);
+  let fromMenuOpen = $state(false);
+  let replyAccountId = $state('');
   $effect(() => {
     void conversationKey;
-    untrack(() => (replyText = ''));
+    untrack(() => { replyText = ''; replyFiles = []; replyAll = true; replyMenuOpen = false; fromMenuOpen = false; });
   });
-  let canQuickReply = $derived(!!email && !!replyText.trim() && (!!email.body || bodyFailed));
+  let replyTarget = $derived(thread.length ? thread[thread.length - 1] : null);
+  let replyFrom = $derived(sendAccounts.find((a) => a.id === replyAccountId) ?? sendAccounts[0] ?? null);
+  // The newest message's body is quoted in the reply, so it is fetched even when out of view.
+  $effect(() => {
+    const target = replyTarget;
+    if (inConversation && target && !target.body && target.folder !== 'drafts' && target.id !== email?.id) untrack(() => onNeedBody?.(target));
+  });
+  let canQuickReply = $derived(!!replyTarget && !!replyFrom && !!replyText.trim()
+    && (!!replyTarget.body || (replyTarget.id === email?.id && bodyFailed)));
+
+  // "Larsen, Glenn" and "Glenn R. Larsen (Odal)" both answer to Glenn; an address alone to its local part.
+  function firstName(c: { name: string; email: string }): string {
+    const name = c.name.replace(/\([^)]*\)|\[[^\]]*\]|["']/g, ' ').trim();
+    const comma = /^[^,]+,\s*(\S+)/.exec(name);
+    const first = comma ? comma[1] : name.split(/\s+/)[0];
+    return first && !first.includes('@') ? first : c.email.split('@')[0];
+  }
+  let replyToName = $derived.by(() => {
+    const m = replyTarget;
+    if (!m) return '';
+    const person = isOwn(m) ? [...m.to, ...(m.cc ?? [])].find((r) => !ownAddresses.includes(r.email.toLowerCase())) : m.from;
+    return person ? firstName(person) : '';
+  });
+  let lastReplyAt = $derived(replyTarget ? formatDate(new Date(replyTarget.date)) : '');
+
+  const replyOptions = (): QuickReplyOptions => ({ all: replyAll, accountId: replyFrom?.id ?? '', attachments: replyFiles });
   function sendQuickReply() {
-    if (!email || !canQuickReply) return;
-    onQuickReply?.(email, replyText.trim());
-    replyText = '';
+    if (!replyTarget || !canQuickReply) return;
+    onQuickReply?.(replyTarget, replyText.trim(), replyOptions());
+    replyText = ''; replyFiles = [];
   }
   function openFullReply() {
-    if (!email) return;
-    onFullReply?.(email, replyText.trim());
-    replyText = '';
+    if (!replyTarget) return;
+    onFullReply?.(replyTarget, replyText.trim(), replyOptions());
+    replyText = ''; replyFiles = [];
   }
+  async function attachReplyFiles() {
+    try {
+      const picked = await openFileDialog({ multiple: true, title: t('compose.attachFiles') });
+      const paths = !picked ? [] : Array.isArray(picked) ? picked : [picked];
+      const added = paths.filter((p) => p && !replyFiles.some((f) => f.path === p))
+        .map((p) => ({ name: p.split(/[\\/]/).pop() ?? p, path: p, size: 0 }));
+      if (added.length) replyFiles = [...replyFiles, ...added];
+    } catch (e) {
+      console.error('File picker error:', e);
+    }
+  }
+
+  $effect(() => {
+    if (!replyMenuOpen && !fromMenuOpen) return;
+    const close = () => { replyMenuOpen = false; fromMenuOpen = false; };
+    const onEsc = (ev: KeyboardEvent) => { if (ev.key === 'Escape') close(); };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onEsc);
+    };
+  });
 
   // While the invitation card is shown, the open message's raw .ics parts are not listed as attachments.
   const listedAttachments = (m: Email) =>
@@ -378,6 +461,15 @@
   </div>
 {/snippet}
 
+{#snippet viewToggle()}
+  <button type="button" class="order-toggle" title={t('readingPane.toggleView')} aria-label={t('readingPane.toggleView')} aria-pressed={chatOn} onclick={toggleView}>
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      {#if chatOn}<path d="M21 12a8 8 0 01-11.6 7.1L4 20l1-4.6A8 8 0 1121 12z" />{:else}<path d="M4 6h16M4 12h16M4 18h10" />{/if}
+    </svg>
+    {chatOn ? t('readingPane.chatView') : t('readingPane.classicView')}
+  </button>
+{/snippet}
+
 {#snippet allHeaders(m: Email)}
   <table class="all-headers">
     <tbody>
@@ -527,23 +619,84 @@
     <div class="email-content" class:pane-focused={focused}>
       {#snippet quickReply()}
         <div class="quick-reply" class:at-top={newestFirst}>
-          <textarea
-            class="quick-reply-text"
-            rows="2"
-            bind:value={replyText}
-            placeholder={t('compose.reply')}
-            aria-label={t('compose.reply')}
-            onkeydown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendQuickReply(); } }}
-          ></textarea>
-          <div class="quick-reply-actions">
-            <button type="button" class="quick-reply-full" onclick={openFullReply}>{t('readingPane.openFullConversation')}</button>
-            <button type="button" class="quick-reply-send" disabled={!canQuickReply} onclick={sendQuickReply}>{t('compose.replyAll')}</button>
+          <div class="quick-reply-stats">
+            <span>{thread.length - 1 === 1 ? t('readingPane.replyCountOne') : t('readingPane.replyCount', { count: thread.length - 1 })}</span>
+            {#if lastReplyAt}<span>{t('readingPane.lastReply', { time: lastReplyAt })}</span>{/if}
+          </div>
+          <div class="quick-reply-box">
+            <div class="quick-reply-head">
+              {#if replyTarget}<span class="quick-reply-subject">{replySubject(replyTarget)}</span>{/if}
+              {#if replyFrom}
+                <div class="quick-reply-from">
+                  {#if sendAccounts.length > 1}
+                    <button type="button" class="quick-reply-from-btn" aria-label={t('readingPane.sendFrom')} aria-haspopup="menu" aria-expanded={fromMenuOpen}
+                      onclick={(e) => { e.stopPropagation(); replyMenuOpen = false; fromMenuOpen = !fromMenuOpen; }}>
+                      {t('readingPane.replyFrom', { address: replyFrom.email })}
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
+                    </button>
+                    {#if fromMenuOpen}
+                      <div class="quick-reply-menu" role="menu">
+                        {#each sendAccounts as a (a.id)}
+                          <button type="button" role="menuitemradio" aria-checked={a.id === replyFrom.id} class="attach-menu-item" onclick={() => { replyAccountId = a.id; fromMenuOpen = false; }}>{a.email}</button>
+                        {/each}
+                      </div>
+                    {/if}
+                  {:else}
+                    <span>{t('readingPane.replyFrom', { address: replyFrom.email })}</span>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+            <textarea
+              class="quick-reply-text"
+              rows="2"
+              bind:value={replyText}
+              placeholder={replyToName ? t('readingPane.replyToName', { name: replyToName }) : t('compose.reply')}
+              aria-label={t('compose.reply')}
+              onkeydown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendQuickReply(); } }}
+            ></textarea>
+            {#if replyFiles.length > 0}
+              <div class="attachments">
+                {#each replyFiles as f (f.path)}
+                  <span class="attachment-chip" data-tooltip={f.path}>
+                    <span class="attachment-name">{f.name}</span>
+                    <button type="button" class="quick-reply-icon" aria-label={t('compose.removeAttachment', { name: f.name })} title={t('compose.removeAttachment', { name: f.name })}
+                      onclick={() => (replyFiles = replyFiles.filter((x) => x.path !== f.path))}>
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                    </button>
+                  </span>
+                {/each}
+              </div>
+            {/if}
+            <div class="quick-reply-actions">
+              <button type="button" class="quick-reply-icon" aria-label={t('compose.attachFiles')} title={t('compose.attachFiles')} onclick={attachReplyFiles}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+              </button>
+              <button type="button" class="quick-reply-icon" aria-label={t('readingPane.replyInFullEditor')} title={t('readingPane.replyInFullEditor')} onclick={openFullReply}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" /></svg>
+              </button>
+              <span class="quick-reply-spacer"></span>
+              <div class="quick-reply-split">
+                <button type="button" class="quick-reply-send" disabled={!canQuickReply} onclick={sendQuickReply}>{replyAll ? t('compose.replyAll') : t('compose.reply')}</button>
+                <button type="button" class="quick-reply-send quick-reply-caret" aria-label={t('readingPane.replyChoice')} aria-haspopup="menu" aria-expanded={replyMenuOpen}
+                  onclick={(e) => { e.stopPropagation(); fromMenuOpen = false; replyMenuOpen = !replyMenuOpen; }}>
+                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
+                </button>
+                {#if replyMenuOpen}
+                  <div class="quick-reply-menu quick-reply-menu-end" role="menu">
+                    <button type="button" role="menuitemradio" aria-checked={replyAll} class="attach-menu-item" onclick={() => { replyAll = true; replyMenuOpen = false; }}>{t('compose.replyAll')}</button>
+                    <button type="button" role="menuitemradio" aria-checked={!replyAll} class="attach-menu-item" onclick={() => { replyAll = false; replyMenuOpen = false; }}>{t('compose.reply')}</button>
+                  </div>
+                {/if}
+              </div>
+            </div>
           </div>
         </div>
       {/snippet}
       <div class="conversation-top">
         <div class="conversation-summary-row">
           <div class="conversation-summary">{summary}</div>
+          {@render viewToggle()}
           {#if onToggleOrder}
             <button type="button" class="order-toggle" onclick={onToggleOrder}>
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -560,7 +713,8 @@
         {#each orderedConversation as m (m.id)}
           {@const own = isOwn(m)}
           {@const open = m.id === email.id}
-          {@const parts = m.body ? splitBody(m.body, m.from.name) : null}
+          {@const learned = learnedSignature(m.from.email)}
+          {@const parts = m.body ? splitBody(m.body, senderOf(m), learned) : null}
           {@const stripped = !!parts && (parts.quoted !== '' || parts.signature !== '')}
           {@const shown = showFor(m.id)}
           <article class="message-card" class:sent={own} class:received={!own} class:open use:watchCard={m.id} style="--contact-colour: {contactColour(m.from.email)}" aria-current={open}>
@@ -596,7 +750,7 @@
             {#if m.body && parts}
               <div class="card-body" class:inverted={darkMode}>
                 <MailBodyFrame
-                  html={bodySrcdoc(stripped ? visibleBody(m.body, shown, m.from.name) : m.body, remoteAllowedOn(m))}
+                  html={bodySrcdoc(stripped ? visibleBody(m.body, shown, senderOf(m), learned) : m.body, remoteAllowedOn(m))}
                   {darkMode}
                   onFocus={() => onFocus?.()}
                   onHoverLink={(href) => (hoveredLink = href)}
@@ -635,6 +789,12 @@
     <div class="email-content" class:pane-focused={focused}>
       <!-- Header -->
       <div class="email-header">
+        {#if isThread}
+          <div class="conversation-summary-row">
+            <span class="conversation-summary"></span>
+            {@render viewToggle()}
+          </div>
+        {/if}
         {@render subjectRow(email)}
 
         {#if showAllHeaders}
@@ -944,48 +1104,149 @@
     border-bottom: 1px solid var(--border-light);
   }
 
+  .quick-reply-stats {
+    display: flex;
+    gap: 12px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .quick-reply-box {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-primary);
+  }
+
+  .quick-reply-box:focus-within {
+    border-color: var(--accent);
+  }
+
+  .quick-reply-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .quick-reply-subject {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-primary);
+  }
+
+  .quick-reply-from {
+    position: relative;
+    flex-shrink: 0;
+  }
+
+  .quick-reply-from-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .quick-reply-from-btn:hover {
+    color: var(--text-primary);
+  }
+
+  .quick-reply-menu {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    z-index: 20;
+    min-width: 180px;
+    padding: 4px 0;
+    background: var(--bg-primary);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  }
+
+  .quick-reply.at-top .quick-reply-menu-end,
+  .quick-reply-menu-end {
+    left: auto;
+    right: 0;
+  }
+
+  .quick-reply:not(.at-top) .quick-reply-menu {
+    top: auto;
+    bottom: 100%;
+  }
+
   .quick-reply-text {
     width: 100%;
     resize: vertical;
     min-height: 40px;
     max-height: 200px;
-    padding: 8px 10px;
+    padding: 2px 0;
     font: inherit;
     font-size: 13px;
     color: var(--text-primary);
-    background: var(--bg-primary);
-    border: 1px solid var(--border);
-    border-radius: 8px;
+    background: transparent;
+    border: none;
   }
 
   .quick-reply-text:focus {
     outline: none;
-    border-color: var(--accent);
   }
 
   .quick-reply-actions {
     display: flex;
-    justify-content: flex-end;
-    gap: 8px;
+    align-items: center;
+    gap: 4px;
   }
 
-  .quick-reply-full,
+  .quick-reply-spacer {
+    flex: 1;
+  }
+
+  .quick-reply-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px;
+    border-radius: 6px;
+    color: var(--text-secondary);
+  }
+
+  .quick-reply-icon:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .quick-reply-split {
+    position: relative;
+    display: inline-flex;
+  }
+
   .quick-reply-send {
     padding: 5px 12px;
     font-size: 12px;
     border-radius: 6px;
-    border: 1px solid var(--border);
-    color: var(--text-primary);
-  }
-
-  .quick-reply-full:hover {
-    background: var(--bg-hover);
-  }
-
-  .quick-reply-send {
-    border-color: var(--accent);
+    border: 1px solid var(--accent);
     background: var(--accent);
     color: var(--text-on-accent, white);
+  }
+
+  .quick-reply-split .quick-reply-send:first-child {
+    border-radius: 6px 0 0 6px;
+  }
+
+  .quick-reply-send.quick-reply-caret {
+    padding: 5px 6px;
+    border-radius: 0 6px 6px 0;
+    border-left-color: color-mix(in srgb, var(--text-on-accent, white) 40%, var(--accent));
   }
 
   .quick-reply-send:disabled {
@@ -995,6 +1256,7 @@
 
   @media print {
     .conversation-top,
+    .conversation-summary-row,
     .quick-reply,
     .message-card:not(.open) {
       display: none !important;

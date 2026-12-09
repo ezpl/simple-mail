@@ -169,7 +169,7 @@
   import { parseSearchQuery, emailMatchesQuery, buildSearchText } from '$lib/searchQuery';
   import { retainBody, releaseBody } from '$lib/bodyRetention';
   import { groupThreads } from '$lib/threading';
-  import { mailView, loadMailView, setConversationOrder, FLAT_FOLDERS } from '$lib/mailView.svelte';
+  import { mailView, loadMailView, setConversationOrder, setConversationView, FLAT_FOLDERS } from '$lib/mailView.svelte';
   import { sendDelay, loadSendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
   import { loadRemoteImages, applyRemoteImagesSetting } from '$lib/remoteImages.svelte';
   import { openMailWindow, openMailArg, launchMailArg } from '$lib/mailWindow';
@@ -179,7 +179,7 @@
   import { startBenchIfConfigured, installBenchConsole } from '$lib/bench';
   import { ensureReadableTextColors } from '$lib/readableColors';
   import { sanitizeComposeHtml } from '$lib/sanitizeHtml';
-  import { replyAllRecipients, replySubject, signatureBlock, buildQuotedBody, textToHtml } from '$lib/replyBody';
+  import { replyRecipients, replySubject, signatureBlock, buildQuotedBody, textToHtml, type QuickReplyOptions } from '$lib/replyBody';
   import { cancellationApplies } from '$lib/meetingCancel';
   import { applyAccent, DEFAULT_ACCENT_ID } from '$lib/theme';
   import { setLocale, detectLocale, locale, LANGUAGE_NAMES, t } from '$lib/i18n/index.svelte';
@@ -2028,32 +2028,43 @@
     });
   }
 
-  /** The reply to all a quick reply sends: the typed text above the signature and the quoted original. */
-  function quickReplyDraft(target: Email, text: string): ComposeDraft {
-    const { to, cc } = replyAllRecipients(target, loginAddresses);
+  /** What the reply box sends: the typed text above the sending account's signature and the quoted original. */
+  function quickReplyDraft(target: Email, text: string, options: QuickReplyOptions): ComposeDraft {
+    const { to, cc } = replyRecipients(target, loginAddresses, options.all);
+    const account = accounts.find((a) => a.id === options.accountId) ?? activeAccount;
     return {
       to: to.map((r) => r.display).join('; '), cc: cc.map((r) => r.display).join('; '), bcc: '',
       subject: replySubject(target),
-      body: `${textToHtml(text)}<br>${signatureBlock(activeAccount?.signature ?? '')}${buildQuotedBody(target)}`,
-      showCc: cc.length > 0, showBcc: false, attachments: [],
+      body: `${textToHtml(text)}<br>${signatureBlock(account?.signature ?? '')}${buildQuotedBody(target)}`,
+      showCc: cc.length > 0, showBcc: false, attachments: [...options.attachments],
     };
   }
 
-  async function handleQuickReply(target: Email, text: string) {
-    const accountId = activeAccountId;
+  // The accounts a reply can go out from: those delivered to the active login, the active one first.
+  let sendAccounts = $derived.by(() => {
+    const login = activeAccount?.loginId ?? activeAccountId;
+    return accounts.filter((a) => (a.loginId ?? a.id) === login)
+      .sort((a, b) => Number(b.id === activeAccountId) - Number(a.id === activeAccountId))
+      .map((a) => ({ id: a.id, email: a.email }));
+  });
+
+  async function handleQuickReply(target: Email, text: string, options: QuickReplyOptions) {
+    const accountId = options.accountId || activeAccountId;
     if (!accountId) return;
-    const draft = quickReplyDraft(target, text);
-    const { to, cc } = replyAllRecipients(target, loginAddresses);
+    const draft = quickReplyDraft(target, text, options);
+    const { to, cc } = replyRecipients(target, loginAddresses, options.all);
+    if (to.length + cc.length === 0) return;
     // The first send asks once whether to hold messages back for a moment.
     if (sendDelay.seconds === null) setSendDelay(await askSendDelay());
     const delay = sendDelay.seconds ?? 0;
     const outbound: OutboundEmail = {
       to: to.map((r) => r.email), cc: cc.map((r) => r.email), bcc: [],
-      subject: draft.subject, bodyHtml: draft.body, attachments: [],
+      subject: draft.subject, bodyHtml: draft.body,
+      attachments: options.attachments.map((a) => ({ name: a.name, path: a.path })),
       replyToEmailId: target.id,
     };
     undoMail = null; dismissToast();
-    if (delay > 0) void startDelayedSend(accountId, outbound, delay, { draft, mode: 'replyAll', replyTo: target });
+    if (delay > 0) void startDelayedSend(accountId, outbound, delay, { draft, mode: options.all ? 'replyAll' : 'reply', replyTo: target });
     else fireSendEmail(accountId, outbound);
     setTimeout(() => void refreshOutbox(), 300);
   }
@@ -2073,12 +2084,12 @@
   }
 
   /** Continue a quick reply in the full composer, the typed text kept. */
-  function handleFullReply(target: Email, text: string) {
+  function handleFullReply(target: Email, text: string, options: QuickReplyOptions) {
     activeDraftId = createDraftEmail();
     composeAutoFocus = true;
-    composeMode = 'replyAll';
+    composeMode = options.all ? 'replyAll' : 'reply';
     composeReplyTo = target;
-    composeDraft = quickReplyDraft(target, text);
+    composeDraft = quickReplyDraft(target, text, options);
     focusedPane = 'compose';
   }
 
@@ -4187,7 +4198,7 @@
                   {/if}
                 </div>
               {/if}
-              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} /></div>
+              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} /></div>
             </div>
           {/if}
         {:else if activeNav === 'calendar'}

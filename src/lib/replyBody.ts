@@ -62,3 +62,18 @@ export function replyAllRecipients(email: Email, own: string[]): { to: ReplyReci
     .map(chip);
   return { to, cc };
 }
+
+/** Who a reply goes to: everyone (`all`), or the sender alone — for the user's own message, its
+ *  recipients. The user's own addresses are never among them. */
+export function replyRecipients(email: Email, own: string[], all: boolean): { to: ReplyRecipient[]; cc: ReplyRecipient[] } {
+  if (all) return replyAllRecipients(email, own);
+  const { to } = replyAllRecipients(email, own);
+  return { to, cc: [] };
+}
+
+/** What the reply box sends besides its text: to whom, from which account, with which files. */
+export interface QuickReplyOptions {
+  all: boolean;
+  accountId: string;
+  attachments: { name: string; path: string; size: number }[];
+}
