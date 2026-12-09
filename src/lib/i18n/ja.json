@@ -808,7 +808,7 @@
   "tasks": {
     "title": "タスク",
     "allTasks": "すべてのタスク",
-    "lists": "タスク リスト",
+    "listsShown": "表示するリスト",
     "noLists": "タスク リストはまだありません。タスク リストはアカウントの CalDAV サーバーから取得されます。",
     "newTask": "新しいタスク",
     "showCompleted": "完了したタスクを表示",

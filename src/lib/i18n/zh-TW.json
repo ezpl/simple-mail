@@ -808,7 +808,7 @@
   "tasks": {
     "title": "工作",
     "allTasks": "所有工作",
-    "lists": "工作清單",
+    "listsShown": "顯示的清單",
     "noLists": "還沒有工作清單。工作清單來自帳戶的 CalDAV 伺服器。",
     "newTask": "新增工作",
     "showCompleted": "顯示已完成的工作",

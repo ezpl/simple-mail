@@ -808,7 +808,7 @@
   "tasks": {
     "title": "할 일",
     "allTasks": "모든 할 일",
-    "lists": "할 일 목록",
+    "listsShown": "표시할 목록",
     "noLists": "아직 할 일 목록이 없습니다. 할 일 목록은 계정의 CalDAV 서버에서 가져옵니다.",
     "newTask": "새 할 일",
     "showCompleted": "완료된 할 일 표시",

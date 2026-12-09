@@ -808,7 +808,7 @@
   "tasks": {
     "title": "Aufgaben",
     "allTasks": "Alle Aufgaben",
-    "lists": "Aufgabenlisten",
+    "listsShown": "Angezeigte Listen",
     "noLists": "Noch keine Aufgabenlisten. Aufgabenlisten kommen vom CalDAV-Server des Kontos.",
     "newTask": "Neue Aufgabe",
     "showCompleted": "Erledigte Aufgaben anzeigen",

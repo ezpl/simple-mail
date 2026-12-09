@@ -808,7 +808,7 @@
   "tasks": {
     "title": "Tasks",
     "allTasks": "All tasks",
-    "lists": "Task lists",
+    "listsShown": "Lists shown",
     "noLists": "No task lists yet. Task lists come from the account's CalDAV server.",
     "newTask": "New task",
     "showCompleted": "Show completed tasks",

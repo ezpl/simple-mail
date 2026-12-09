@@ -808,7 +808,7 @@
   "tasks": {
     "title": "任务",
     "allTasks": "所有任务",
-    "lists": "任务列表",
+    "listsShown": "显示的列表",
     "noLists": "还没有任务列表。任务列表来自帐户的 CalDAV 服务器。",
     "newTask": "新建任务",
     "showCompleted": "显示已完成的任务",

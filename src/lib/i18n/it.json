@@ -808,7 +808,7 @@
   "tasks": {
     "title": "Attività",
     "allTasks": "Tutte le attività",
-    "lists": "Elenchi di attività",
+    "listsShown": "Elenchi mostrati",
     "noLists": "Ancora nessun elenco di attività. Gli elenchi di attività arrivano dal server CalDAV dell’account.",
     "newTask": "Nuova attività",
     "showCompleted": "Mostra le attività completate",

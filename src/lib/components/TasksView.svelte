@@ -159,12 +159,12 @@
     <h2 class="tasks-nav-title">{t('tasks.title')}</h2>
     <button class="tasks-nav-item" class:selected={currentList === ''} tabindex="-1" onclick={() => selectList('')}>{t('tasks.allTasks')}</button>
     {#if lists.length > 0}
-      <span class="tasks-nav-heading">{t('tasks.lists')}</span>
+      <span class="tasks-nav-heading">{t('tasks.listsShown')}</span>
     {/if}
     {#each lists as list (list.url)}
       <div class="tasks-nav-list" class:selected={currentList === list.url}>
-        <button class="tasks-list-dot" style="--dot: {list.color}" class:hidden-list={!list.visible} aria-pressed={list.visible}
-          aria-label={list.name} data-tooltip={list.name} onclick={() => onToggleList(list)}></button>
+        <button type="button" class="toggle-switch" class:on={list.visible} style="--toggle-color: {list.color}" aria-pressed={list.visible}
+          aria-label={t('calendar.toggle', { name: list.name })} onclick={() => onToggleList(list)}><span class="toggle-knob"></span></button>
         <button class="tasks-nav-item" class:hidden-list={!list.visible} tabindex="-1" onclick={() => selectList(list.url)}>{list.name}</button>
       </div>
     {/each}
@@ -314,15 +314,33 @@
   }
   .tasks-nav-list .tasks-nav-item { flex: 1; min-width: 0; }
   .tasks-nav-list .tasks-nav-item.hidden-list { color: var(--text-tertiary); }
-  .tasks-list-dot {
+  /* The same switch as the calendar filter in CalendarView, in the list's colour. */
+  .toggle-switch {
+    position: relative;
+    width: 32px;
+    height: 18px;
+    border-radius: 9px;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+    background: var(--border);
+    flex-shrink: 0;
+    transition: background 0.15s;
+    outline: none;
+  }
+  .toggle-switch.on { background: var(--toggle-color, var(--accent)); }
+  .toggle-knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
     width: 14px;
     height: 14px;
-    flex-shrink: 0;
-    border-radius: 3px;
-    border: 2px solid var(--dot);
-    background: var(--dot);
+    border-radius: 50%;
+    background: white;
+    transition: transform 0.15s;
+    pointer-events: none;
   }
-  .tasks-list-dot.hidden-list { background: transparent; }
+  .toggle-switch.on .toggle-knob { transform: translateX(14px); }
   .tasks-nav-options {
     margin-top: auto;
     display: flex;
