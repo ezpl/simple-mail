@@ -638,7 +638,7 @@
     {#each blocks as b (b.el)}
       {@const formattable = canFormat(b.lang)}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="code-tools" style="top:{b.top - 11}px; right:{b.right + 8}px"
+      <div class="code-tools" style="top:{b.top + 5}px; right:{b.right + 6}px"
         onmousedown={(e) => { if (!(e.target instanceof HTMLSelectElement)) e.preventDefault(); }}>
         {#if blockMessage?.el === b.el}<span class="code-message" role="status">{blockMessage.text}</span>{/if}
         <select class="code-lang" aria-label={t('compose.codeLanguage')} value={b.lang} onchange={(e) => setLanguage(b.el, (e.currentTarget as HTMLSelectElement).value)}>
@@ -647,10 +647,7 @@
         </select>
         <button type="button" class="code-format" aria-disabled={!formattable}
           title={formattable ? t('compose.formatCode') : t('compose.formatUnavailable')}
-          aria-label={formattable ? t('compose.formatCode') : t('compose.formatUnavailable')}
-          onclick={() => { if (formattable) void formatBlockCode(b.el); }}>
-          <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M2 3.5a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5m2 3a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 0 1h-9a.5.5 0 0 1-.5-.5m0 3a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 0 1h-9a.5.5 0 0 1-.5-.5m-2 3a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5"/></svg>
-        </button>
+          onclick={() => { if (formattable) void formatBlockCode(b.el); }}>{t('compose.formatButton')}</button>
       </div>
     {/each}
   </div>
@@ -817,46 +814,49 @@
     padding: 0 24px;
   }
 
-  /* A code block's language label (a dropdown) and format button, over its top right corner. */
+  /* A code block's header row: language dropdown and Format button, inside the block's top edge.
+     The room for it is editor-only padding; the sent block keeps its inline padding. */
+  .rich-body :global(pre) {
+    padding-top: 38px !important;
+  }
+
   .code-tools {
     position: absolute;
     z-index: 2;
     display: flex;
     align-items: center;
-    gap: 2px;
-    padding: 1px 2px;
+    gap: 6px;
+    font-size: 13px;
+  }
+
+  .code-lang,
+  .code-format {
+    height: 26px;
+    padding: 0 8px;
+    font-size: 13px;
+    color: var(--text-primary);
     background: var(--bg-primary);
-    border: 1px solid var(--border-light);
+    border: 1px solid var(--border);
     border-radius: 4px;
-    font-size: 11px;
   }
 
   .code-lang {
-    font-size: 11px;
-    color: var(--text-secondary);
-    background: transparent;
-    border: none;
-    outline: none;
     cursor: pointer;
   }
 
-  .code-format {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 18px;
-    height: 18px;
-    border-radius: 3px;
-    color: var(--text-secondary);
+  .code-lang:focus-visible,
+  .code-format:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
 
   .code-format:hover:not([aria-disabled="true"]) {
     background: var(--bg-hover);
-    color: var(--text-primary);
   }
 
   .code-format[aria-disabled="true"] {
-    opacity: 0.4;
+    color: var(--text-secondary);
+    opacity: 0.6;
     cursor: default;
   }
 

@@ -202,6 +202,7 @@
     "codeLanguage": "Lenguaje",
     "plainText": "Texto sin formato",
     "formatCode": "Formatear código (Shift+Alt+F)",
+    "formatButton": "Formatear",
     "formatUnavailable": "No hay formato disponible para este lenguaje",
     "formatFailed": "Sin formatear: el código tiene errores",
     "strikethrough": "Tachado",

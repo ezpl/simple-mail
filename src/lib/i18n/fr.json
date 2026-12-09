@@ -202,6 +202,7 @@
     "codeLanguage": "Langage",
     "plainText": "Texte brut",
     "formatCode": "Mettre en forme le code (Shift+Alt+F)",
+    "formatButton": "Formater",
     "formatUnavailable": "Mise en forme indisponible pour ce langage",
     "formatFailed": "Non mis en forme : le code contient des erreurs",
     "strikethrough": "Barré",

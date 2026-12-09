@@ -202,6 +202,7 @@
     "codeLanguage": "Sprache",
     "plainText": "Nur Text",
     "formatCode": "Code formatieren (Umschalt+Alt+F)",
+    "formatButton": "Formatieren",
     "formatUnavailable": "Für diese Sprache gibt es keine Formatierung",
     "formatFailed": "Nicht formatiert: Der Code enthält Fehler",
     "strikethrough": "Durchgestrichen",

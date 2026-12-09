@@ -202,6 +202,7 @@
     "codeLanguage": "언어",
     "plainText": "일반 텍스트",
     "formatCode": "코드 서식 지정 (Shift+Alt+F)",
+    "formatButton": "서식",
     "formatUnavailable": "이 언어는 서식을 지정할 수 없습니다",
     "formatFailed": "서식 지정 안 됨: 코드에 오류가 있습니다",
     "strikethrough": "취소선",

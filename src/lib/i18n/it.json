@@ -202,6 +202,7 @@
     "codeLanguage": "Linguaggio",
     "plainText": "Testo normale",
     "formatCode": "Formatta codice (Shift+Alt+F)",
+    "formatButton": "Formatta",
     "formatUnavailable": "Formattazione non disponibile per questo linguaggio",
     "formatFailed": "Non formattato: il codice contiene errori",
     "strikethrough": "Barrato",

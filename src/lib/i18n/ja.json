@@ -202,6 +202,7 @@
     "codeLanguage": "言語",
     "plainText": "プレーンテキスト",
     "formatCode": "コードを整形 (Shift+Alt+F)",
+    "formatButton": "整形",
     "formatUnavailable": "この言語は整形できません",
     "formatFailed": "整形できません: コードにエラーがあります",
     "strikethrough": "取り消し線",

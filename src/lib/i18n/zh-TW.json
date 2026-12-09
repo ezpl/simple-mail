@@ -202,6 +202,7 @@
     "codeLanguage": "語言",
     "plainText": "純文字",
     "formatCode": "格式化程式碼 (Shift+Alt+F)",
+    "formatButton": "格式化",
     "formatUnavailable": "此語言無法格式化",
     "formatFailed": "未格式化: 程式碼有錯誤",
     "strikethrough": "刪除線",
