@@ -25,6 +25,8 @@
     onDeleteFolder?: (id: string) => void;
     /** Messages dragged from the list were dropped on a folder. */
     onDropMessages?: (folderId: string) => void;
+    /** Mark every message in the folder read. */
+    onMarkFolderRead?: (id: string) => void;
   }
 
   let {
@@ -42,6 +44,7 @@
     onMoveFolder,
     onDeleteFolder,
     onDropMessages,
+    onMarkFolderRead,
   }: Props = $props();
 
   /** Drag payload types: a folder of this pane, or messages from the list. */
@@ -249,6 +252,11 @@
 
   function closeMenu() {
     menu = null;
+  }
+
+  function doMarkRead(folderId: string) {
+    closeMenu();
+    onMarkFolderRead?.(folderId);
   }
 
   function doCreateFolder(parent: string) {
@@ -475,6 +483,9 @@
           <button class="menu-item menu-item-shortcut" onclick={() => doCreateFolder(folderId)}>
             <span>{t('folders.newFolder')}</span><span class="menu-shortcut">Ctrl+Shift+N</span>
           </button>
+        {/if}
+        {#if folderId !== 'outbox'}
+          <button class="menu-item" disabled={(unreadCounts[folderId] ?? 0) === 0} onclick={() => doMarkRead(folderId)}>{t('readingPane.markAllRead')}</button>
         {/if}
         {#if isOwn(folderId)}
           <button class="menu-item" onclick={() => startRename(folderId)}>{t('folders.rename')}</button>
@@ -747,6 +758,12 @@
 
   .menu-item:hover {
     background: var(--bg-hover);
+  }
+
+  .menu-item:disabled {
+    opacity: 0.45;
+    cursor: default;
+    background: none;
   }
 
   .menu-item-shortcut {

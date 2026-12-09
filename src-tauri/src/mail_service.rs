@@ -1145,6 +1145,50 @@ pub async fn set_read_many(db: &Arc<Mutex<Connection>>, account_id: &str, ids: &
     result
 }
 
+/// Every message in one folder marked read (subfolders not included): the local rows at once, then
+/// the server's unseen set in one command. When the server refuses, the local rows go back to unread.
+pub async fn mark_folder_read(db: &Arc<Mutex<Connection>>, account_id: &str, folder: &str) -> Result<(), String> {
+    if folder == "outbox" {
+        return Ok(());
+    }
+    let (settings, ids) = {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        let (login, settings) = settings_of(&conn, account_id)?;
+        let mut stmt = conn
+            .prepare("SELECT id FROM emails WHERE account_id = ?1 AND folder = ?2 AND is_read = 0")
+            .map_err(|e| e.to_string())?;
+        let ids: Vec<String> = stmt
+            .query_map(rusqlite::params![login, folder], |r| r.get(0))
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| r.ok())
+            .collect();
+        for id in &ids {
+            conn.execute("UPDATE emails SET is_read = 1 WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
+        }
+        (settings, ids)
+    };
+    let Some(settings) = settings else { return Ok(()) };
+    let outcome: Result<(), String> = async {
+        let mut s = imap_client::connect(&settings).await.map_err(|e| format!("{e:#}"))?;
+        let remote = imap_client::list_folders(&mut s, &settings.folder_roles).await.map_err(|e| format!("{e:#}"))?;
+        let r = match remote.iter().find(|(_, l)| l == folder) {
+            Some((name, _)) => imap_client::mark_folder_seen(&mut s, name).await.map_err(|e| format!("{e:#}")),
+            None => Err(format!("folder {folder} not found on the server")),
+        };
+        let _ = s.logout().await;
+        r
+    }
+    .await;
+    if outcome.is_err() {
+        if let Ok(conn) = db.lock() {
+            for id in &ids {
+                let _ = conn.execute("UPDATE emails SET is_read = 0 WHERE id = ?1", [id]);
+            }
+        }
+    }
+    outcome
+}
+
 #[cfg(test)]
 mod batch_tests {
     /// Mail already in Deleted, or a delete asked to be permanent, goes for good and so needs a confirmation.

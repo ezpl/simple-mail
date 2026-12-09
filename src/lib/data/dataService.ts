@@ -1177,6 +1177,13 @@ export async function deleteEmails(accountId: string, emailIds: string[], perman
 }
 
 /** Mark many messages read or unread with one server command per folder. */
+/** Every message in one folder marked read, on the server with one command. Rejects when the server refuses. */
+export async function markFolderRead(accountId: string, folder: string): Promise<void> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) return;
+  await inv('mark_folder_read', { accountId, folder });
+}
+
 export async function setReadMany(accountId: string, emailIds: string[], read: boolean): Promise<void> {
   const inv = await getInvoke();
   if (!isTauri() || !inv) return;

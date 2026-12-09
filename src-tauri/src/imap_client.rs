@@ -1127,6 +1127,17 @@ pub async fn set_flags(
     Ok(())
 }
 
+/// Every unseen message in the folder marked \Seen: one UID SEARCH UNSEEN, then one STORE on that set.
+pub async fn mark_folder_seen(session: &mut ImapSession, imap_folder: &str) -> Result<()> {
+    session.select(imap_folder).await?;
+    let mut uids: Vec<u32> = session.uid_search("UNSEEN").await?.into_iter().collect();
+    if uids.is_empty() { return Ok(()); }
+    uids.sort_unstable();
+    let range = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
+    session.uid_store(&range, "+FLAGS (\\Seen)").await?.try_collect::<Vec<_>>().await?;
+    Ok(())
+}
+
 /// Remove flags from messages by UID.
 pub async fn remove_flags(
     session: &mut ImapSession,

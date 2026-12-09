@@ -181,7 +181,7 @@
   import { loadRemoteImages, applyRemoteImagesSetting } from '$lib/remoteImages.svelte';
   import { openMailWindow, openMailArg, launchMailArg } from '$lib/mailWindow';
   import { folderColour, loadFolderColours, setFolderColour, type FolderColour } from '$lib/folderColours.svelte';
-  import { createFolder, relocateFolder, deleteFolder, moveEmails, deleteEmails, setReadMany, watchInbox, unsubscribe as leaveMailingList } from '$lib/data/dataService';
+  import { createFolder, relocateFolder, deleteFolder, moveEmails, deleteEmails, setReadMany, markFolderRead, watchInbox, unsubscribe as leaveMailingList } from '$lib/data/dataService';
   import type { PendingActivity } from '$lib/networkActivity.svelte';
   import { startBenchIfConfigured, installBenchConsole } from '$lib/bench';
   import { ensureReadableTextColors } from '$lib/readableColors';
@@ -2935,6 +2935,17 @@
   }
 
   /** Read state to the server in one batched call; a refusal puts the old state back. */
+  /** Every message in a folder read: shown at once, sent as one server command, put back if refused. */
+  function handleMarkFolderRead(folder: string) {
+    const accountId = activeAccountId;
+    const targets = emails.filter((e) => e.folder === folder && !e.isRead);
+    targets.forEach((e) => patchEmail(e.id, { isRead: true }));
+    markFolderRead(accountId, folder).catch((err) => {
+      targets.forEach((e) => patchEmail(e.id, { isRead: false }));
+      syncErrors = [t('messageList.changeFailed', { error: String(err) })];
+    });
+  }
+
   function sendReadState(targets: Email[], read: boolean) {
     const accountId = activeAccountId;
     setReadMany(accountId, targets.map((e) => e.id), read).catch((err) => {
@@ -4343,6 +4354,7 @@
                 onDropMessages={handleDropMessages}
                 onToggleFolderFavorite={handleToggleFolderFavorite}
                 onEmptyFolder={handleEmptyFolder}
+                onMarkFolderRead={handleMarkFolderRead}
                 onSetFolderColour={(id: string, colour: FolderColour | null) => setFolderColour(activeAccountId, id, colour)}
                 {folderEmailCounts}
                 active={focusedPane === 'folders'}

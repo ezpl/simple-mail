@@ -3014,6 +3014,12 @@ async fn delete_emails(state: tauri::State<'_, AppState>, account_id: String, em
     mail_service::delete_emails(&state.db, &account_id, &email_ids, permanent, confirmed).await
 }
 
+/// Mark every message in a folder read: local rows at once, the server's unseen set in one command.
+#[tauri::command]
+async fn mark_folder_read(state: tauri::State<'_, AppState>, account_id: String, folder: String) -> Result<(), String> {
+    mail_service::mark_folder_read(&state.db, &account_id, &folder).await
+}
+
 /// Mark many messages read or unread with one \Seen STORE per folder.
 #[tauri::command]
 async fn set_read_many(state: tauri::State<'_, AppState>, account_id: String, email_ids: Vec<String>, read: bool) -> Result<(), String> {
@@ -8120,6 +8126,7 @@ pub fn run() {
             move_emails,
             delete_emails,
             set_read_many,
+            mark_folder_read,
             delete_folder,
             standard_folder_choices,
             set_standard_folder,
