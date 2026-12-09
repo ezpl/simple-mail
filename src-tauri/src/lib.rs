@@ -3498,8 +3498,34 @@ async fn load_attachment_bytes(
         .map_err(|e| format!("Body fetch failed: {:#}", e))?;
     session.logout().await.ok();
 
-    imap_client::extract_attachment_bytes(&raw, attachment_index)
-        .ok_or_else(|| format!("Attachment index {} not found", attachment_index))
+    match attachment_index {
+        ALL_ATTACHMENTS => Ok((String::new(), raw.into_bytes())),
+        i => imap_client::extract_attachment_bytes(&raw, i).ok_or_else(|| format!("Attachment index {} not found", i)),
+    }
+}
+
+/// Passed as the index to `load_attachment_bytes` for the whole raw message.
+const ALL_ATTACHMENTS: usize = usize::MAX;
+
+/// Where an attachment is written to be opened: its own name in `dir`, reused when the file there already holds
+/// the same bytes. A copy held open by another program (the PDF viewer) cannot be overwritten, so different bytes
+/// or a refused write go to a numbered subfolder, keeping the name visible in the program that opens it.
+fn place_attachment(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
+    for n in 0u32..1000 {
+        let folder = if n == 0 { dir.to_path_buf() } else { dir.join(n.to_string()) };
+        let path = folder.join(name);
+        if path.exists() {
+            if std::fs::read(&path).is_ok_and(|held| held == bytes) {
+                return Ok(path);
+            }
+            continue;
+        }
+        if std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(&path, bytes)).is_ok() {
+            mark_from_internet(&path);
+            return Ok(path);
+        }
+    }
+    Err(format!("\"{name}\" could not be written to the temporary folder"))
 }
 
 #[tauri::command]
@@ -3514,16 +3540,13 @@ async fn open_attachment(
 
     let (filename, bytes) = load_attachment_bytes(&state, &account_id, &email_id, attachment_index).await?;
 
-    // Write to a per-email temp directory so different attachments don't collide
+    // A per-email temp directory so different attachments don't collide
     let tmp_dir = opened_attachments_dir().join(&email_id);
-    std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
     let safe_name = sanitize_attachment_filename(&filename);
     if is_blocked_for_open(&safe_name) {
         return Err(format!("\"{}\" can run code when opened. Use Save As… instead.", safe_name));
     }
-    let tmp_path = tmp_dir.join(safe_name);
-    std::fs::write(&tmp_path, &bytes).map_err(|e| e.to_string())?;
-    mark_from_internet(&tmp_path);
+    let tmp_path = place_attachment(&tmp_dir, &safe_name, &bytes)?;
 
     // A missing handler surfaces here as an opaque opener error — name the
     // file so the user knows which one the desktop couldn't open, and that
@@ -3593,6 +3616,54 @@ async fn save_attachment(
     std::fs::write(&save_path, &bytes).map_err(|e| e.to_string())?;
 
     Ok(())
+}
+
+/// An attachment's bytes for the in-app preview, as a raw buffer. Types that can run code are refused.
+#[tauri::command]
+async fn attachment_content(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    email_id: String,
+    attachment_index: usize,
+) -> Result<tauri::ipc::Response, String> {
+    let (filename, bytes) = load_attachment_bytes(&state, &account_id, &email_id, attachment_index).await?;
+    if is_blocked_for_open(&sanitize_attachment_filename(&filename)) {
+        return Err(format!("\"{filename}\" can run code when opened. Use Save As… instead."));
+    }
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// Save every attachment of a message into `dir`, each under its own name with a number added where one is taken.
+/// Types that can run code are left out. Returns how many were saved.
+#[tauri::command]
+async fn save_all_attachments(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    email_id: String,
+    dir: String,
+) -> Result<usize, String> {
+    let (_, raw) = load_attachment_bytes(&state, &account_id, &email_id, ALL_ATTACHMENTS).await?;
+    let raw = String::from_utf8_lossy(&raw).into_owned();
+    let dir = std::path::Path::new(&dir);
+    let mut saved = 0;
+    for (name, bytes) in (0..).map_while(|i| imap_client::extract_attachment_bytes(&raw, i)) {
+        let safe = sanitize_attachment_filename(&name);
+        if is_blocked_for_open(&safe) {
+            continue;
+        }
+        let (stem, ext) = match safe.rsplit_once('.') {
+            Some((s, e)) => (s.to_string(), format!(".{e}")),
+            None => (safe.clone(), String::new()),
+        };
+        let path = (1..)
+            .map(|n| dir.join(if n == 1 { safe.clone() } else { format!("{stem} ({n}){ext}") }))
+            .find(|p| !p.exists())
+            .expect("an unused name exists");
+        std::fs::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        mark_from_internet(&path);
+        saved += 1;
+    }
+    Ok(saved)
 }
 
 // ── Calendar invitations (.ics attachments) ─────────────
@@ -7966,6 +8037,8 @@ pub fn run() {
             fetch_email_body,
             fetch_previews_around,
             open_attachment,
+            attachment_content,
+            save_all_attachments,
             open_draft_attachment,
             save_attachment,
             preview_calendar_attachment,

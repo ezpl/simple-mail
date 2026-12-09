@@ -715,6 +715,20 @@ export async function saveAttachment(accountId: string, emailId: string, attachm
   await inv('save_attachment', { accountId, emailId, attachmentIndex, savePath });
 }
 
+/** An attachment's bytes for the in-app preview; refused for types that can run code. */
+export async function attachmentContent(accountId: string, emailId: string, attachmentIndex: number): Promise<ArrayBuffer> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) throw new Error('Attachments can be shown only in the desktop app');
+  return (await inv('attachment_content', { accountId, emailId, attachmentIndex })) as ArrayBuffer;
+}
+
+/** Save every attachment of a message into `dir`; returns how many were saved. */
+export async function saveAllAttachments(accountId: string, emailId: string, dir: string): Promise<number> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) return 0;
+  return (await inv('save_all_attachments', { accountId, emailId, dir })) as number;
+}
+
 /** Parse an .ics attachment for review. Nothing is written to the calendar —
  *  importing is a separate saveCalendarEvent call the user confirms. */
 export async function previewCalendarAttachment(

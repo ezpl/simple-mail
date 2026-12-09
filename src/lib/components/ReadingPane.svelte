@@ -9,6 +9,7 @@
   import { learnedSignature, refreshLearnedSignature } from '$lib/learnedSignatures.svelte';
   import { replySubject, type PendingReply, type QuickReplyOptions } from '$lib/replyBody';
   import { isCalendarAttachment, shouldForceSaveAs } from '$lib/utils/attachments';
+  import AttachmentPreview from './AttachmentPreview.svelte';
   import { ensureReadableTextColors } from '$lib/readableColors';
   import { buildMailDocument, hasRemoteContent, isHtmlDocument, unwrapHtmlDocument } from '$lib/emailBody';
   import { escapeHtml, sanitizeMailHtml } from '$lib/sanitizeHtml';
@@ -31,6 +32,10 @@
     onFocus?: () => void;
     onOpenAttachment?: (index: number, email: Email) => void;
     onSaveAttachment?: (index: number, filename: string, email: Email) => void;
+    /** An attachment's bytes for the in-app preview. */
+    onLoadAttachment?: (index: number, email: Email) => Promise<ArrayBuffer>;
+    /** Save every attachment of the message into a chosen folder. */
+    onSaveAllAttachments?: (email: Email) => void;
     /** Show an .ics attachment's contents in-app. Calendar invitations get
      * this instead of Open: a desktop with no .ics handler can't open them,
      * and the user wants to read the invitation before importing it. */
@@ -76,7 +81,7 @@
     onReplyRestored?: () => void;
   }
 
-  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, restoreReply = null, onReplyRestored }: Props = $props();
+  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, restoreReply = null, onReplyRestored }: Props = $props();
 
   // Messages whose list was left this session; their link goes.
   let unsubscribedIds = $state(new Set<string>());
@@ -381,6 +386,16 @@
   // ── Attachment context menu ──
   let attachMenu: { x: number; y: number; index: number; filename: string; unsafe: boolean; calendar: boolean; email: Email } | null = $state(null);
 
+  /** The attachment preview: the message and the position of the attachment shown. */
+  let preview = $state<{ email: Email; list: import('$lib/types').Attachment[]; start: number } | null>(null);
+
+  function openPreview(m: Email, index: number) {
+    const list = listedAttachments(m).filter((a) => !isCalendarAttachment(a.filename, a.mimeType));
+    const start = list.findIndex((a) => a.index === index);
+    if (start >= 0 && onLoadAttachment) preview = { email: m, list, start };
+    else onOpenAttachment?.(index, m);
+  }
+
   function openAttachMenu(e: MouseEvent, m: Email, index: number, filename: string, mimeType: string) {
     e.preventDefault();
     attachMenu = {
@@ -395,10 +410,8 @@
   function activateAttachment(m: Email, index: number, filename: string, mimeType: string) {
     if (isCalendarAttachment(filename, mimeType) && onPreviewCalendar) {
       onPreviewCalendar(index, m);
-    } else if (shouldForceSaveAs(filename, mimeType)) {
-      onSaveAttachment?.(index, filename, m);
     } else {
-      onOpenAttachment?.(index, m);
+      openPreview(m, index);
     }
   }
 
@@ -414,6 +427,11 @@
 
   function doSaveAttach() {
     if (attachMenu) onSaveAttachment?.(attachMenu.index, attachMenu.filename, attachMenu.email);
+    closeAttachMenu();
+  }
+
+  function doSaveAllAttach() {
+    if (attachMenu) onSaveAllAttachments?.(attachMenu.email);
     closeAttachMenu();
   }
 
@@ -1004,7 +1022,21 @@
       {/if}
       <button class="attach-menu-item" onclick={doOpenAttach} disabled={attachMenu.unsafe}>{t('readingPane.attachOpen')}</button>
       <button class="attach-menu-item" onclick={doSaveAttach}>{t('readingPane.attachSaveAs')}</button>
+      {#if listedAttachments(attachMenu.email).length > 1 && onSaveAllAttachments}
+        <button class="attach-menu-item" onclick={doSaveAllAttach}>{t('readingPane.attachSaveAll')}</button>
+      {/if}
     </div>
+  {/if}
+  {#if preview && onLoadAttachment}
+    {@const shown = preview}
+    <AttachmentPreview
+      attachments={shown.list}
+      start={shown.start}
+      load={(i) => onLoadAttachment(i, shown.email)}
+      onOpen={(i) => onOpenAttachment?.(i, shown.email)}
+      onSave={(i, name) => onSaveAttachment?.(i, name, shown.email)}
+      onClose={() => (preview = null)}
+    />
   {/if}
 </section>
 

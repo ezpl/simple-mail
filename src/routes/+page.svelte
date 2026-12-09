@@ -32,6 +32,8 @@
     syncCalendars,
     syncContacts,
     openAttachment,
+    attachmentContent,
+    saveAllAttachments,
     openDraftAttachment,
     flushOutbox,
     listOutbox,
@@ -279,6 +281,14 @@
   // Sync state
   let syncing = $state(false);
   let syncErrors = $state<string[]>([]);
+  /** The error bar shows the newest message only; it clears itself after 10 s unless it asks for a new Google sign-in. */
+  let shownError = $derived(syncErrors.at(-1) ?? '');
+  $effect(() => {
+    const shown = shownError;
+    if (!shown || shown.includes(GOOGLE_EXPIRED_MARKER)) return;
+    const timer = setTimeout(() => { if (syncErrors.at(-1) === shown) syncErrors = []; }, 10_000);
+    return () => clearTimeout(timer);
+  });
   let syncTimerId: ReturnType<typeof setInterval> | null = null;
   let unlistenMailSent: (() => void) | null = null;
   let unlistenLocalChange: (() => void) | null = null;
@@ -2444,11 +2454,12 @@
     if (!target || !activeAccountId) return;
     try {
       await openAttachment(activeAccountId, target.id, attachmentIndex);
+      syncErrors = [];
     } catch (err) {
       // A missing desktop handler lands here too. Surfacing it is the whole
       // point: silently doing nothing reads as a broken app.
       console.error('Failed to open attachment:', err);
-      syncErrors = [...syncErrors, String(err)];
+      syncErrors = [String(err)];
     }
   }
 
@@ -2456,9 +2467,10 @@
     if (!selectedEmail || !activeAccountId) return;
     try {
       await openDraftAttachment(activeAccountId, selectedEmail.id, attachmentIndex);
+      syncErrors = [];
     } catch (err) {
       console.error('Failed to open draft attachment:', err);
-      syncErrors = [...syncErrors, String(err)];
+      syncErrors = [String(err)];
     }
   }
 
@@ -2468,9 +2480,28 @@
       const savePath = await dialogSave({ defaultPath: filename });
       if (!savePath) return; // user cancelled
       await saveAttachment(activeAccountId, target.id, attachmentIndex, savePath);
+      syncErrors = [];
     } catch (err) {
       console.error('Failed to save attachment:', err);
-      syncErrors = [...syncErrors, String(err)];
+      syncErrors = [String(err)];
+    }
+  }
+
+  async function handleLoadAttachment(attachmentIndex: number, target: Email): Promise<ArrayBuffer> {
+    const bytes = await attachmentContent(activeAccountId, target.id, attachmentIndex);
+    syncErrors = [];
+    return bytes;
+  }
+
+  async function handleSaveAllAttachments(target: Email) {
+    if (!activeAccountId) return;
+    try {
+      const dir = await dialogOpen({ directory: true });
+      if (typeof dir !== 'string') return;
+      await saveAllAttachments(activeAccountId, target.id, dir);
+      syncErrors = [];
+    } catch (err) {
+      syncErrors = [String(err)];
     }
   }
 
@@ -2591,7 +2622,7 @@
       showToast(t(`invite.replySent.${response}`, { organizer: organizer ?? card.invite.organizer?.email ?? '' }));
     } catch (err) {
       console.error('Failed to send invitation reply:', err);
-      syncErrors = [...syncErrors, String(err)];
+      syncErrors = [String(err)];
     } finally {
       sendingRsvp = false;
     }
@@ -2709,7 +2740,7 @@
       showToast(t(`invite.replySent.${response}`, { organizer: organizer ?? event.organizer?.email ?? '' }));
     } catch (err) {
       console.error('Failed to send invitation reply:', err);
-      syncErrors = [...syncErrors, String(err)];
+      syncErrors = [String(err)];
     }
   }
 
@@ -4220,15 +4251,13 @@
         </div>
       {/if}
 
-      {#if syncErrors.length > 0}
+      {#if shownError}
         <div class="sync-error-banner">
-          {#each syncErrors as err}
-            <p>{err}</p>
-          {/each}
-          {#if syncErrors.some((e) => e.includes(GOOGLE_EXPIRED_MARKER))}
+          <p>{shownError}</p>
+          {#if shownError.includes(GOOGLE_EXPIRED_MARKER)}
             <button class="sync-error-dismiss" onclick={signInToGoogleAgain}>{t('settings.googleSignInAgain')}</button>
           {/if}
-          <button class="sync-error-dismiss" onclick={() => (syncErrors = [])}>Dismiss</button>
+          <button class="sync-error-dismiss" aria-label={t('common.close')} title={t('common.close')} onclick={() => (syncErrors = [])}>✕</button>
         </div>
       {/if}
 
@@ -4332,7 +4361,7 @@
                   {/if}
                 </div>
               {/if}
-              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} /></div>
+              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} /></div>
             </div>
           {/if}
         {:else if activeNav === 'calendar'}
