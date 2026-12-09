@@ -2013,7 +2013,7 @@ async fn sync_mail(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     account_id: String,
-    /// Sync this local folder alone (the Inbox on an IDLE wake); every folder when absent.
+    // Sync this local folder alone (the Inbox on an IDLE wake); every folder when absent.
     folder: Option<String>,
 ) -> Result<MailSyncResult, String> {
     let seq = state.next_seq();
