@@ -9,8 +9,11 @@
 //!   FETCHes abort cleanly.
 //! - Progress cursor is implicit: we pick rows with `body = ''`. No explicit
 //!   "last position" needs to be stored.
-//! - Quota accounting matches `get_storage_info`: `SUM(LENGTH(body))` padded
-//!   by 20% to approximate SQLite page overhead.
+//! - Quota accounting matches `get_storage_info`: `SUM(octet_length(body))` padded
+//!   by 20% to approximate SQLite page overhead. `octet_length` reads the byte
+//!   count from the record header; `LENGTH` counts characters and so reads every
+//!   stored body, under the database lock, on every batch — which held a send
+//!   back for as long as the download ran.
 //! - When quota is hit or disk floor is crossed, the worker *pauses* (sleeps
 //!   and re-checks) rather than exiting, so raising the quota resumes work
 //!   without a restart. It only exits on cancellation.
@@ -281,7 +284,7 @@ fn read_gate(
     // Quota accounting (app-wide; matches get_storage_info).
     let used_raw: i64 = conn
         .query_row(
-            "SELECT COALESCE(SUM(LENGTH(body)), 0) FROM emails",
+            "SELECT COALESCE(SUM(octet_length(body)), 0) FROM emails",
             [],
             |row| row.get(0),
         )
@@ -322,7 +325,7 @@ fn pick_batch(
             "SELECT e.folder
                FROM emails e
                JOIN imap_uid_map m ON m.email_id = e.id AND m.folder = e.folder
-              WHERE e.account_id = ?1 AND e.body = ''
+              WHERE e.account_id = ?1 AND octet_length(e.body) = 0
               ORDER BY e.date DESC
               LIMIT 1",
             rusqlite::params![account_id],
@@ -339,7 +342,7 @@ fn pick_batch(
             "SELECT e.id, m.uid
                FROM emails e
                JOIN imap_uid_map m ON m.email_id = e.id AND m.folder = e.folder
-              WHERE e.account_id = ?1 AND e.folder = ?2 AND e.body = ''
+              WHERE e.account_id = ?1 AND e.folder = ?2 AND octet_length(e.body) = 0
               ORDER BY e.date DESC
               LIMIT ?3",
         )

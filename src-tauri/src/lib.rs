@@ -721,7 +721,7 @@ fn get_storage_info(state: tauri::State<'_, AppState>) -> Result<serde_json::Val
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     let used_raw: i64 = conn
         .query_row(
-            "SELECT COALESCE(SUM(LENGTH(body)), 0) FROM emails",
+            "SELECT COALESCE(SUM(octet_length(body)), 0) FROM emails",
             [],
             |row| row.get(0),
         )
