@@ -2561,9 +2561,13 @@ async fn create_folder(
             .ok_or_else(|| "No mail server settings configured for this account".to_string())?;
         (login, settings)
     };
-    let parent_server = parent.strip_prefix(imap_client::OWN_FOLDER_PREFIX).unwrap_or("");
     let mut session = imap_client::connect(&settings).await.map_err(|e| format!("{e:#}"))?;
-    let created = imap_client::create_mailbox(&mut session, parent_server, &name).await.map_err(|e| format!("{e:#}"));
+    let created = async {
+        let boxes = imap_client::list_mailboxes(&mut session).await?;
+        let (mapping, _) = imap_client::folder_tree(&boxes, &settings.folder_roles);
+        let parent_server = server_name_of(&mapping, &parent).ok_or_else(|| anyhow::anyhow!("the parent folder is not on the server"))?;
+        imap_client::create_mailbox(&mut session, &parent_server, &name).await
+    }.await.map_err(|e| format!("{e:#}"));
     let listed = imap_client::list_mailboxes(&mut session).await.map_err(|e| format!("{e:#}"));
     let _ = session.logout().await;
     let created = created?;
@@ -2571,6 +2575,83 @@ async fn create_folder(
     let mut conn = state.db.lock().map_err(|e| e.to_string())?;
     store_own_folders(&mut conn, login.as_str(), &nodes).map_err(|e| e.to_string())?;
     Ok((query_folders(&conn, &login), format!("{}{}", imap_client::OWN_FOLDER_PREFIX, created)))
+}
+
+/// The server name behind a local folder id; "" for the top level.
+fn server_name_of(mapping: &[(String, String)], local: &str) -> Option<String> {
+    if local.is_empty() {
+        return Some(String::new());
+    }
+    if let Some(own) = local.strip_prefix(imap_client::OWN_FOLDER_PREFIX) {
+        return Some(own.to_string());
+    }
+    mapping.iter().find(|(_, l)| l == local).map(|(n, _)| n.clone())
+}
+
+/// The server path of an own folder; standard folders and the settings folder are refused.
+fn own_folder_path(folder_id: &str) -> Result<&str, String> {
+    folder_id
+        .strip_prefix(imap_client::OWN_FOLDER_PREFIX)
+        .filter(|p| *p != settings_sync_local::FOLDER)
+        .ok_or_else(|| "standard folders cannot be moved, renamed or deleted".to_string())
+}
+
+/// Move a folder under `parent` (a local folder id, "" for the top level) and/or give it a new name; its subfolders
+/// follow. Stored mail and sync positions move with the folder. Returns the folders and the folder's new id.
+#[tauri::command]
+async fn relocate_folder(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    folder_id: String,
+    parent: String,
+    name: String,
+) -> Result<(Vec<Folder>, String), String> {
+    let path = own_folder_path(&folder_id)?.to_string();
+    let (login, settings) = login_and_settings(&state, &account_id)?;
+    let mut session = imap_client::connect(&settings).await.map_err(|e| format!("{e:#}"))?;
+    let moved = async {
+        let boxes = imap_client::list_mailboxes(&mut session).await?;
+        let (mapping, _) = imap_client::folder_tree(&boxes, &settings.folder_roles);
+        let delim = imap_client::delimiter_of(&boxes, &path);
+        let parent_server = server_name_of(&mapping, &parent).ok_or_else(|| anyhow::anyhow!("the destination is not on the server"))?;
+        let target = imap_client::relocated_name(&path, &parent_server, &name, &delim)?;
+        let subtree: Vec<String> = boxes.iter().map(|b| b.name.clone()).filter(|n| imap_client::in_subtree(n, &path, &delim)).collect();
+        if target != path {
+            imap_client::rename_mailbox(&mut session, &path, &target, &subtree).await?;
+        }
+        anyhow::Ok((target, delim))
+    }.await.map_err(|e| format!("{e:#}"));
+    let listed = imap_client::list_mailboxes(&mut session).await.map_err(|e| format!("{e:#}"));
+    let _ = session.logout().await;
+    let (target, delim) = moved?;
+    let (mapping, nodes) = imap_client::folder_tree(&listed?, &settings.folder_roles);
+    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+    sync_state::rename_folder_tree(&mut conn, login.as_str(), &path, &target, &delim).map_err(|e| e.to_string())?;
+    sync_state::follow_mailboxes(&mut conn, login.as_str(), &mapping).map_err(|e| e.to_string())?;
+    store_own_folders(&mut conn, login.as_str(), &nodes).map_err(|e| e.to_string())?;
+    Ok((query_folders(&conn, &login), format!("{}{}", imap_client::OWN_FOLDER_PREFIX, target)))
+}
+
+/// Delete a folder and its subfolders on the server, their messages with them. Returns the folders.
+#[tauri::command]
+async fn delete_folder(state: tauri::State<'_, AppState>, account_id: String, folder_id: String) -> Result<Vec<Folder>, String> {
+    let path = own_folder_path(&folder_id)?.to_string();
+    let (login, settings) = login_and_settings(&state, &account_id)?;
+    let mut session = imap_client::connect(&settings).await.map_err(|e| format!("{e:#}"))?;
+    let deleted = async {
+        let boxes = imap_client::list_mailboxes(&mut session).await?;
+        let delim = imap_client::delimiter_of(&boxes, &path);
+        let subtree: Vec<String> = boxes.iter().map(|b| b.name.clone()).filter(|n| imap_client::in_subtree(n, &path, &delim)).collect();
+        imap_client::delete_mailboxes(&mut session, &subtree).await
+    }.await.map_err(|e| format!("{e:#}"));
+    let listed = imap_client::list_mailboxes(&mut session).await.map_err(|e| format!("{e:#}"));
+    let _ = session.logout().await;
+    let (_, nodes) = imap_client::folder_tree(&listed?, &settings.folder_roles);
+    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+    // Whatever the server removed before a refusal leaves the tree too.
+    store_own_folders(&mut conn, login.as_str(), &nodes).map_err(|e| e.to_string())?;
+    deleted?;
+    Ok(query_folders(&conn, &login))
 }
 
 // ── Standard folders ────────
@@ -2907,6 +2988,26 @@ fn delete_draft(
         });
     }
     Ok(())
+}
+
+// ── Batched message operations ──────────────────────────
+
+/// Move many messages to a folder in one IMAP command per source folder. An error means the server refused.
+#[tauri::command]
+async fn move_emails(state: tauri::State<'_, AppState>, account_id: String, email_ids: Vec<String>, target_folder: String) -> Result<(), String> {
+    mail_service::move_emails(&state.db, &account_id, &email_ids, &target_folder).await
+}
+
+/// Delete many messages: to Deleted, or for good when `permanent` or already in Deleted, which needs `confirmed`.
+#[tauri::command]
+async fn delete_emails(state: tauri::State<'_, AppState>, account_id: String, email_ids: Vec<String>, permanent: bool, confirmed: bool) -> Result<(), String> {
+    mail_service::delete_emails(&state.db, &account_id, &email_ids, permanent, confirmed).await
+}
+
+/// Mark many messages read or unread with one \Seen STORE per folder.
+#[tauri::command]
+async fn set_read_many(state: tauri::State<'_, AppState>, account_id: String, email_ids: Vec<String>, read: bool) -> Result<(), String> {
+    mail_service::set_read_many(&state.db, &account_id, &email_ids, read).await
 }
 
 // ── Move email to folder ────────────────────────────────
@@ -7842,6 +7943,11 @@ pub fn run() {
             delete_email,
             empty_folder,
             create_folder,
+            relocate_folder,
+            move_emails,
+            delete_emails,
+            set_read_many,
+            delete_folder,
             standard_folder_choices,
             set_standard_folder,
             move_email,
@@ -7973,6 +8079,19 @@ fn clear_opened_attachments() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Standard folders and the settings folder are never moved, renamed or deleted, and no folder goes into itself.
+    #[test]
+    fn standard_folders_stay_and_no_folder_moves_into_itself() {
+        for id in ["inbox", "sent", "drafts", "deleted", "junk", "archive", "imap:Simple Mail Settings"] {
+            assert!(own_folder_path(id).is_err(), "{id} must not move");
+        }
+        assert_eq!(own_folder_path("imap:Reise"), Ok("Reise"));
+        assert!(imap_client::relocated_name("Reise", "Reise/Italia", "Reise", "/").is_err());
+        assert!(imap_client::relocated_name("Reise", "Reise", "Reise", "/").is_err());
+        assert_eq!(imap_client::relocated_name("Reise", "INBOX", "Reise", "/").unwrap(), "INBOX/Reise");
+        assert_eq!(imap_client::relocated_name("Reise", "Reiser", "Reise", "/").unwrap(), "Reiser/Reise");
+    }
 
     /// An Outlook meeting request, trimmed to the properties the preview reads.
     const OUTLOOK_INVITE: &str = "BEGIN:VCALENDAR\r\n\

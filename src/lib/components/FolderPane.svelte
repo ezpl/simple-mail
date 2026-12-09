@@ -11,13 +11,20 @@
     activeFolder: string;
     onSelectFolder: (id: string) => void;
     unreadCounts: Record<string, number>;
-    /** Create a server folder under `parent` ("" for the top level). */
-    onCreateFolder?: (parent: string) => void;
+    /** Create a server folder named `name` under `parent` ("" for the top level). */
+    onCreateFolder?: (parent: string, name: string) => void;
     onSetFolderColour?: (id: string, colour: FolderColour | null) => void;
     onToggleFolderFavorite?: (id: string) => void;
     onEmptyFolder?: (id: string) => void;
     folderEmailCounts?: Record<string, number>;
     active?: boolean;
+    /** Rename a server folder. */
+    onRenameFolder?: (id: string, name: string) => void;
+    /** Move a server folder under `parent` ("" for the top level); `dragged` when dropped rather than chosen. */
+    onMoveFolder?: (id: string, parent: string, dragged: boolean) => void;
+    onDeleteFolder?: (id: string) => void;
+    /** Messages dragged from the list were dropped on a folder. */
+    onDropMessages?: (folderId: string) => void;
   }
 
   let {
@@ -31,7 +38,130 @@
     onEmptyFolder,
     folderEmailCounts = {},
     active = false,
+    onRenameFolder,
+    onMoveFolder,
+    onDeleteFolder,
+    onDropMessages,
   }: Props = $props();
+
+  /** Drag payload types: a folder of this pane, or messages from the list. */
+  const FOLDER_DRAG = 'application/x-simple-mail-folder';
+  const MESSAGES_DRAG = 'application/x-simple-mail-messages';
+
+  // ── Inline name field: a new folder under `parent`, or a new name for `id` ──
+  let editing = $state<{ mode: 'create'; parent: string } | { mode: 'rename'; id: string } | null>(null);
+  let editValue = $state('');
+
+  /** Start a new folder under `parent` ("" for the top level). */
+  export function startCreate(parent: string) {
+    if (parent && !canHoldFolders(parent)) return;
+    menu = null;
+    if (parent && !expanded.has(parent)) expanded = new Set([...expanded, parent]);
+    editValue = '';
+    editing = { mode: 'create', parent };
+  }
+
+  function startRename(id: string) {
+    menu = null;
+    editValue = folderDisplayName(folders.find((f) => f.id === id)!);
+    editing = { mode: 'rename', id };
+  }
+
+  function commitEdit() {
+    const e = editing;
+    const name = editValue.trim();
+    editing = null;
+    if (!e || !name) return;
+    if (e.mode === 'create') onCreateFolder?.(e.parent, name);
+    else onRenameFolder?.(e.id, name);
+  }
+
+  function editKey(ev: KeyboardEvent) {
+    ev.stopPropagation();
+    if (ev.key === 'Enter') { ev.preventDefault(); commitEdit(); }
+    else if (ev.key === 'Escape') { ev.preventDefault(); editing = null; }
+  }
+
+  function focusInput(node: HTMLInputElement) {
+    node.focus();
+    node.select();
+  }
+
+  /** The local-only Outbox holds no server folders. */
+  const canHoldFolders = (id: string) => id !== 'outbox';
+
+  /** The folder and every folder below it. */
+  function subtree(id: string): Set<string> {
+    const out = new Set([id]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const f of folders) {
+        if (f.parentId && out.has(f.parentId) && !out.has(f.id)) { out.add(f.id); grew = true; }
+      }
+    }
+    return out;
+  }
+
+  function canMoveInto(id: string, parent: string): boolean {
+    const f = folders.find((x) => x.id === id);
+    if (!f || !isOwn(id) || (f.parentId ?? '') === parent) return false;
+    return parent === '' || (canHoldFolders(parent) && !subtree(id).has(parent));
+  }
+
+  // ── Drag and drop ──
+  let draggedFolder = $state<string | null>(null);
+  let dropTarget = $state<string | null>(null);
+
+  function dragStart(ev: DragEvent, id: string) {
+    if (!isOwn(id) || editing) { ev.preventDefault(); return; }
+    draggedFolder = id;
+    ev.dataTransfer?.setData(FOLDER_DRAG, id);
+    if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move';
+  }
+
+  function accepts(ev: DragEvent, target: string): boolean {
+    const types = ev.dataTransfer?.types ?? [];
+    if (types.includes(FOLDER_DRAG)) return !!draggedFolder && canMoveInto(draggedFolder, target);
+    if (types.includes(MESSAGES_DRAG)) {
+      const f = folders.find((x) => x.id === target);
+      return !!f && f.selectable !== false && target !== 'outbox' && target !== 'drafts';
+    }
+    return false;
+  }
+
+  function dragOver(ev: DragEvent, target: string) {
+    if (!accepts(ev, target)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+    dropTarget = target;
+  }
+
+  function drop(ev: DragEvent, target: string) {
+    if (!accepts(ev, target)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    dropTarget = null;
+    if (ev.dataTransfer?.types.includes(FOLDER_DRAG) && draggedFolder) onMoveFolder?.(draggedFolder, target, true);
+    else onDropMessages?.(target);
+    draggedFolder = null;
+  }
+
+  function dragEnd() {
+    draggedFolder = null;
+    dropTarget = null;
+  }
+
+  function doMove(id: string, parent: string) {
+    closeMenu();
+    onMoveFolder?.(id, parent, false);
+  }
+
+  function doDelete(id: string) {
+    closeMenu();
+    onDeleteFolder?.(id);
+  }
 
   let sortedFolders = $derived(flattenFolders(folders, folderDisplayName));
 
@@ -81,10 +211,15 @@
   type MenuState =
     | { kind: 'root-folders'; x: number; y: number }
     | { kind: 'folder'; folderId: string; x: number; y: number }
+    | { kind: 'move'; folderId: string; x: number; y: number }
     | null;
 
   let menu = $state<MenuState>(null);
-  let menuFolderId = $derived(menu && menu.kind === 'folder' ? menu.folderId : null);
+  let menuFolderId = $derived(menu && menu.kind !== 'root-folders' ? menu.folderId : null);
+  let moveTargets = $derived.by(() => {
+    const m = menu;
+    return m?.kind === 'move' ? sortedFolders.filter((r) => canMoveInto(m.folderId, r.folder.id)) : [];
+  });
   let menuFolder = $derived(menuFolderId ? folders.find((f) => f.id === menuFolderId) ?? null : null);
 
   function openRootMenu(ev: MouseEvent) {
@@ -117,8 +252,7 @@
   }
 
   function doCreateFolder(parent: string) {
-    onCreateFolder?.(parent);
-    closeMenu();
+    startCreate(parent);
   }
 
   function doEmptyFolder(folderId: string) {
@@ -185,14 +319,39 @@
   {/if}
 {/snippet}
 
+{#snippet nameField(depth: number, label: string)}
+  <div class="folder-item folder-edit" style:padding-left="{16 + depth * 14}px">
+    <input
+      class="folder-name-input"
+      type="text"
+      aria-label={label}
+      placeholder={t('folders.folderName')}
+      bind:value={editValue}
+      use:focusInput
+      onkeydown={editKey}
+      onblur={() => (editing = null)}
+    />
+  </div>
+{/snippet}
+
 {#snippet folderRow(folder: Folder, depth: number, hasChildren: boolean)}
+  {#if editing?.mode === 'rename' && editing.id === folder.id}
+    {@render nameField(depth, t('folders.rename'))}
+  {:else}
   <button
     class="folder-item"
     class:selected={selectedFolder === folder.id}
     class:folder-node={folder.selectable === false}
+    class:drop-target={dropTarget === folder.id}
     style:padding-left="{16 + depth * 14}px"
+    draggable={isOwn(folder.id)}
     onclick={() => { if (folder.selectable !== false) onSelectFolder(folder.id); }}
     oncontextmenu={(ev) => contextMenu(ev, folder.id)}
+    ondragstart={(ev) => dragStart(ev, folder.id)}
+    ondragend={dragEnd}
+    ondragover={(ev) => dragOver(ev, folder.id)}
+    ondragleave={() => { if (dropTarget === folder.id) dropTarget = null; }}
+    ondrop={(ev) => drop(ev, folder.id)}
   >
     {#if hasChildren}
       <span
@@ -247,6 +406,7 @@
       </svg>
     </span>
   </button>
+  {/if}
 {/snippet}
 
 <aside class="folder-pane" class:active>
@@ -270,10 +430,25 @@
         </svg>
       </button>
     </div>
+    {#if editing?.mode === 'create' && editing.parent === ''}
+      {@render nameField(0, t('folders.newFolder'))}
+    {/if}
     {#each visibleRows as row (row.folder.id)}
       {@render folderRow(row.folder, row.depth, row.hasChildren)}
+      {#if editing?.mode === 'create' && editing.parent === row.folder.id}
+        {@render nameField(row.depth + 1, t('folders.newFolder'))}
+      {/if}
     {/each}
   </div>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="folder-pane-rest"
+    class:drop-target={dropTarget === ''}
+    oncontextmenu={(ev) => contextMenu(ev, null)}
+    ondragover={(ev) => dragOver(ev, '')}
+    ondragleave={() => { if (dropTarget === '') dropTarget = null; }}
+    ondrop={(ev) => drop(ev, '')}
+  ></div>
 
   {#if menu}
     <div
@@ -282,9 +457,28 @@
     >
       {#if menu.kind === 'root-folders'}
         <button class="menu-item" onclick={() => doCreateFolder('')}>{t('folders.newFolder')}</button>
+      {:else if menu.kind === 'move' && menuFolder}
+        {@const moving = menuFolder.id}
+        <div class="menu-heading">{t('folders.moveTo')}</div>
+        <div class="move-list">
+          {#if canMoveInto(moving, '')}
+            <button class="menu-item" onclick={() => doMove(moving, '')}>{t('folders.topLevel')}</button>
+          {/if}
+          {#each moveTargets as row (row.folder.id)}
+            <button class="menu-item" style:padding-left="{10 + row.depth * 12}px" onclick={() => doMove(moving, row.folder.id)}>{folderDisplayName(row.folder)}</button>
+          {/each}
+        </div>
       {:else if menuFolder}
-        {#if isOwn(menuFolder.id)}
-          <button class="menu-item" onclick={() => doCreateFolder(menuFolder.id)}>{t('folders.newFolder')}</button>
+        {@const folderId = menuFolder.id}
+        {#if canHoldFolders(folderId)}
+          <button class="menu-item menu-item-shortcut" onclick={() => doCreateFolder(folderId)}>
+            <span>{t('folders.newFolder')}</span><span class="menu-shortcut">Ctrl+Shift+N</span>
+          </button>
+        {/if}
+        {#if isOwn(folderId)}
+          <button class="menu-item" onclick={() => startRename(folderId)}>{t('folders.rename')}</button>
+          <button class="menu-item" onclick={(ev) => { ev.stopPropagation(); menu = { kind: 'move', folderId, x: menu!.x, y: menu!.y }; }}>{t('folders.moveTo')}…</button>
+          <button class="menu-item" onclick={() => doDelete(folderId)}>{t('common.delete')}</button>
         {/if}
         {#if (menuFolder.id === 'deleted' || menuFolder.id === 'junk') && (folderEmailCounts[menuFolder.id] ?? 0) > 0}
           <button class="menu-item" onclick={() => doEmptyFolder(menuFolder.id)}>{t('folders.emptyFolder')}</button>
@@ -552,6 +746,49 @@
 
   .menu-item:hover {
     background: var(--bg-hover);
+  }
+
+  .menu-item-shortcut {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .menu-shortcut {
+    color: var(--text-secondary);
+  }
+
+  .move-list {
+    max-height: 320px;
+    overflow-y: auto;
+  }
+
+  .folder-pane-rest {
+    flex: 1;
+    min-height: 24px;
+  }
+
+  .folder-item.drop-target,
+  .folder-pane-rest.drop-target {
+    background: var(--bg-selected);
+    outline: 2px dashed var(--accent-text-active);
+    outline-offset: -2px;
+  }
+
+  .folder-edit {
+    padding-top: 3px;
+    padding-bottom: 3px;
+  }
+
+  .folder-name-input {
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    padding: 2px 6px;
+    border: 1px solid var(--accent-text-active);
+    border-radius: 3px;
+    background: var(--bg-primary);
+    color: var(--text-primary);
   }
 
 

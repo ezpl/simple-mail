@@ -39,9 +39,11 @@
     threadRowIds?: Set<string>;
     /** A row took keyboard focus. */
     onFocusList?: () => void;
+    /** Rows with these ids started a drag; returns how many messages the drag carries. */
+    onDragMessages?: (ids: string[]) => number;
   }
 
-  let { emails, selectedEmail, currentFolder, folderName, onSelectEmail, onOpenDraft, onOpenWindow, onToggleStar, onTogglePin, onToggleFocused, onDeleteEmail, onClearSelection, onContextMenu, onPreviewMissing, visibleList = $bindable([]), active = false, checkedIds = $bindable(new Set<string>()), threaded = false, conversationOf = (e: Email) => [e], ownAddresses = [], folderLabel = (id: string) => id, threadRowIds = $bindable(new Set<string>()), onFocusList }: Props = $props();
+  let { emails, selectedEmail, currentFolder, folderName, onSelectEmail, onOpenDraft, onOpenWindow, onToggleStar, onTogglePin, onToggleFocused, onDeleteEmail, onClearSelection, onContextMenu, onPreviewMissing, visibleList = $bindable([]), active = false, checkedIds = $bindable(new Set<string>()), threaded = false, conversationOf = (e: Email) => [e], ownAddresses = [], folderLabel = (id: string) => id, threadRowIds = $bindable(new Set<string>()), onFocusList, onDragMessages }: Props = $props();
 
   let activeTab = $state<'focused' | 'other'>('focused');
   let filterSort = $state<'date' | 'starred' | 'unread'>('date');
@@ -181,6 +183,63 @@
 
   export function clearChecked() {
     checkedIds = new Set();
+  }
+
+  // ── Windows list selection: Ctrl toggles, Shift extends from the anchor ──
+  let anchorId = $state<string | null>(null);
+
+  function rangeTo(id: string): Set<string> {
+    const ids = headRows.map((e) => e.id);
+    const from = ids.indexOf(anchorId ?? selectedEmail?.id ?? id);
+    const to = ids.indexOf(id);
+    if (from < 0 || to < 0) return new Set([id]);
+    return new Set(ids.slice(Math.min(from, to), Math.max(from, to) + 1));
+  }
+
+  function clickRow(email: Email, ev: MouseEvent) {
+    if (ev.ctrlKey || ev.metaKey) {
+      const next = new Set(checkedIds.size > 0 ? checkedIds : selectedEmail ? [selectedEmail.id] : []);
+      if (next.has(email.id)) next.delete(email.id); else next.add(email.id);
+      checkedIds = next;
+      anchorId = email.id;
+      return;
+    }
+    if (ev.shiftKey) {
+      checkedIds = rangeTo(email.id);
+      return;
+    }
+    anchorId = email.id;
+    onSelectEmail(email);
+  }
+
+  /** Shift+arrow: move to the next row and select from the anchor to it. */
+  export function extend(down: boolean): Email | null {
+    const next = neighbour(down);
+    if (!next) return null;
+    if (!anchorId) anchorId = selectedEmail?.id ?? next.id;
+    checkedIds = rangeTo(next.id);
+    return next;
+  }
+
+  /** Ctrl+A: every message in the folder, whichever tab or filter shows them. */
+  export function selectAll() {
+    checkedIds = new Set(emails.map((e) => e.id));
+  }
+
+  /** Drag a row: the selection when the row is in it, else the row alone. */
+  function dragRow(ev: DragEvent, email: Email) {
+    const ids = checkedIds.has(email.id) ? [...checkedIds] : [email.id];
+    const count = onDragMessages?.(ids) ?? ids.length;
+    if (!ev.dataTransfer) return;
+    ev.dataTransfer.setData('application/x-simple-mail-messages', String(count));
+    ev.dataTransfer.effectAllowed = 'move';
+    const badge = document.createElement('div');
+    badge.className = 'drag-count-badge';
+    badge.textContent = String(count);
+    badge.style.cssText = 'position:fixed;top:-100px;left:-100px;padding:2px 8px;border-radius:10px;background:var(--accent-text-active,#0078d4);color:#fff;font:600 12px sans-serif;';
+    document.body.appendChild(badge);
+    ev.dataTransfer.setDragImage(badge, -8, -8);
+    setTimeout(() => badge.remove(), 0);
   }
 
   // Clear reading pane if selected email isn't in the current visible list
@@ -391,11 +450,13 @@
       {#if row.child}
       <div
         class="email-item thread-child"
-        class:selected={selectedEmail?.id === email.id}
+        class:selected={selectedEmail?.id === email.id || checkedIds.has(email.id)}
         class:unread={!email.isRead}
         role="button"
         tabindex="0"
-        onclick={() => onSelectEmail(email)}
+        draggable="true"
+        ondragstart={(e) => dragRow(e, email)}
+        onclick={(e) => clickRow(email, e)}
         oncontextmenu={(e) => onContextMenu?.(email, e)}
         ondblclick={() => onOpenWindow?.(email)}
         onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectEmail(email); } }}
@@ -418,9 +479,12 @@
         class:selected={selectedEmail?.id === email.id || (isThread && !expanded.has(row.key) && row.members.some((m) => m.id === selectedEmail?.id))}
         class:unread={threaded ? unreadInThread > 0 : !email.isRead}
         class:pinned={email.isPinned}
+        class:checked={checkedIds.has(email.id)}
         role="button"
         tabindex="0"
-        onclick={() => onSelectEmail(email)}
+        draggable="true"
+        ondragstart={(e) => dragRow(e, email)}
+        onclick={(e) => clickRow(email, e)}
         oncontextmenu={(e) => onContextMenu?.(email, e)}
         ondblclick={() => { if (email.folder === 'drafts') onOpenDraft?.(email); else onOpenWindow?.(email); }}
         onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectEmail(email); } }}
@@ -769,7 +833,8 @@
     border-left-color: var(--border-hover);
   }
 
-  .email-item.selected {
+  .email-item.selected,
+  .email-item.checked {
     background: var(--bg-selected);
   }
 

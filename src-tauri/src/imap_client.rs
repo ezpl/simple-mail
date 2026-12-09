@@ -1035,7 +1035,59 @@ pub async fn create_mailbox(session: &mut ImapSession, parent: &str, name: &str)
     let leaf = encode_mailbox_name(name.trim());
     let full = if parent.is_empty() { leaf } else { format!("{parent}{delimiter}{leaf}") };
     session.create(&full).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let _ = session.subscribe(&full).await;
     Ok(full)
+}
+
+/// The server's hierarchy delimiter: the one `name` was listed with, else the first listed, else "/".
+pub fn delimiter_of(boxes: &[Mailbox], name: &str) -> String {
+    boxes.iter()
+        .find(|b| b.name == name)
+        .or_else(|| boxes.iter().find(|b| b.delimiter.is_some()))
+        .and_then(|b| b.delimiter.clone())
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| "/".to_string())
+}
+
+/// Whether `name` is `path` or lies below it.
+pub fn in_subtree(name: &str, path: &str, delim: &str) -> bool {
+    name == path || name.strip_prefix(path).is_some_and(|rest| rest.starts_with(delim))
+}
+
+/// The new server name for an own folder moved under `parent` ("" for the top level) and/or renamed to `leaf`.
+/// Refuses a move into the folder itself or one of its subfolders, and a name holding the delimiter.
+pub fn relocated_name(path: &str, parent: &str, leaf: &str, delim: &str) -> Result<String> {
+    let leaf = leaf.trim();
+    if leaf.is_empty() || leaf.contains(delim) {
+        anyhow::bail!("a folder name cannot be empty or contain {delim}");
+    }
+    if !parent.is_empty() && in_subtree(parent, path, delim) {
+        anyhow::bail!("a folder cannot be moved into itself or its own subfolders");
+    }
+    let leaf = encode_mailbox_name(leaf);
+    Ok(if parent.is_empty() { leaf } else { format!("{parent}{delim}{leaf}") })
+}
+
+/// Rename a mailbox; the server takes its subfolders along. Subscriptions follow.
+pub async fn rename_mailbox(session: &mut ImapSession, from: &str, to: &str, subtree: &[String]) -> Result<()> {
+    session.rename(from, to).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    for old in subtree {
+        let new = format!("{to}{}", &old[from.len()..]);
+        let _ = session.unsubscribe(old).await;
+        let _ = session.subscribe(&new).await;
+    }
+    Ok(())
+}
+
+/// Delete mailboxes, deepest first so a parent is empty of folders when its turn comes. Messages go with them.
+pub async fn delete_mailboxes(session: &mut ImapSession, names: &[String]) -> Result<()> {
+    let mut names = names.to_vec();
+    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    for n in &names {
+        let _ = session.unsubscribe(n).await;
+        session.delete(n).await.map_err(|e| anyhow::anyhow!("could not delete {}: {e}", decode_mailbox_name(n)))?;
+    }
+    Ok(())
 }
 
 // ── Flag mutations (multi-device safe) ──────────────────
@@ -1106,6 +1158,59 @@ pub async fn move_message(
     // Works on every server; independent of UIDPLUS / COPYUID support.
     let new_uid = find_uid_by_message_id(session, to_folder, message_id).await.ok().flatten();
     Ok(new_uid)
+}
+
+fn uid_set(uids: &[u32]) -> String {
+    uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
+}
+
+/// Move many messages in one UID MOVE (or UID COPY + STORE + EXPUNGE). Returns (new UID, Message-ID) of what
+/// arrived in the destination, read in one FETCH of the UIDs from its UIDNEXT before the move.
+pub async fn move_messages(session: &mut ImapSession, from_folder: &str, to_folder: &str, uids: &[u32]) -> Result<Vec<(u32, String)>> {
+    if uids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let next = session.status(to_folder, "(UIDNEXT)").await?.uid_next.unwrap_or(1);
+    session.select(from_folder).await?;
+    let set = uid_set(uids);
+    if session.uid_mv(&set, to_folder).await.is_err() {
+        session.uid_copy(&set, to_folder).await?;
+        session.uid_store(&set, "+FLAGS (\\Deleted)").await?.try_collect::<Vec<_>>().await?;
+        expunge_uids(session, &set).await?;
+    }
+    session.select(to_folder).await?;
+    let fetches: Vec<_> = session
+        .uid_fetch(format!("{next}:*"), "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+        .await?
+        .try_collect()
+        .await?;
+    Ok(fetches
+        .iter()
+        .filter_map(|f| f.uid.filter(|u| *u >= next).map(|u| (u, parse_envelope(f).5)))
+        .collect())
+}
+
+/// Delete many messages for good: one STORE \Deleted and one expunge of just those UIDs.
+pub async fn delete_messages(session: &mut ImapSession, folder: &str, uids: &[u32]) -> Result<()> {
+    if uids.is_empty() {
+        return Ok(());
+    }
+    session.select(folder).await?;
+    let set = uid_set(uids);
+    session.uid_store(&set, "+FLAGS (\\Deleted)").await?.try_collect::<Vec<_>>().await?;
+    expunge_uids(session, &set).await
+}
+
+/// UID EXPUNGE (UIDPLUS) of the set, else a plain EXPUNGE.
+async fn expunge_uids(session: &mut ImapSession, set: &str) -> Result<()> {
+    let done = match session.uid_expunge(set).await {
+        Ok(st) => st.try_collect::<Vec<_>>().await.is_ok(),
+        Err(_) => false,
+    };
+    if !done {
+        session.expunge().await?.try_collect::<Vec<_>>().await?;
+    }
+    Ok(())
 }
 
 /// SELECT a folder and return the UID of a message matching the given Message-ID.

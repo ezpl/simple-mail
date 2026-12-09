@@ -442,3 +442,31 @@ pub fn forget_folder(conn: &Connection, login: &str, folder: &str) -> Result<()>
     conn.execute("DELETE FROM imap_folder_state WHERE account_id = ?1 AND folder = ?2", p)?;
     Ok(())
 }
+
+/// After a server rename of `old` to `new`: every local folder at or below `old` takes its new id, keeping its mail,
+/// UID map, sync position and favourite mark. A UID stays valid across a rename (RFC 3501).
+pub fn rename_folder_tree(conn: &mut Connection, login: &str, old: &str, new: &str, delim: &str) -> Result<()> {
+    if old == new {
+        return Ok(());
+    }
+    const OWN: &str = crate::imap_client::OWN_FOLDER_PREFIX;
+    let tx = conn.transaction()?;
+    let paths: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT id FROM folders WHERE account_id = ?1 AND id LIKE 'imap:%'")?;
+        let rows = stmt.query_map(params![login], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|id| id.strip_prefix(OWN).map(str::to_string))
+            .filter(|p| crate::imap_client::in_subtree(p, old, delim))
+            .collect()
+    };
+    for path in paths {
+        let moved = format!("{new}{}", &path[old.len()..]);
+        let (from, to) = (format!("{OWN}{path}"), format!("{OWN}{moved}"));
+        relabel_folder(&tx, login, &from, &to)?;
+        tx.execute("UPDATE imap_folder_state SET mailbox = ?3 WHERE account_id = ?1 AND folder = ?2", params![login, to, moved])?;
+        tx.execute("DELETE FROM folders WHERE account_id = ?1 AND id = ?2", params![login, to])?;
+        tx.execute("UPDATE folders SET id = ?3 WHERE account_id = ?1 AND id = ?2", params![login, from, to])?;
+    }
+    tx.commit()
+}

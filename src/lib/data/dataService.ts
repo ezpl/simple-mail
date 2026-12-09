@@ -1112,3 +1112,38 @@ export async function setStandardFolder(accountId: string, role: string, mailbox
   if (!inv) return;
   await inv('set_standard_folder', { accountId, role, mailbox });
 }
+
+/** Move a folder under `parent` ("" for the top level) and/or rename it; returns the folders and its new id. */
+export async function relocateFolder(accountId: string, folderId: string, parent: string, name: string): Promise<[Folder[], string]> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) throw new Error('Folders can be changed only in the desktop app');
+  return (await inv('relocate_folder', { accountId, folderId, parent, name })) as [Folder[], string];
+}
+
+/** Delete a folder, its subfolders and their messages on the server; returns the folders. */
+export async function deleteFolder(accountId: string, folderId: string): Promise<Folder[]> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) throw new Error('Folders can be deleted only in the desktop app');
+  return (await inv('delete_folder', { accountId, folderId })) as Folder[];
+}
+
+/** Move many messages in batched server commands; rejects when the server refuses. */
+export async function moveEmails(accountId: string, emailIds: string[], targetFolder: string): Promise<void> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) return;
+  await inv('move_emails', { accountId, emailIds, targetFolder });
+}
+
+/** Delete many messages; mail already in Deleted, or `permanent`, goes for good and needs `confirmed`. */
+export async function deleteEmails(accountId: string, emailIds: string[], permanent: boolean, confirmed: boolean): Promise<void> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) return;
+  await inv('delete_emails', { accountId, emailIds, permanent, confirmed });
+}
+
+/** Mark many messages read or unread with one server command per folder. */
+export async function setReadMany(accountId: string, emailIds: string[], read: boolean): Promise<void> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) return;
+  await inv('set_read_many', { accountId, emailIds, read });
+}

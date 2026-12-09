@@ -165,7 +165,7 @@
   import { onMount, onDestroy, untrack } from 'svelte';
   import { requestNotificationPermission, rebuildAlertQueue, clearAlertQueue } from '$lib/eventAlerts';
   import { networkActivity, installActivityConsole } from '$lib/networkActivity.svelte';
-  import type { Email, Contact, NavItem, CalendarViewMode, ComposeMode, Theme, Account, CalendarEvent, EventAttendee, FullContact, ComposeDraft, ContactList } from '$lib/types';
+  import type { Email, Folder, Contact, NavItem, CalendarViewMode, ComposeMode, Theme, Account, CalendarEvent, EventAttendee, FullContact, ComposeDraft, ContactList } from '$lib/types';
   import { parseSearchQuery, emailMatchesQuery, buildSearchText } from '$lib/searchQuery';
   import { retainBody, releaseBody } from '$lib/bodyRetention';
   import { groupThreads } from '$lib/threading';
@@ -174,7 +174,7 @@
   import { loadRemoteImages, applyRemoteImagesSetting } from '$lib/remoteImages.svelte';
   import { openMailWindow, openMailArg, launchMailArg } from '$lib/mailWindow';
   import { folderColour, loadFolderColours, setFolderColour, type FolderColour } from '$lib/folderColours.svelte';
-  import { createFolder, watchInbox, unsubscribe as leaveMailingList } from '$lib/data/dataService';
+  import { createFolder, relocateFolder, deleteFolder, moveEmails, deleteEmails, setReadMany, watchInbox, unsubscribe as leaveMailingList } from '$lib/data/dataService';
   import type { PendingActivity } from '$lib/networkActivity.svelte';
   import { startBenchIfConfigured, installBenchConsole } from '$lib/bench';
   import { ensureReadableTextColors } from '$lib/readableColors';
@@ -793,6 +793,20 @@
         return;
       }
 
+      // ── Ctrl+A: every message in the listed folder ──
+      if (mod && !e.shiftKey && e.key === 'a' && !isEditing && activeNav === 'mail' && focusedPane === 'messages') {
+        e.preventDefault();
+        messageListRef?.selectAll();
+        return;
+      }
+
+      // ── Ctrl+Shift+N: New subfolder under the folder in focus (folder pane only) ──
+      if (mod && e.shiftKey && (e.key === 'N' || e.key === 'n') && !isEditing && activeNav === 'mail') {
+        e.preventDefault();
+        if (focusedPane === 'folders' && folderPaneVisible && activeFolder) folderPaneRef?.startCreate(activeFolder);
+        return;
+      }
+
       // ── Ctrl+N: New item based on active view ──
       if (mod && !e.shiftKey && e.key === 'n' && !isEditing) {
         e.preventDefault();
@@ -984,6 +998,9 @@
             if (focusedPane === 'folders' && folderPaneVisible) {
               const next = folderPaneRef?.neighbour(down);
               if (next && next !== activeFolder) handleSelectFolder(next);
+            } else if (focusedPane === 'messages' && e.shiftKey) {
+              const next = messageListRef?.extend(down);
+              if (next) selectedEmailId = next.id;
             } else if (focusedPane === 'messages') {
               const next = messageListRef?.neighbour(down);
               if (next && next.id !== selectedEmailId) selectedEmailId = next.id;
@@ -1089,7 +1106,7 @@
       if (isEditing && !mod) return;
 
       // Delete: Delete or Ctrl+D
-      if (e.key === 'Delete' || (mod && e.key === 'd')) { e.preventDefault(); handleDeleteSelectedEmail(); return; }
+      if (e.key === 'Delete' || (mod && e.key === 'd')) { e.preventDefault(); handleDeleteSelectedEmail(e.key === 'Delete' && e.shiftKey); return; }
       // Archive: Backspace
       if (e.key === 'Backspace' && !mod && !e.shiftKey) { e.preventDefault(); handleArchiveSelectedEmail(); return; }
       // Move: Ctrl+Shift+V — toggle move menu in CommandBar
@@ -1734,6 +1751,11 @@
       }
     } catch (e) {
       console.error('Post-send sync failed:', e);
+      // The folder tree is stored before any folder syncs, so it follows the server even when a folder fails.
+      try {
+        const refreshed = await loadAccounts();
+        accounts = accounts.map((a) => ({ ...a, folders: refreshed.find((r) => r.id === a.id)?.folders ?? a.folders }));
+      } catch { /* the next sync shows it */ }
     } finally {
       syncing = false;
     }
@@ -2507,15 +2529,14 @@
   let threadRowIds = $state<Set<string>>(new Set());
   let selectedConversation = $derived(threadedList && selectedEmail ? conversationOf(selectedEmail) : []);
 
-  /** A conversation row's action covers its messages; removing from outside Sent leaves the user's sent copies. */
-  function expandThreads(targets: Email[], removing = false): Email[] {
+  /** A conversation row's action covers its messages in the listed folder. */
+  function expandThreads(targets: Email[], _removing = false): Email[] {
     if (!threadedList) return targets;
     const out = new Map<string, Email>();
     for (const target of targets) {
-      // Sent copies are spared only when reached through a conversation row, never when chosen themselves.
       const whole = threadRowIds.has(target.id);
       for (const m of whole ? conversationOf(target) : [target]) {
-        if (whole && removing && activeFolder !== 'sent' && m.folder === 'sent') continue;
+        if (whole && m.folder !== activeFolder) continue;
         out.set(m.id, m);
       }
     }
@@ -2805,7 +2826,8 @@
     const entries: MailSingleUndo[] = targets.map((e) => ({
       view: 'mail', action: 'markRead', emailId: e.id, prevIsRead: e.isRead,
     }));
-    targets.forEach((e) => { patchEmail(e.id, { isRead: true }); fireMarkRead(activeAccountId, e.id, true); });
+    targets.forEach((e) => patchEmail(e.id, { isRead: true }));
+    sendReadState(targets, true);
     if (entries.length === 1) {
       pushUndo(entries[0], 'Marked as read — Ctrl+Z to undo');
     } else {
@@ -2821,7 +2843,8 @@
     const entries: MailSingleUndo[] = targets.map((e) => ({
       view: 'mail', action: 'markUnread', emailId: e.id, prevIsRead: e.isRead,
     }));
-    targets.forEach((e) => { patchEmail(e.id, { isRead: false }); fireMarkRead(activeAccountId, e.id, false); });
+    targets.forEach((e) => patchEmail(e.id, { isRead: false }));
+    sendReadState(targets, false);
     if (entries.length === 1) {
       pushUndo(entries[0], 'Marked as unread — Ctrl+Z to undo');
     } else {
@@ -2830,38 +2853,98 @@
     clearBatchSelection();
   }
 
-  function handleDeleteSelectedEmail() {
+  /** Delete: to Deleted; from Deleted, or with Shift (`forever`), for good after a confirmation. */
+  function handleDeleteSelectedEmail(forever = false) {
     if (!activeAccountId) return;
     const targets = getActionTargets('removing');
     if (targets.length === 0) return;
-    if (targets.length === 1) {
+    if (targets.length === 1 && targets[0].folder === 'outbox') {
       handleDeleteEmail(targets[0], false);
-      clearBatchSelection();
       return;
     }
-    deleteMany(targets);
+    deleteMany(targets, forever);
   }
 
-  function deleteMany(targets: Email[]) {
-    // Permanent-delete items (already in 'deleted' folder) are NOT undoable,
-    // so only move-to-trash items go into the batch undo entry.
-    const undoable = targets.filter((e) => e.folder !== 'deleted');
-    const permanent = targets.filter((e) => e.folder === 'deleted');
-    if (permanent.length > 0) {
-      undoMail = null; dismissToast();
+  /** Read state to the server in one batched call; a refusal puts the old state back. */
+  function sendReadState(targets: Email[], read: boolean) {
+    const accountId = activeAccountId;
+    setReadMany(accountId, targets.map((e) => e.id), read).catch((err) => {
+      targets.forEach((e) => patchEmail(e.id, { isRead: e.isRead }));
+      syncErrors = [t('messageList.changeFailed', { error: String(err) })];
+    });
+  }
+
+  /** The row to select once `gone` leave the list: the next one after them, else the one before. */
+  function selectAfter(gone: Email[]) {
+    const ids = new Set(gone.map((e) => e.id));
+    if (!ids.has(selectedEmailId) && checkedEmailIds.size === 0) return;
+    const list = messageVisibleList;
+    const last = Math.max(...list.map((e, i) => (ids.has(e.id) ? i : -1)));
+    const next = list.slice(last + 1).find((e) => !ids.has(e.id)) ?? list.slice(0, Math.max(0, last)).reverse().find((e) => !ids.has(e.id));
+    selectedEmailId = next?.id ?? '';
+  }
+
+  function deleteMany(targets: Email[], forever = false) {
+    // Mail already in Deleted only ever goes for good, and that is asked first.
+    if (forever || targets.some((e) => e.folder === 'deleted')) {
+      folderModal = { kind: 'deleteForever', ids: targets.map((e) => e.id) };
+      return;
     }
-    const allIds = new Set(targets.map((e) => e.id));
-    if (selectedEmailId && allIds.has(selectedEmailId)) {
-      selectedEmailId = '';
-    }
-    targets.forEach((e) => { applyOptimisticDelete(e); fireDeleteEmail(activeAccountId, e.id); });
-    if (undoable.length > 0) {
-      const entries: MailSingleUndo[] = undoable.map((e) => ({
-        view: 'mail', action: 'delete', email: { ...e }, prevFolder: e.folder,
-      }));
-      pushUndo({ view: 'mail', action: 'batch', entries }, `Deleted ${targets.length} — Ctrl+Z to undo`);
-    }
+    const accountId = activeAccountId;
+    selectAfter(targets);
+    targets.forEach((e) => applyOptimisticDelete(e));
+    deleteEmails(accountId, targets.map((e) => e.id), false, false).catch((err) => {
+      targets.forEach((e) => patchEmail(e.id, { folder: e.folder }));
+      syncErrors = [t('messageList.changeFailed', { error: String(err) })];
+    });
+    const entries: MailSingleUndo[] = targets.map((e) => ({
+      view: 'mail', action: 'delete', email: { ...e }, prevFolder: e.folder,
+    }));
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, `Deleted ${targets.length} — Ctrl+Z to undo`);
     clearBatchSelection();
+  }
+
+  /** Delete for good, after the confirmation. A refusal puts the messages back. */
+  async function commitDeleteForever(ids: string[]) {
+    const accountId = activeAccountId;
+    const gone = emails.filter((e) => ids.includes(e.id));
+    undoMail = null; dismissToast();
+    selectAfter(gone);
+    emails = emails.filter((e) => !ids.includes(e.id));
+    clearBatchSelection();
+    try {
+      await deleteEmails(accountId, ids, true, true);
+    } catch (err) {
+      emails = [...emails, ...gone];
+      syncErrors = [t('messageList.changeFailed', { error: String(err) })];
+    }
+  }
+
+  /** Move messages at once in the list with one batched server call; a refusal puts them back and says why. */
+  function moveMany(targets: Email[], targetFolder: string, action: 'move' | 'archive' | 'junk', label: string) {
+    if (!activeAccountId || targets.length === 0) return;
+    const accountId = activeAccountId;
+    const entries: MailSingleUndo[] = targets.map((e) => ({ view: 'mail', action, emailId: e.id, prevFolder: e.folder }));
+    selectAfter(targets);
+    targets.forEach((e) => patchEmail(e.id, { folder: targetFolder }));
+    moveEmails(accountId, targets.map((e) => e.id), targetFolder).catch((err) => {
+      targets.forEach((e) => patchEmail(e.id, { folder: e.folder }));
+      syncErrors = [t('messageList.changeFailed', { error: String(err) })];
+    });
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, entries.length === 1 ? `${label} — Ctrl+Z to undo` : `${label} ${entries.length} — Ctrl+Z to undo`);
+    clearBatchSelection();
+  }
+
+  // ── Dragging messages onto a folder ──
+  let dragIds: string[] = [];
+  function handleDragMessages(ids: string[]): number {
+    dragIds = expandThreads(emails.filter((e) => ids.includes(e.id))).map((e) => e.id);
+    return dragIds.length;
+  }
+  function handleDropMessages(folderId: string) {
+    const targets = emails.filter((e) => dragIds.includes(e.id) && e.folder !== folderId);
+    dragIds = [];
+    moveMany(targets, folderId, 'move', 'Moved');
   }
 
   /** Optimistically mirror the backend's up-front local change so the list
@@ -2882,18 +2965,8 @@
     const queued = email.folder === 'outbox' ? outboxEntries.find((o) => `outbox:${o.id}` === email.id) : undefined;
     if (queued) { void handleOutboxDelete(queued); return; }
     const conversation = wholeConversation ? expandThreads([email], true) : [email];
-    if (conversation.length > 1) { deleteMany(conversation); return; }
     if (conversation.length === 0) return;
-    email = conversation[0];
-    if (email.folder === 'deleted') {
-      // Permanent delete — NOT undoable; clear undo slot
-      undoMail = null; dismissToast();
-    } else {
-      pushUndo({ view: 'mail', action: 'delete', email: { ...email }, prevFolder: email.folder }, 'Deleted — Ctrl+Z to undo');
-    }
-    if (selectedEmailId === email.id) selectedEmailId = '';
-    applyOptimisticDelete(email);
-    fireDeleteEmail(activeAccountId, email.id);
+    deleteMany(conversation);
   }
 
   // Per login, since logins sharing credentials share one folder tree.
@@ -2926,38 +2999,12 @@
     if (!activeAccountId) return;
     recentMoveFolders = rememberFolder(recentMoveFolders, targetFolder);
     fireSetSetting(recentFoldersKey, JSON.stringify(recentMoveFolders));
-    const targets = getActionTargets().filter((e) => e.folder !== targetFolder);
-    if (targets.length === 0) return;
-    const entries: MailSingleUndo[] = targets.map((e) => ({
-      view: 'mail', action: 'move', emailId: e.id, prevFolder: e.folder,
-    }));
-    const ids = new Set(targets.map((e) => e.id));
-    if (selectedEmailId && ids.has(selectedEmailId)) selectedEmailId = '';
-    targets.forEach((e) => { patchEmail(e.id, { folder: targetFolder }); fireMoveEmail(activeAccountId, e.id, targetFolder); });
-    if (entries.length === 1) {
-      pushUndo(entries[0], 'Moved — Ctrl+Z to undo');
-    } else {
-      pushUndo({ view: 'mail', action: 'batch', entries }, `Moved ${entries.length} — Ctrl+Z to undo`);
-    }
-    clearBatchSelection();
+    moveMany(getActionTargets().filter((e) => e.folder !== targetFolder), targetFolder, 'move', 'Moved');
   }
 
   function handleArchiveSelectedEmail() {
     if (!activeAccountId) return;
-    const targets = getActionTargets('removing').filter((e) => e.folder !== 'archive');
-    if (targets.length === 0) return;
-    const entries: MailSingleUndo[] = targets.map((e) => ({
-      view: 'mail', action: 'archive', emailId: e.id, prevFolder: e.folder,
-    }));
-    const ids = new Set(targets.map((e) => e.id));
-    if (selectedEmailId && ids.has(selectedEmailId)) selectedEmailId = '';
-    targets.forEach((e) => { patchEmail(e.id, { folder: 'archive' }); fireMoveEmail(activeAccountId, e.id, 'archive'); });
-    if (entries.length === 1) {
-      pushUndo(entries[0], 'Archived — Ctrl+Z to undo');
-    } else {
-      pushUndo({ view: 'mail', action: 'batch', entries }, `Archived ${entries.length} — Ctrl+Z to undo`);
-    }
-    clearBatchSelection();
+    moveMany(getActionTargets('removing').filter((e) => e.folder !== 'archive'), 'archive', 'archive', 'Archived');
   }
 
   function handleJunkSelectedEmail() {
@@ -2971,12 +3018,6 @@
     const target: string = anyNonJunk ? 'junk' : 'inbox';
     const toMove = targets.filter((e) => e.folder !== target);
     if (toMove.length === 0) return;
-    const entries: MailSingleUndo[] = toMove.map((e) => ({
-      view: 'mail', action: 'junk', emailId: e.id, prevFolder: e.folder,
-    }));
-    const ids = new Set(toMove.map((e) => e.id));
-    if (selectedEmailId && ids.has(selectedEmailId)) selectedEmailId = '';
-    toMove.forEach((e) => { patchEmail(e.id, { folder: target }); fireMoveEmail(activeAccountId, e.id, target); });
     // Update sender blocklist per-email
     toMove.forEach((e) => {
       if (target === 'junk') {
@@ -2985,13 +3026,7 @@
         removeFromSenderBlocklist(activeAccountId, e.from.email);
       }
     });
-    const label = target === 'junk' ? 'Moved to Junk' : 'Moved to Inbox';
-    if (entries.length === 1) {
-      pushUndo(entries[0], `${label} — Ctrl+Z to undo`);
-    } else {
-      pushUndo({ view: 'mail', action: 'batch', entries }, `${label} ${entries.length} — Ctrl+Z to undo`);
-    }
-    clearBatchSelection();
+    moveMany(toMove, target, 'junk', target === 'junk' ? 'Moved to Junk' : 'Moved to Inbox');
   }
 
   /** Apply a backend-pushed echo to every view holding the message.
@@ -3756,18 +3791,79 @@
     accounts = accounts.map((a) => (a.id === updated.id ? updated : a));
   }
 
-  function handleCreateFolder(parent: string) {
-    folderModal = { kind: 'create', parent };
-  }
-
   async function commitCreateFolder(parent: string, name: string) {
-    folderModal = null;
     const accountId = activeAccountId;
     try {
       const [folders] = await createFolder(accountId, parent, name);
       accounts = accounts.map((a) => (a.id === accountId ? { ...a, folders } : a));
     } catch (err) {
-      syncErrors = [...syncErrors, t('folders.createFailed', { name, error: String(err) })];
+      syncErrors = [t('folders.createFailed', { name, error: String(err) })];
+    }
+  }
+
+  /** The folder and every folder below it, in the active account. */
+  function folderSubtree(id: string): string[] {
+    const all = activeAccount?.folders ?? [];
+    const out = [id];
+    for (let i = 0; i < out.length; i++) for (const f of all) if (f.parentId === out[i]) out.push(f.id);
+    return out;
+  }
+
+  /** Show a folder's new tree; the open folder follows a rename or move of itself or an ancestor. */
+  function applyFolderChange(accountId: string, folders: Folder[], oldId?: string, newId?: string) {
+    const moved = oldId && newId && oldId !== newId ? folderSubtree(oldId) : [];
+    accounts = accounts.map((a) => (a.id === accountId ? { ...a, folders } : a));
+    if (moved.includes(activeFolder)) {
+      activeFolder = newId + activeFolder.slice(oldId!.length);
+      void handleSyncAccount(accountId, activeFolder);
+    } else if (moved.length) {
+      void handleSyncAccount(accountId);
+    }
+  }
+
+  async function commitRelocateFolder(id: string, parent: string, name: string) {
+    const accountId = activeAccountId;
+    try {
+      const [folders, newId] = await relocateFolder(accountId, id, parent, name);
+      applyFolderChange(accountId, folders, id, newId);
+    } catch (err) {
+      syncErrors = [t('folders.changeFailed', { name, error: String(err) })];
+    }
+  }
+
+  function handleRenameFolder(id: string, name: string) {
+    const f = activeAccount?.folders.find((x) => x.id === id);
+    if (f) void commitRelocateFolder(id, f.parentId ?? '', name);
+  }
+
+  function handleMoveFolder(id: string, parent: string, dragged: boolean) {
+    const f = activeAccount?.folders.find((x) => x.id === id);
+    if (!f) return;
+    if (!dragged) { void commitRelocateFolder(id, parent, f.name); return; }
+    const target = parent ? folderTitle(activeFolders, parent) : t('folders.topLevel');
+    folderModal = { kind: 'moveFolder', folderId: id, parent, folderName: f.name, target };
+  }
+
+  function handleDeleteFolder(id: string) {
+    const f = activeAccount?.folders.find((x) => x.id === id);
+    if (!f) return;
+    const ids = folderSubtree(id);
+    const messages = emails.filter((e) => ids.includes(e.folder)).length;
+    folderModal = { kind: 'deleteFolder', folderId: id, folderName: f.name, messages, subfolders: ids.length - 1 };
+  }
+
+  async function commitDeleteFolder(id: string) {
+    folderModal = null;
+    const accountId = activeAccountId;
+    const ids = folderSubtree(id);
+    try {
+      const folders = await deleteFolder(accountId, id);
+      accounts = accounts.map((a) => (a.id === accountId ? { ...a, folders, emails: a.emails.filter((e) => !ids.includes(e.folder)) } : a));
+      emails = emails.filter((e) => !ids.includes(e.folder));
+      if (ids.includes(activeFolder)) handleSelectFolder('inbox');
+    } catch (err) {
+      syncErrors = [t('folders.changeFailed', { name: folderTitle(activeFolders, id), error: String(err) })];
+      void handleSyncAccount(accountId);
     }
   }
 
@@ -3975,8 +4071,8 @@
   let contactsRequestFocusPane = $state<'nav' | 'list' | 'detail' | 'none' | null>(null);
   let contactsViewRef = $state<{ navigateArrow: (key: string) => void; emailSelected: () => void; meetSelected: () => void; callSelected: () => void; toggleSelectedFavorite: () => void; toggleShowMuted: () => void } | null>(null);
   let calendarViewRef = $state<{ navigateCalList: (key: string) => 'at-top' | 'at-bottom' | 'moved'; navigateMiniCal: (key: string) => void; navigateMainCal: (key: string, shift?: boolean) => void; clearSelection: () => boolean; goToToday: () => void; focusSearchResults: () => void; navigateSearchResults: (key: string) => boolean; toggleFocusedCalListItem: () => boolean; editSearchSelectedEvent: () => void; deleteSearchSelectedEvent: () => void; joinMeeting: () => boolean; hasDetailModal: () => boolean } | null>(null);
-  let messageListRef = $state<{ cycleInboxTab: () => boolean; neighbour: (down: boolean) => Email | null } | null>(null);
-  let folderPaneRef = $state<{ neighbour: (down: boolean) => string | null } | null>(null);
+  let messageListRef = $state<{ cycleInboxTab: () => boolean; neighbour: (down: boolean) => Email | null; extend: (down: boolean) => Email | null; selectAll: () => void } | null>(null);
+  let folderPaneRef = $state<{ neighbour: (down: boolean) => string | null; startCreate: (parent: string) => void } | null>(null);
 
   /** A folder's name in the interface language, or its id when the account has no such folder. */
   function folderTitle(folders: Account['folders'] | undefined, id: string): string {
@@ -4025,8 +4121,10 @@
 
   // Folder modal state
   type FolderModalState =
-    | { kind: 'create'; parent: string }
     | { kind: 'empty'; folderId: string; folderName: string }
+    | { kind: 'moveFolder'; folderId: string; parent: string; folderName: string; target: string }
+    | { kind: 'deleteFolder'; folderId: string; folderName: string; messages: number; subfolders: number }
+    | { kind: 'deleteForever'; ids: string[] }
     | null;
   let folderModal = $state<FolderModalState>(null);
 </script>
@@ -4070,7 +4168,7 @@
         onCompose={handleCompose}
         onMarkRead={handleMarkSelectedRead}
         onMarkUnread={handleMarkSelectedUnread}
-        onDelete={handleDeleteSelectedEmail}
+        onDelete={() => handleDeleteSelectedEmail()}
         onArchive={handleArchiveSelectedEmail}
         onJunk={handleJunkSelectedEmail}
         onMove={handleMoveEmail}
@@ -4146,7 +4244,11 @@
                 {activeFolder}
                 onSelectFolder={handleSelectFolder}
                 {unreadCounts}
-                onCreateFolder={handleCreateFolder}
+                onCreateFolder={commitCreateFolder}
+                onRenameFolder={handleRenameFolder}
+                onMoveFolder={handleMoveFolder}
+                onDeleteFolder={handleDeleteFolder}
+                onDropMessages={handleDropMessages}
                 onToggleFolderFavorite={handleToggleFolderFavorite}
                 onEmptyFolder={handleEmptyFolder}
                 onSetFolderColour={(id: string, colour: FolderColour | null) => setFolderColour(activeAccountId, id, colour)}
@@ -4189,6 +4291,7 @@
                 active={focusedPane === 'messages'}
                 onFocusList={() => (focusedPane = 'messages')}
                 bind:checkedIds={checkedEmailIds}
+                onDragMessages={handleDragMessages}
             />
             </div>
           </div>
@@ -4364,14 +4467,36 @@
 {/if}
 {/if}
 
-{#if folderModal?.kind === 'create'}
-  {@const parent = folderModal.parent}
+{#if folderModal?.kind === 'moveFolder'}
+  {@const m = folderModal}
   <FolderModal
-    kind="prompt"
-    title={t('folders.newFolder')}
-    placeholder={t('folders.folderName')}
-    confirmLabel={t('folders.create')}
-    onSubmit={(name) => commitCreateFolder(parent, name)}
+    kind="confirm"
+    title={t('folders.moveTo')}
+    message={t('folders.moveConfirm', { name: m.folderName, target: m.target })}
+    confirmLabel={t('commandBar.move')}
+    onSubmit={() => { folderModal = null; void commitRelocateFolder(m.folderId, m.parent, m.folderName); }}
+    onCancel={() => (folderModal = null)}
+  />
+{:else if folderModal?.kind === 'deleteFolder'}
+  {@const m = folderModal}
+  <FolderModal
+    kind="confirm"
+    title={t('common.delete')}
+    message={t('folders.deleteConfirm', { name: m.folderName, messages: m.messages, folders: m.subfolders })}
+    confirmLabel={t('common.delete')}
+    dangerConfirm={true}
+    onSubmit={() => commitDeleteFolder(m.folderId)}
+    onCancel={() => (folderModal = null)}
+  />
+{:else if folderModal?.kind === 'deleteForever'}
+  {@const ids = folderModal.ids}
+  <FolderModal
+    kind="confirm"
+    title={t('common.delete')}
+    message={t('messageList.deleteForeverConfirm', { count: ids.length })}
+    confirmLabel={t('common.delete')}
+    dangerConfirm={true}
+    onSubmit={() => { folderModal = null; void commitDeleteForever(ids); }}
     onCancel={() => (folderModal = null)}
   />
 {:else if folderModal?.kind === 'empty'}
