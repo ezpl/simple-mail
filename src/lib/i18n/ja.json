@@ -135,6 +135,7 @@
     "attachSaveAll": "すべて保存…",
     "attachPrevious": "前へ",
     "attachNext": "次へ",
+    "markAllRead": "すべて既読にする",
     "repliedAt": "{date} {time} に返信しました",
     "replied": "このメッセージに返信しました",
     "conversation": "スレッド",

@@ -54,6 +54,8 @@
     conversation?: Email[];
     newestFirst?: boolean;
     onSelectMessage?: (email: Email) => void;
+    /** Mark messages of the open conversation read (a card clicked, or Mark all read). */
+    onMarkRead?: (emails: Email[]) => void;
     /** The user's addresses, lowercased: their messages are the sent ones. */
     ownAddresses?: string[];
     /** A conversation message without its body came into view. */
@@ -81,7 +83,7 @@
     onReplyRestored?: () => void;
   }
 
-  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, restoreReply = null, onReplyRestored }: Props = $props();
+  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, restoreReply = null, onReplyRestored }: Props = $props();
 
   // Messages whose list was left this session; their link goes.
   let unsubscribedIds = $state(new Set<string>());
@@ -116,6 +118,14 @@
   let conversationKey = $derived(thread.map((m) => m.id).sort()[0] ?? '');
   const viewChoice = new SvelteMap<string, boolean>();
   let chatOn = $derived(isThread && (viewChoice.get(conversationKey) ?? (chatView && thread.some(isOwn))));
+  /** True when `m`, opened with `conv` as its conversation, shows as a chat; opening it there marks nothing read. */
+  export function opensAsChat(m: Email, conv: Email[]): boolean {
+    if (conv.length < 2 || !conv.some((c) => c.id === m.id)) return false;
+    const key = conv.map((c) => c.id).sort()[0];
+    return viewChoice.get(key) ?? (chatView && conv.some(isOwn));
+  }
+  let unreadInThread = $derived(thread.filter((m) => !m.isRead));
+
   function toggleView() {
     const next = !chatOn;
     viewChoice.set(conversationKey, next);
@@ -829,6 +839,9 @@
         <div class="conversation-summary-row">
           <div class="conversation-summary">{summary}</div>
           {@render viewToggle()}
+          {#if unreadInThread.length > 0 && onMarkRead}
+            <button type="button" class="order-toggle" onclick={() => onMarkRead(unreadInThread)}>{t('readingPane.markAllRead')}</button>
+          {/if}
           {#if onToggleOrder}
             <button type="button" class="order-toggle" onclick={onToggleOrder}>
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -864,7 +877,9 @@
           {@const parts = m.body ? splitBody(m.body, senderOf(m), learned) : null}
           {@const stripped = !!parts && (parts.quoted !== '' || parts.signature !== '')}
           {@const shown = showFor(m.id)}
-          <article class="message-card" class:sent={own} class:received={!own} class:open use:watchCard={m.id} style="--contact-colour: {contactColour(m.from.email)}" aria-current={open}>
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+          <article class="message-card" class:sent={own} class:received={!own} class:open class:unread={!m.isRead} use:watchCard={m.id} style="--contact-colour: {contactColour(m.from.email)}" aria-current={open}
+            onclick={() => { if (!m.isRead) onMarkRead?.([m]); }}>
             <div class="card-head">
               {#if !own}
                 <span class="meta-avatar card-avatar" style="background-color: {contactColour(m.from.email)}" aria-hidden="true">
@@ -1177,6 +1192,14 @@
     text-decoration: underline;
   }
 
+  .message-card.unread {
+    border-width: 2px;
+    border-color: var(--accent);
+    cursor: pointer;
+  }
+  .message-card.unread .bubble-direction {
+    font-weight: 700;
+  }
   .bubble-direction {
     font-weight: 600;
     flex-shrink: 0;

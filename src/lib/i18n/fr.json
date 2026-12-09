@@ -135,6 +135,7 @@
     "attachSaveAll": "Tout enregistrer…",
     "attachPrevious": "Précédent",
     "attachNext": "Suivant",
+    "markAllRead": "Tout marquer comme lu",
     "repliedAt": "Vous avez répondu à {time} le {date}",
     "replied": "Vous avez répondu à ce message",
     "conversation": "Conversation",

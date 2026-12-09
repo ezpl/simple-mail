@@ -135,6 +135,7 @@
     "attachSaveAll": "全部保存…",
     "attachPrevious": "上一个",
     "attachNext": "下一个",
+    "markAllRead": "全部标为已读",
     "repliedAt": "您于 {date} {time} 回复了此邮件",
     "replied": "您已回复此邮件",
     "conversation": "会话",

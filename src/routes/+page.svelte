@@ -2033,7 +2033,8 @@
       activeDraftId = null;
     }
 
-    if (!email.isRead) {
+    // A conversation shown as a chat is read card by card, so opening it marks nothing.
+    if (!email.isRead && !readingPaneRef?.opensAsChat(email, threadedList ? conversationOf(email) : [])) {
       patchEmail(email.id, { isRead: true });
       fireMarkRead(activeAccountId, email.id, true);
     }
@@ -2124,12 +2125,22 @@
       from: accounts.find((a) => a.id === accountId)?.email ?? '', createdAt: Date.now(), sent: delay <= 0,
     };
     pendingQuickReplies = [...pendingQuickReplies, pending];
+    // Answering a message reads it and everything before it in the conversation, in the listed folder.
+    handleMarkThreadRead(conversationOf(target).filter((m) => m.folder === activeFolder && m.date <= target.date));
     if (delay > 0) {
       void startDelayedSend(accountId, outbound, delay, {
         draft, mode: options.all ? 'replyAll' : 'reply', replyTo: target, quick: { pendingId: pending.id, text, options },
       });
     } else fireSendEmail(accountId, outbound);
     setTimeout(() => void refreshOutbox(), 300);
+  }
+
+  /** Mark messages of a conversation read at once, with one batched server call. */
+  function handleMarkThreadRead(list: Email[]) {
+    const unread = list.filter((m) => !m.isRead);
+    if (unread.length === 0) return;
+    unread.forEach((m) => patchEmail(m.id, { isRead: true }));
+    sendReadState(unread, true);
   }
 
   /** Leave a message's mailing list in one click; a list that offers only a web page gets it opened. */
@@ -4110,7 +4121,7 @@
     const f = folders?.find((x) => x.id === id);
     return f ? folderDisplayName(f) : id;
   }
-  let readingPaneRef = $state<{ focus: () => void; scroll: (delta: number) => void; toggleHeaders: () => void } | null>(null);
+  let readingPaneRef = $state<{ focus: () => void; scroll: (delta: number) => void; toggleHeaders: () => void; opensAsChat: (m: Email, conv: Email[]) => boolean } | null>(null);
   let composePaneRef = $state<{ focus: () => void; insertAiDraft: (html: string) => void } | null>(null);
   let titleBarRef = $state<{ focusSearch: () => void } | null>(null);
 
@@ -4361,7 +4372,7 @@
                   {/if}
                 </div>
               {/if}
-              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} /></div>
+              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} /></div>
             </div>
           {/if}
         {:else if activeNav === 'calendar'}

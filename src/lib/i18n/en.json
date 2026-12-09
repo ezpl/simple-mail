@@ -135,6 +135,7 @@
     "attachSaveAll": "Save all…",
     "attachPrevious": "Previous",
     "attachNext": "Next",
+    "markAllRead": "Mark all read",
     "repliedAt": "You replied at {time} on {date}",
     "replied": "You replied to this message",
     "conversation": "Conversation",

@@ -135,6 +135,7 @@
     "attachSaveAll": "모두 저장…",
     "attachPrevious": "이전",
     "attachNext": "다음",
+    "markAllRead": "모두 읽음으로 표시",
     "repliedAt": "{date} {time}에 회신함",
     "replied": "이 메시지에 회신했습니다",
     "conversation": "대화",
