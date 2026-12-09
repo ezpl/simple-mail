@@ -179,6 +179,7 @@
   import { startBenchIfConfigured, installBenchConsole } from '$lib/bench';
   import { ensureReadableTextColors } from '$lib/readableColors';
   import { sanitizeComposeHtml } from '$lib/sanitizeHtml';
+  import { replyRecipient, replySubject, signatureBlock, buildQuotedBody, textToHtml } from '$lib/replyBody';
   import { cancellationApplies } from '$lib/meetingCancel';
   import { applyAccent, DEFAULT_ACCENT_ID } from '$lib/theme';
   import { setLocale, detectLocale, locale, LANGUAGE_NAMES, t } from '$lib/i18n/index.svelte';
@@ -1996,6 +1997,55 @@
         a.id === ev.accountId ? { ...a, emails: a.emails.map(patch) } : a);
     }
     if (fetchingBodyId === ev.emailId) fetchingBodyId = null;
+    conversationBodyFetches.delete(ev.emailId);
+  }
+
+  // Bodies of conversation messages other than the open one, asked for as they come into view.
+  const conversationBodyFetches = new Set<string>();
+  function handleConversationBody(email: Email) {
+    if (!activeAccountId || conversationBodyFetches.has(email.id) || fetchingBodyId === email.id) return;
+    conversationBodyFetches.add(email.id);
+    void fireFetchEmailBody(activeAccountId, email.id).then((accepted) => {
+      if (!accepted) conversationBodyFetches.delete(email.id);
+    });
+  }
+
+  /** The reply a quick reply sends: the typed text above the signature and the quoted original. */
+  function quickReplyDraft(target: Email, text: string): ComposeDraft {
+    return {
+      to: replyRecipient(target).display, cc: '', bcc: '',
+      subject: replySubject(target),
+      body: `${textToHtml(text)}<br>${signatureBlock(activeAccount?.signature ?? '')}${buildQuotedBody(target)}`,
+      showCc: false, showBcc: false, attachments: [],
+    };
+  }
+
+  async function handleQuickReply(target: Email, text: string) {
+    const accountId = activeAccountId;
+    if (!accountId) return;
+    const draft = quickReplyDraft(target, text);
+    // The first send asks once whether to hold messages back for a moment.
+    if (sendDelay.seconds === null) setSendDelay(await askSendDelay());
+    const delay = sendDelay.seconds ?? 0;
+    const outbound: OutboundEmail = {
+      to: [replyRecipient(target).email], cc: [], bcc: [],
+      subject: draft.subject, bodyHtml: draft.body, attachments: [],
+      replyToEmailId: target.id,
+    };
+    undoMail = null; dismissToast();
+    if (delay > 0) void startDelayedSend(accountId, outbound, delay, { draft, mode: 'reply', replyTo: target });
+    else fireSendEmail(accountId, outbound);
+    setTimeout(() => void refreshOutbox(), 300);
+  }
+
+  /** Continue a quick reply in the full composer, the typed text kept. */
+  function handleFullReply(target: Email, text: string) {
+    activeDraftId = createDraftEmail();
+    composeAutoFocus = true;
+    composeMode = 'reply';
+    composeReplyTo = target;
+    composeDraft = quickReplyDraft(target, text);
+    focusedPane = 'compose';
   }
 
   // Track in-flight preview-window fetches to avoid hammering IMAP while the
@@ -2292,10 +2342,10 @@
     searchQuery = `label:${value}`;
   }
 
-  async function handleOpenAttachment(attachmentIndex: number) {
-    if (!selectedEmail || !activeAccountId) return;
+  async function handleOpenAttachment(attachmentIndex: number, target: Email | null = selectedEmail) {
+    if (!target || !activeAccountId) return;
     try {
-      await openAttachment(activeAccountId, selectedEmail.id, attachmentIndex);
+      await openAttachment(activeAccountId, target.id, attachmentIndex);
     } catch (err) {
       // A missing desktop handler lands here too. Surfacing it is the whole
       // point: silently doing nothing reads as a broken app.
@@ -2314,12 +2364,12 @@
     }
   }
 
-  async function handleSaveAttachment(attachmentIndex: number, filename: string) {
-    if (!selectedEmail || !activeAccountId) return;
+  async function handleSaveAttachment(attachmentIndex: number, filename: string, target: Email | null = selectedEmail) {
+    if (!target || !activeAccountId) return;
     try {
       const savePath = await dialogSave({ defaultPath: filename });
       if (!savePath) return; // user cancelled
-      await saveAttachment(activeAccountId, selectedEmail.id, attachmentIndex, savePath);
+      await saveAttachment(activeAccountId, target.id, attachmentIndex, savePath);
     } catch (err) {
       console.error('Failed to save attachment:', err);
       syncErrors = [...syncErrors, String(err)];
@@ -2598,11 +2648,11 @@
   }
 
   /** A non-invitation .ics attachment opens the import dialog. */
-  async function handlePreviewCalendar(attachmentIndex: number) {
-    if (!selectedEmail || !activeAccountId) return;
-    const name = selectedEmail.attachments?.find((a) => a.index === attachmentIndex)?.filename ?? '';
+  async function handlePreviewCalendar(attachmentIndex: number, target: Email | null = selectedEmail) {
+    if (!target || !activeAccountId) return;
+    const name = target.attachments?.find((a) => a.index === attachmentIndex)?.filename ?? '';
     try {
-      showCalendarFile(name, await readCalendarAttachment(activeAccountId, selectedEmail.id, attachmentIndex));
+      showCalendarFile(name, await readCalendarAttachment(activeAccountId, target.id, attachmentIndex));
     } catch (err) {
       calendarFileError(err);
     }
@@ -4103,7 +4153,7 @@
                   {/if}
                 </div>
               {/if}
-              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} {ownAddresses} /></div>
+              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} /></div>
             </div>
           {/if}
         {:else if activeNav === 'calendar'}

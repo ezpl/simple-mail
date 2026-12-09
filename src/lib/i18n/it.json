@@ -124,6 +124,7 @@
     "replied": "Hai risposto a questo messaggio",
     "conversation": "Conversazione",
     "conversationSummary": "{count} messaggi · {sent} inviati · {received} ricevuti · {people}",
+    "openFullConversation": "Apri come conversazione completa",
     "directionSent": "↑ Inviato",
     "directionReceived": "↓ {name}",
     "sent": "Inviato",

@@ -10,6 +10,7 @@
   import { untrack } from 'svelte';
   import { t } from '$lib/i18n/index.svelte';
   import { escapeHtml, restoreRemoteImages, sanitizeComposeHtml } from '$lib/sanitizeHtml';
+  import { replyRecipient, replySubject, buildQuotedBody, signatureBlock as sharedSignatureBlock } from '$lib/replyBody';
 
   interface Attachment {
     name: string;
@@ -312,7 +313,7 @@
       } else if (mode === 'reply' && replyTo) {
         toChips = [replyRecipient(replyTo)];
         ccChips = [];
-        subjectField = `Re: ${replyTo.subject.replace(/^(Re|Fwd): /i, '')}`;
+        subjectField = replySubject(replyTo);
         bodyHtml = `<br>${sig}${buildQuotedBody(replyTo)}`;
       } else if (mode === 'replyAll' && replyTo) {
         // The receiving account's own addresses never go back to it.
@@ -325,7 +326,7 @@
           .filter((c) => !isOwn(c.email) && !seen.has(c.email.toLowerCase()) && !!seen.add(c.email.toLowerCase()))
           .map(chip);
         if (ccChips.length > 0) showCc = true;
-        subjectField = `Re: ${replyTo.subject.replace(/^(Re|Fwd): /i, '')}`;
+        subjectField = replySubject(replyTo);
         bodyHtml = `<br>${sig}${buildQuotedBody(replyTo)}`;
       } else if (mode === 'forward' && replyTo) {
         toChips = [];
@@ -388,35 +389,7 @@
     return () => document.removeEventListener('selectionchange', onSelectionChange);
   });
 
-  /** Who a reply goes to: the Reply-To address when the message set one
-   *  (RFC 5322 §3.6.2), else the sender. Reply-To arrives as a bare address or
-   *  `Name <addr>`; when it is the sender's own address the sender's name is
-   *  kept. */
-  function replyRecipient(email: Email): RecipientChip {
-    const raw = email.replyTo?.trim() ?? '';
-    const m = raw.match(/^(.*?)\s*<([^>]+)>\s*$/);
-    const addr = (m ? m[2] : raw).trim();
-    if (!addr || addr.toLowerCase() === email.from.email.toLowerCase()) {
-      return { name: email.from.name, email: email.from.email, display: `${email.from.name} <${email.from.email}>` };
-    }
-    const name = m?.[1].replace(/^"|"$/g, '').trim() ?? '';
-    return { name: name || addr, email: addr, display: name ? `${name} <${addr}>` : addr };
-  }
-
-  function signatureBlock(): string {
-    if (!signature) return '';
-    return `<div class="signature-block" style="margin-top:16px; color:#666;">${signature}</div>`;
-  }
-
-  function buildQuotedBody(email: Email): string {
-    const header = `<b>From:</b> ${escapeHtml(email.from.name)} &lt;${escapeHtml(email.from.email)}&gt;<br>` +
-      `<b>Sent:</b> ${escapeHtml(formatFullDate(email.date))}<br>` +
-      `<b>To:</b> ${escapeHtml(email.to.map((t) => t.name).join(', '))}<br>` +
-      `<b>Subject:</b> ${escapeHtml(email.subject)}`;
-    return `<br><br><div class="quote-block" style="border-left:3px solid var(--accent, #0078d4); padding-left:16px; margin-top:4px; color:#666;">` +
-      `<div style="font-size:12px; margin-bottom:8px;">${header}</div>` +
-      `<div>${sanitizeComposeHtml(email.body)}</div></div>`;
-  }
+  const signatureBlock = () => sharedSignatureBlock(signature);
 
   function buildForwardBody(email: Email): string {
     const header = `<b>From:</b> ${escapeHtml(email.from.name)} &lt;${escapeHtml(email.from.email)}&gt;<br>` +

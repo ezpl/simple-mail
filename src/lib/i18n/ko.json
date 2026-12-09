@@ -124,6 +124,7 @@
     "replied": "이 메시지에 회신했습니다",
     "conversation": "대화",
     "conversationSummary": "메시지 {count}개 · 보냄 {sent} · 받음 {received} · {people}",
+    "openFullConversation": "전체 대화로 열기",
     "directionSent": "↑ 보냄",
     "directionReceived": "↓ {name}",
     "sent": "보냄",

@@ -124,6 +124,7 @@
     "replied": "您已回复此邮件",
     "conversation": "会话",
     "conversationSummary": "{count} 封邮件 · 已发送 {sent} · 已接收 {received} · {people}",
+    "openFullConversation": "以完整对话打开",
     "directionSent": "↑ 已发送",
     "directionReceived": "↓ {name}",
     "sent": "已发送",

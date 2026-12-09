@@ -124,6 +124,7 @@
     "replied": "Sie haben auf diese Nachricht geantwortet",
     "conversation": "Unterhaltung",
     "conversationSummary": "{count} Nachrichten · {sent} gesendet · {received} empfangen · {people}",
+    "openFullConversation": "Als vollständige Unterhaltung öffnen",
     "directionSent": "↑ Gesendet",
     "directionReceived": "↓ {name}",
     "sent": "Gesendet",

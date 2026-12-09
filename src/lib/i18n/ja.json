@@ -124,6 +124,7 @@
     "replied": "このメッセージに返信しました",
     "conversation": "スレッド",
     "conversationSummary": "{count} 件のメッセージ · 送信 {sent} · 受信 {received} · {people}",
+    "openFullConversation": "会話全体で開く",
     "directionSent": "↑ 送信済み",
     "directionReceived": "↓ {name}",
     "sent": "送信済み",
