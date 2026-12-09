@@ -96,6 +96,16 @@
   let expanded = $state<Set<string>>(new Set());
   const isOwn = (e: Email) => ownAddresses.includes(e.from.email.toLowerCase());
 
+  /** What a message in a conversation is: one received (or received and replied to), or the user's own reply, forward or new message. */
+  type ResponseKind = 'received' | 'replied' | 'forwarded' | 'sent';
+  const FORWARD_PREFIX = /^\s*(fwd?|fw|wg|vs|tr|rv)\s*:/i;
+  const REPLY_PREFIX = /^\s*(re|sv|aw|ref?)\s*:/i;
+  function responseKind(e: Email): ResponseKind {
+    if (!isOwn(e)) return e.isReplied ? 'replied' : 'received';
+    if (FORWARD_PREFIX.test(e.subject)) return 'forwarded';
+    return e.inReplyTo || REPLY_PREFIX.test(e.subject) ? 'replied' : 'sent';
+  }
+
   function representative(members: Email[], preview: ThreadPreview): Email {
     const latest = members[members.length - 1];
     if (preview === 'latestReceived') return members.findLast((m) => !isOwn(m)) ?? latest;
@@ -353,6 +363,7 @@
       {@const email = row.email}
       {@const isThread = row.members.length > 1}
       {@const unreadInThread = row.members.filter((m) => !m.isRead).length}
+      {@const kind = responseKind(email)}
       {#if row.child}
       <div
         class="email-item thread-child"
@@ -367,6 +378,14 @@
       >
         <div class="email-content">
           <div class="email-top-row">
+            <span class="response-kind" aria-label={t(`messageList.kind_${kind}`)} data-tooltip={t(`messageList.kind_${kind}`)}>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                {#if kind === 'received'}<path d="M17 7L7 17M7 9v8h8" />
+                {:else if kind === 'replied'}<polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 00-4-4H4" />
+                {:else if kind === 'forwarded'}<polyline points="15 17 20 12 15 7" /><path d="M4 18v-2a4 4 0 014-4h12" />
+                {:else}<path d="M7 17L17 7M9 7h8v8" />{/if}
+              </svg>
+            </span>
             <span class="sender-name">
               {#if isOwn(email)}{t('messageList.toRecipients', { names: email.to.map((c) => c.name || c.email).join(', ') })}{:else}{email.from.name || email.from.email}{/if}
             </span>
@@ -1026,6 +1045,13 @@
 
   .thread-child {
     padding-left: 40px;
+  }
+
+  .response-kind {
+    display: inline-flex;
+    flex-shrink: 0;
+    margin-right: 6px;
+    color: var(--text-secondary);
   }
 
   .thread-folder {
