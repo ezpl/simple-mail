@@ -3764,7 +3764,8 @@
     padding: 20px 0;
   }
 
-  .settings-section + .settings-section {
+  .settings-section + .settings-section,
+  :global(.collapsible) + .settings-section {
     border-top: 1px solid var(--border-light);
   }
 
