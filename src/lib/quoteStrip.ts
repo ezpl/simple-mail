@@ -116,9 +116,14 @@ function toLines(html: string): Line[] {
 
 // ---- What a line is ----------------------------------------------------------------------------
 
-// Outlook's "-----Original Message-----" and its siblings, in any language and with any dashes.
+// Outlook's "-----Original Message-----" and its siblings, in any language and with any dashes; Gmail's
+// "---------- Forwarded message ---------" and Android's "---- Bob wrote ----" (after Mailgun Talon).
 const SEPARATOR = /^[-_=]{2,}\s*([^-_=].{0,60}?)\s*[-_=]{2,}$/;
-const SEPARATOR_WORDS = /original|opprinnel|oprindel|ursprüng|ursprung|origine|元のメッセージ|元の予定|原始|원본|원래/i;
+const SEPARATOR_WORDS = /original|opprinnel|oprindel|ursprüng|ursprung|origine|元のメッセージ|元の予定|原始|원본|원래|reply message|antwort nachricht|forwarded|videresend|vidarebefordra|weitergeleitet|transféré|reenviado|inoltrato|転送|전달된|转发|轉寄|\bwrote\b|\bskrev\b|\bschrieb\b/i;
+// Apple Mail's line above a forward.
+const FORWARD_LINE = /^(?:begin forwarded message|start på videresendt (?:melding|meddelelse)|början av vidarebefordrat meddelande|anfang der weitergeleiteten nachricht|début du message (?:réexpédié|transféré)|inicio del mensaje reenviado|inizio messaggio inoltrato)\s*:$/i;
+// "2026-03-02 10:00 GMT+01:00 Bob <bob@example.org>:" (after Mailgun Talon).
+const DATE_ADDRESS = /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b.{0,80}\S@\S+?>?\s*[:：]$/;
 
 const FROM_LABELS = new Set(['from', 'fra', 'från', 'von', 'de', 'da', '差出人', '보낸 사람', '发件人', '寄件者', '寄件人']);
 const HEADER_LABELS = new Set([
@@ -134,6 +139,12 @@ const HEADER_LABELS = new Set([
   '보낸 날짜', '받는 사람', '참조', '제목', '날짜', '시간', '위치',
   '发送时间', '收件人', '抄送', '主题', '时间', '地点', '位置', '日期',
   '寄件日期', '收件者', '副本', '主旨', '時間', '地點',
+]);
+// A header block that lost its From line still carries a subject with a date or recipient.
+const SUBJECT_LABELS = new Set(['subject', 'emne', 'ämne', 'betreff', 'objet', 'asunto', 'oggetto', '件名', '제목', '主题', '主旨']);
+const SENT_OR_TO_LABELS = new Set([
+  'sent', 'date', 'to', 'sendt', 'dato', 'til', 'skickat', 'datum', 'till', 'gesendet', 'an', 'envoyé', 'à', 'a',
+  'enviado', 'fecha', 'para', 'inviato', 'data', '送信日時', '宛先', '보낸 날짜', '받는 사람', '发送时间', '收件人', '寄件日期', '收件者',
 ]);
 function headerLabel(text: string): string | null {
   const m = /^([^:：]{1,20}?)\s*[:：]/.exec(text);
@@ -201,15 +212,21 @@ const isSignatureLine = (text: string) =>
 // After a sign-off, anything but a long line of prose.
 const isAfterClosing = (text: string) => DISCLAIMER.test(text) || words(text) <= 15;
 
+// "-Bob" or "– Bob Example" signing off (after GitHub's email_reply_parser).
+const DASH_NAME = /^[-–—]\s?\p{Lu}[\p{L}.]*(?: \p{Lu}[\p{L}.]*){0,2}$/u;
+
 const MAX_SIGNATURE_LINES = 25;
 function tailIs(lines: Line[], from: number, test: (text: string) => boolean): boolean {
   return lines.length - from <= MAX_SIGNATURE_LINES && lines.slice(from).every((l) => test(l.text));
 }
 
+/** Who wrote the message: the display name, or the name and address. */
+export type Sender = string | { name?: string; email?: string } | undefined;
+
 // "Glenn R. Larsen (Odal Sparebank)" is written "Glenn R. Larsen" or "Glenn"; "Larsen, Glenn" is turned round.
-function nameForms(sender: string | undefined): Set<string> {
+function nameForms(sender: Sender): Set<string> {
   const forms = new Set<string>();
-  let name = tidy((sender ?? '').replace(/\([^)]*\)|\[[^\]]*\]|["']/g, ' ')).toLowerCase();
+  let name = tidy(((typeof sender === 'string' ? sender : sender?.name) ?? '').replace(/\([^)]*\)|\[[^\]]*\]|["']/g, ' ')).toLowerCase();
   if (!name || name.includes('@')) return forms;
   const comma = /^([^,]+),\s*(.+)$/.exec(name);
   if (comma) name = `${comma[2]} ${comma[1]}`;
@@ -218,6 +235,35 @@ function nameForms(sender: string | undefined): Set<string> {
   if (first.length >= 2) forms.add(first);
   return forms;
 }
+
+// Words a sender may sign with when the display name says something else: the name's words and the
+// address's local part ("Odal Sparebank" <glenn.larsen@…> signs "Glenn"), plus the name's initials.
+function nameWords(sender: Sender): { words: Set<string>; initials: string } {
+  const name = typeof sender === 'string' ? sender : sender?.name ?? '';
+  const email = typeof sender === 'string' ? '' : sender?.email ?? '';
+  const nameParts = name.replace(/\([^)]*\)|\[[^\]]*\]|["',]/g, ' ').toLowerCase().split(/\s+/).filter((w) => w.length >= 2 && !w.includes('@'));
+  const localParts = email.split('@')[0].toLowerCase().split(/[._+-]+/).filter((w) => w.length >= 2 && /^\p{L}+$/u.test(w));
+  const initials = nameParts.length >= 2 ? nameParts.map((w) => w[0]).join('') : '';
+  return { words: new Set([...nameParts, ...localParts]), initials };
+}
+
+// A line of one to four capitalised words that are the sender's name words or initials ("Glenn", "G. Larsen", "GRL").
+function isWrittenName(text: string, known: { words: Set<string>; initials: string }): boolean {
+  const parts = text.replace(/[.,]$/, '').split(' ');
+  if (parts.length > 4 || !parts.every((w) => /^\p{Lu}/u.test(w))) return false;
+  const letters = text.replace(/[^\p{L}]/gu, '').toLowerCase();
+  if (known.initials.length >= 3 && letters === known.initials) return true;
+  let named = false;
+  for (const w of parts) {
+    const word = w.replace(/[.,]$/, '').toLowerCase();
+    if (known.words.has(word)) named = true;
+    else if (!/^\p{L}$/u.test(word)) return false;
+  }
+  return named;
+}
+
+// A thank-you is the writer's message, never a signature.
+const THANKS = /^(?:thanks|thank you|thx|ty|takk|tusen takk|mange takk|tak|tack|tusen tack|danke|merci|gracias|grazie|ありがとう|감사|谢谢|謝謝)(?=$|[\s,.!])/i;
 
 // ---- Cutting -----------------------------------------------------------------------------------
 
@@ -239,56 +285,70 @@ function quoteStart(lines: Line[]): number {
     if (WROTE_OPENER.test(text) && i + 1 < lines.length && !isWrote(lines[i + 1].text)
       && isWrote(`${text} ${lines[i + 1].text}`)) return lines[i].at;
     if (text.startsWith('>')) return lines[i].at;
-    // Outlook's header block without a separator line: two or more header lines, one of them "From".
-    let j = i, from = false;
+    if (FORWARD_LINE.test(text) || DATE_ADDRESS.test(text)) return lines[i].at;
+    // Outlook's header block without a separator line: two or more header lines, one of them "From",
+    // or, with the From line lost, a subject with a date or recipient (after Mailgun Talon).
+    let j = i, from = false, subject = false, sentOrTo = false;
     for (; j < lines.length; j++) {
       const label = headerLabel(lines[j].text);
       if (!label) break;
       from ||= FROM_LABELS.has(label);
+      subject ||= SUBJECT_LABELS.has(label);
+      sentOrTo ||= SENT_OR_TO_LABELS.has(label);
     }
-    if (j - i >= 2 && from) return lines[i].at;
+    if (j - i >= 2 && (from || (subject && sentOrTo))) return lines[i].at;
   }
   return -1;
 }
 
-function signatureStart(html: string, lines: Line[], sender: string | undefined): number[] {
+function signatureStart(html: string, lines: Line[], sender: Sender, learned: readonly string[]): number[] {
   const starts: number[] = [];
   const marker = earliest(html, SIGNATURE_MARKERS);
   if (marker >= 0) starts.push(marker);
   const names = nameForms(sender);
+  const known = nameWords(sender);
+  // "--" and "__" lines (the latter after GitHub's email_reply_parser).
   for (let i = lines.length - 1; i >= 0; i--) {
     const text = lines[i].text;
-    if (text === '--') { starts.push(lines[i].at); break; }
+    if (text === '--' || text === '__') { starts.push(lines[i].at); break; }
   }
+  // The tail this sender ends every message with.
+  const k = learned.length;
+  if (k > 0 && lines.length > k && lines.slice(-k).every((l, n) => l.text === learned[n])) starts.push(lines[lines.length - k].at);
   for (let i = 0; i < lines.length; i++) {
     const text = lines[i].text;
     if (isClosing(text) && tailIs(lines, i + 1, isAfterClosing)) starts.push(lines[i].at);
     else if (SENT_FROM.test(text) && tailIs(lines, i + 1, isSignatureLine)) starts.push(lines[i].at);
     else if (TEAMS.test(text) && tailIs(lines, i + 1, isAfterClosing)) {
       starts.push(i > 0 && /^_{10,}$/.test(lines[i - 1].text) ? lines[i - 1].at : lines[i].at);
-    } else if (names.has(text.toLowerCase().replace(/[.,]$/, '')) && tailIs(lines, i + 1, isSignatureLine)) starts.push(lines[i].at);
+    } else if ((names.has(text.toLowerCase().replace(/[.,]$/, '')) || isWrittenName(text, known) || DASH_NAME.test(text))
+      && tailIs(lines, i + 1, isSignatureLine)) starts.push(lines[i].at);
     else if (lines[i].blankBefore && tailIs(lines, i, isContact)) starts.push(lines[i].at);
   }
   return starts;
 }
 
-export function splitBody(html: string, sender?: string): BodyParts {
-  const lines = toLines(html);
-  // A cut needs the writer's own words above it, or a forward with nothing above its quote would show empty.
-  const hasReply = (cut: number) => lines.some((l) => l.textAt < cut && !isBanner(l.text) && /[\p{L}\p{N}]/u.test(l.text));
+// A cut needs the writer's own words above it, or a forward with nothing above its quote would show empty.
+const hasReplyAbove = (lines: Line[], cut: number) => lines.some((l) => l.textAt < cut && !isBanner(l.text) && /[\p{L}\p{N}]/u.test(l.text));
 
-  let main = html, quoted = '', signature = '';
-  const q = [earliest(html, QUOTE_MARKERS), quoteStart(lines)].filter((c) => c >= 0 && hasReply(c));
-  if (q.length) {
-    const cut = Math.min(...q);
-    quoted = html.slice(cut); main = html.slice(0, cut);
-  }
+/** Where the quoted history starts, or the body's length when there is none. */
+function quoteCut(html: string, lines: Line[]): number {
+  const q = [earliest(html, QUOTE_MARKERS), quoteStart(lines)].filter((c) => c >= 0 && hasReplyAbove(lines, c));
+  return q.length ? Math.min(...q) : html.length;
+}
+
+/** `learned` is the run of lines the sender ends every message with (see `learnSignature`). */
+export function splitBody(html: string, sender?: Sender, learned: readonly string[] = []): BodyParts {
+  const lines = toLines(html);
+  const cut = quoteCut(html, lines);
+  const quoted = html.slice(cut);
+  let main = html.slice(0, cut), signature = '';
 
   const kept = lines.filter((l) => l.textAt < main.length);
-  const s = signatureStart(main, kept, sender).filter((c) => c < main.length && hasReply(c));
+  const s = signatureStart(main, kept, sender, learned).filter((c) => c < main.length && hasReplyAbove(lines, c));
   if (s.length) {
-    const cut = Math.min(...s);
-    signature = main.slice(cut); main = main.slice(0, cut);
+    const at = Math.min(...s);
+    signature = main.slice(at); main = main.slice(0, at);
   }
   return { main, signature, quoted };
 }
@@ -296,8 +356,49 @@ export function splitBody(html: string, sender?: string): BodyParts {
 export interface ShowParts { full: boolean; signature: boolean; quoted: boolean }
 
 /** The body to render: the original as received when `full`, otherwise the shown parts. */
-export function visibleBody(html: string, show: ShowParts, sender?: string): string {
+export function visibleBody(html: string, show: ShowParts, sender?: Sender, learned: readonly string[] = []): string {
   if (show.full) return html;
-  const parts = splitBody(html, sender);
+  const parts = splitBody(html, sender, learned);
   return parts.main + (show.signature ? parts.signature : '') + (show.quoted ? parts.quoted : '');
+}
+
+// ---- Learning a sender's signature -------------------------------------------------------------
+
+/** The lines a message's writer wrote, quoted history left out. */
+function ownLines(html: string): string[] {
+  const lines = toLines(html);
+  const cut = quoteCut(html, lines);
+  return lines.filter((l) => l.textAt < cut).map((l) => l.text);
+}
+
+/**
+ * The longest run of lines that several of a sender's messages end with identically: their signature,
+ * whether or not a rule recognises it. `bodies` are the sender's recent messages. The run must end at
+ * least three of them (two when only two are given), each with its own words above it. A single line
+ * counts only where a rule also takes it for a signature; a leading thank-you stays the writer's.
+ */
+export function learnSignature(bodies: string[]): string[] {
+  const messages = bodies.map(ownLines).filter((l) => l.length > 0);
+  if (messages.length < 2) return [];
+  const need = messages.length === 2 ? 2 : 3;
+  const counts = new Map<string, number>();
+  for (const m of messages) {
+    // A run that is the whole message is not a signature under something written.
+    for (let k = 1; k < m.length && k <= MAX_SIGNATURE_LINES; k++) {
+      const key = m.slice(-k).join('\n');
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  let best: string[] = [];
+  for (const [key, n] of counts) {
+    const run = key.split('\n');
+    if (n >= need && run.length > best.length) best = run;
+  }
+  while (best.length && THANKS.test(best[0])) best = best.slice(1);
+  if (best.length === 1) {
+    const line = best[0];
+    const rule = isClosing(line) || SENT_FROM.test(line) || DASH_NAME.test(line) || isContact(line);
+    if (!rule) return [];
+  }
+  return best;
 }
