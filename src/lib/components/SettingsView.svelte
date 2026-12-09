@@ -15,7 +15,7 @@
   import { getVersion } from '@tauri-apps/api/app';
   import type { Account, MailServerSettings, CalDavSettings, CardDavSettings, Theme, AiConfigInput, AccountAiFeatures } from '$lib/types';
   import { standardFolderChoices, setStandardFolder, type StandardFolderChoices } from '$lib/data/dataService';
-  import { discoverMailSettings, testImapConnection, testSmtpConnection, listCalDavCalendars, setCalDavCalendarChoice, type ServerCalendar, googleSignInAvailable, googleSignIn, GOOGLE_TOKEN_PREFIX, userDisplayName } from '$lib/data/dataService';
+  import { discoverMailSettings, testImapConnection, testSmtpConnection, listCalDavCalendars, discoverDavServices, setCalDavCalendarChoice, type ServerCalendar, googleSignInAvailable, googleSignIn, GOOGLE_TOKEN_PREFIX, userDisplayName } from '$lib/data/dataService';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { mailView, setThreaded, setConversationOrder, type ConversationOrder } from '$lib/mailView.svelte';
   import { sendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
@@ -329,6 +329,95 @@
     return discoveredProvider.host === host ? discoveredProvider.name : '';
   });
   let checkingServers = $state(false);
+
+  // ── Calendar and contacts: one server login; each service may have a login of its own ──
+  type DavRow = { on: boolean; own: boolean; status: '' | 'found' | 'notFound' | 'signInFailed' };
+  const DAV_STATUS = { found: 'settings.davFound', notFound: 'settings.davNotFound', signInFailed: 'settings.davSignInFailed' } as const;
+  let davServer = $state('');
+  let davUsername = $state('');
+  let davPassword = $state('');
+  let showLoginPassword = $state(false);
+  let calRow = $state<DavRow>({ on: false, own: false, status: '' });
+  let cardRow = $state<DavRow>({ on: false, own: false, status: '' });
+  let davSearching = $state(false);
+  let davFindError = $state('');
+  let davSearchKey = '';
+  let davSearchNonce = 0;
+
+  const hostOf = (address: string) => { try { return new URL(/:\/\//.test(address) ? address : `https://${address}`).hostname.toLowerCase(); } catch { return ''; } };
+  /** The server address a stored calendar or contacts address belongs to: up to Nextcloud's DAV root, else the host. */
+  function serverOf(address: string): string {
+    const nextcloud = address.indexOf('/remote.php/');
+    if (nextcloud > 0) return address.slice(0, nextcloud);
+    try { return new URL(address).origin; } catch { return address; }
+  }
+
+  /** The stored calendar and contacts settings, read into the shared login and the two rows. */
+  function loadDavForm(account: Account | null) {
+    const cal = account?.calDavSettings?.url ? account.calDavSettings : null;
+    const card = account?.cardDavSettings?.url ? account.cardDavSettings : null;
+    const shared = [cal, card].find((d) => d && !isGoogleToken(d.password)) ?? null;
+    davServer = shared ? serverOf(shared.url) : '';
+    davUsername = shared?.username ?? '';
+    davPassword = shared?.password ?? '';
+    const own = (d: typeof cal) => !!d && (d.username !== davUsername || d.password !== davPassword || hostOf(d.url) !== hostOf(davServer));
+    calRow = { on: !!cal, own: own(cal), status: cal ? 'found' : '' };
+    cardRow = { on: !!card, own: own(card), status: card ? 'found' : '' };
+    davFindError = '';
+    davSearching = false;
+    davSearchKey = shared ? `${davServer}|${davUsername}|${davPassword}` : '';
+    davSearchNonce++;
+  }
+
+  /** Opens or closes a row's own login. Closed, the row takes the shared login, so an address on another host is dropped. */
+  function toggleOwnLogin(kind: 'cal' | 'card') {
+    const row = kind === 'cal' ? calRow : cardRow;
+    row.own = !row.own;
+    if (row.own) return;
+    const url = kind === 'cal' ? accountForm.calDavUrl : accountForm.cardDavUrl;
+    if (url && hostOf(url) !== hostOf(davServer)) {
+      if (kind === 'cal') accountForm.calDavUrl = ''; else accountForm.cardDavUrl = '';
+      row.on = false;
+      row.status = '';
+    }
+  }
+
+  /** The login a row uses: its own, or the shared one. */
+  function davLogin(kind: 'cal' | 'card'): { username: string; password: string } {
+    const own = kind === 'cal' ? calRow.own : cardRow.own;
+    if (own) return kind === 'cal'
+      ? { username: accountForm.calDavUsername || accountForm.email, password: accountForm.calDavPassword }
+      : { username: accountForm.cardDavUsername || accountForm.email, password: accountForm.cardDavPassword };
+    return { username: davUsername || accountForm.email, password: davPassword };
+  }
+
+  /** Looks up the calendar and contacts addresses on the server typed; on leaving a field only when something changed. */
+  async function findDav(always: boolean) {
+    const server = davServer.trim();
+    if (!server) return;
+    const key = `${server}|${davUsername}|${davPassword}`;
+    if (!always && key === davSearchKey) return;
+    davSearchKey = key;
+    const nonce = ++davSearchNonce;
+    davSearching = true;
+    davFindError = '';
+    try {
+      const found = await discoverDavServices(server, davUsername || accountForm.email, davPassword);
+      if (nonce !== davSearchNonce) return;
+      if (!calRow.own) {
+        calRow.status = found.calendar.status;
+        if (found.calendar.status === 'found') { accountForm.calDavUrl = found.calendar.url; calRow.on = true; serverCalendars = null; }
+      }
+      if (!cardRow.own) {
+        cardRow.status = found.contacts.status;
+        if (found.contacts.status === 'found') { accountForm.cardDavUrl = found.contacts.url; cardRow.on = true; }
+      }
+    } catch (e) {
+      if (nonce === davSearchNonce) davFindError = e instanceof Error ? e.message : String(e);
+    } finally {
+      if (nonce === davSearchNonce) davSearching = false;
+    }
+  }
   // Calendars fetched from the CalDAV server for the picker; null until fetched.
   let serverCalendars = $state<(ServerCalendar & { visible: boolean })[] | null>(null);
   let calendarFetch = $state<'idle' | 'loading' | 'error'>('idle');
@@ -339,7 +428,8 @@
     calendarFetch = 'loading';
     calendarFetchError = '';
     try {
-      const found = await listCalDavCalendars(accountForm.calDavUrl, accountForm.calDavUsername || accountForm.email, accountForm.calDavPassword);
+      const login = davLogin('cal');
+      const found = await listCalDavCalendars(accountForm.calDavUrl, login.username, login.password);
       if (selectedAccountId !== forAccount) return;
       serverCalendars = found.map((c) => ({ ...c, visible: true }));
       calendarFetch = 'idle';
@@ -380,6 +470,10 @@
   function setGoogleImport(kind: 'calendars' | 'contacts', on: boolean) {
     const token = accountForm.incomingPassword;
     const email = accountForm.email.trim();
+    const row = kind === 'calendars' ? calRow : cardRow;
+    row.on = on;
+    row.own = on;
+    row.status = on ? 'found' : '';
     if (kind === 'calendars') {
       accountForm.calDavUrl = on ? googleCalDavUrl(email) : '';
       accountForm.calDavUsername = on ? email : '';
@@ -555,6 +649,7 @@
       signature: account?.signature ?? '',
       avatarUrl: account?.avatarUrl ?? '',
     };
+    loadDavForm(account);
     // An account saved without servers gets them filled from its address.
     if (account && !ss?.incomingServer) queueAutoDiscover();
   }
@@ -626,16 +721,13 @@
     };
     // A server switched off is stored empty, so its old settings stop syncing.
     const cleared = () => ({ url: '', username: '', password: '' });
-    const calDavSettings: CalDavSettings | undefined = accountForm.calDavUrl.trim() ? {
-      url: accountForm.calDavUrl,
-      username: accountForm.calDavUsername || accountForm.email,
-      password: accountForm.calDavPassword,
-    } : existing?.calDavSettings?.url ? cleared() : undefined;
-    const cardDavSettings: CardDavSettings | undefined = accountForm.cardDavUrl.trim() ? {
-      url: accountForm.cardDavUrl,
-      username: accountForm.cardDavUsername || accountForm.email,
-      password: accountForm.cardDavPassword,
-    } : existing?.cardDavSettings?.url ? cleared() : undefined;
+    // The shared login is written into both, unless a row has a login of its own.
+    const calDavSettings: CalDavSettings | undefined = calRow.on && accountForm.calDavUrl.trim()
+      ? { url: accountForm.calDavUrl, ...davLogin('cal') }
+      : existing?.calDavSettings?.url ? cleared() : undefined;
+    const cardDavSettings: CardDavSettings | undefined = cardRow.on && accountForm.cardDavUrl.trim()
+      ? { url: accountForm.cardDavUrl, ...davLogin('card') }
+      : existing?.cardDavSettings?.url ? cleared() : undefined;
     // Built before the login test: another account may be shown by the time it ends.
     const fields = {
       name: buildAccountName(accountForm),
@@ -2903,18 +2995,6 @@
               {#if /(^|\.)gmail\.com$/i.test(accountForm.incomingServer.trim())}
                 {#if isGoogleToken(accountForm.incomingPassword)}
                   <div class="autodiscover-note">{t('settings.googleSignedIn')}</div>
-                  <div class="collection-assign">
-                    {#each [['calendars', googleImportCalendars], ['contacts', googleImportContacts]] as [kind, on] (kind)}
-                      <div class="form-row toggle-row">
-                        <button type="button" class="toggle-switch" class:on={on === true} aria-pressed={on === true}
-                          aria-label={t(kind === 'calendars' ? 'settings.googleImportCalendars' : 'settings.googleImportContacts')}
-                          onclick={() => toggleGoogleImport(kind as 'calendars' | 'contacts')}>
-                          <span class="toggle-knob"></span>
-                        </button>
-                        <span class="form-label toggle-label">{t(kind === 'calendars' ? 'settings.googleImportCalendars' : 'settings.googleImportContacts')}</span>
-                      </div>
-                    {/each}
-                  </div>
                   <div>
                     <button class="btn btn-secondary btn-sm" onclick={useAppPasswordInstead}>{t('settings.googleUseAppPassword')}</button>
                   </div>
@@ -3048,54 +3128,118 @@
           </section>
 
           {:else if accountTab === 'dav'}
-          <!-- CalDAV (Calendar Sync) -->
+          {#snippet eyeIcon(shown: boolean)}
+            {#if shown}
+              <svg width="16" height="16" viewBox="0 0 24 24"><path fill="currentColor" d="m9.343 18.782l-1.932-.518l.787-2.939a11 11 0 0 1-3.237-1.872l-2.153 2.154l-1.414-1.414l2.153-2.154a10.96 10.96 0 0 1-2.371-5.07l1.968-.359a9.002 9.002 0 0 0 17.713 0l1.968.358a10.96 10.96 0 0 1-2.372 5.071l2.154 2.154l-1.414 1.414l-2.154-2.154a11 11 0 0 1-3.237 1.872l.788 2.94l-1.932.517l-.788-2.94a11 11 0 0 1-3.74 0z"/></svg>
+            {:else}
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle cx="12" cy="12" r="3" /></svg>
+            {/if}
+          {/snippet}
+
+          {#snippet davRowHead(kind: 'cal' | 'card')}
+            {@const row = kind === 'cal' ? calRow : cardRow}
+            {@const url = kind === 'cal' ? accountForm.calDavUrl : accountForm.cardDavUrl}
+            {@const label = t(kind === 'cal' ? 'settings.davCalendar' : 'settings.davContacts')}
+            <div class="form-row toggle-row">
+              <button type="button" class="toggle-switch" class:on={row.on} aria-pressed={row.on} aria-label={label}
+                disabled={!row.on && !url.trim()} onclick={() => (row.on = !row.on)}>
+                <span class="toggle-knob"></span>
+              </button>
+              <span class="form-label toggle-label">{label}</span>
+              {#if row.status}
+                <span class="dav-status" class:error={row.status === 'signInFailed'}>{t(DAV_STATUS[row.status])}</span>
+              {/if}
+              <button type="button" class="btn btn-secondary btn-sm dav-own-btn" aria-expanded={row.own} onclick={() => toggleOwnLogin(kind)}>{t('settings.davDifferentLogin')}</button>
+            </div>
+            {#if url.trim() && !row.own}<div class="dav-found-url">{url}</div>{/if}
+          {/snippet}
+
+          <!-- Calendar and contacts: one server login finds both -->
           <section class="settings-section">
-            <h4 class="section-title">{t('settings.calDav')}</h4>
+            <h4 class="section-title">{t('settings.davServerLogin')}</h4>
             <div class="detail-form">
               <label class="form-row">
-                <span class="form-label">{t('settings.calDavUrl')}</span>
-                <input autocomplete="off" class="form-input" type="url" bind:value={accountForm.calDavUrl} placeholder="https://calendar.example.com/dav/" />
+                <span class="form-label">{t('settings.davServerAddress')}</span>
+                <input autocomplete="off" class="form-input" type="url" bind:value={davServer} onblur={() => findDav(false)} placeholder="https://cloud.example.com" />
               </label>
+              {#if /^http:\/\//i.test(davServer.trim())}
+                <div class="autodiscover-note error" role="alert">{t('settings.unencryptedWarning')}</div>
+              {/if}
               <label class="form-row">
                 <span class="form-label">{t('settings.username')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.calDavUsername} placeholder={accountForm.email || 'username'} oninput={() => propagateField(accountForm.calDavUsername, 'caldav', 'cardDavUsername')} />
+                <input autocomplete="off" class="form-input" type="text" bind:value={davUsername} onblur={() => findDav(false)} placeholder={accountForm.email || 'username'} />
               </label>
-              <label class="form-row" style:display={hidesToken(accountForm.calDavPassword, accountForm.calDavUrl) ? 'none' : null}>
+              <label class="form-row">
                 <span class="form-label">{t('settings.password')}</span>
                 <div class="password-wrapper">
-                  {#if showCalDavPassword}
-                    <input autocomplete="off" class="form-input password-input" type="text" bind:value={accountForm.calDavPassword} />
-                  {:else}
-                    <input autocomplete="off" class="form-input password-input" type="password" bind:value={accountForm.calDavPassword} />
-                  {/if}
-                  <button class="password-toggle" type="button" onclick={() => showCalDavPassword = !showCalDavPassword} aria-label={showCalDavPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip={showCalDavPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip-position="bottom">
-                    {#if showCalDavPassword}
-                      <svg width="16" height="16" viewBox="0 0 24 24">
-                        <path fill="currentColor" d="m9.343 18.782l-1.932-.518l.787-2.939a11 11 0 0 1-3.237-1.872l-2.153 2.154l-1.414-1.414l2.153-2.154a10.96 10.96 0 0 1-2.371-5.07l1.968-.359a9.002 9.002 0 0 0 17.713 0l1.968.358a10.96 10.96 0 0 1-2.372 5.071l2.154 2.154l-1.414 1.414l-2.154-2.154a11 11 0 0 1-3.237 1.872l.788 2.94l-1.932.517l-.788-2.94a11 11 0 0 1-3.74 0z"/>
-                      </svg>
-                    {:else}
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                        <circle cx="12" cy="12" r="3" />
-                      </svg>
-                    {/if}
-                  </button>
+                  <input autocomplete="off" class="form-input password-input" type={showLoginPassword ? 'text' : 'password'} bind:value={davPassword} onblur={() => findDav(false)} />
+                  <button class="password-toggle" type="button" onclick={() => showLoginPassword = !showLoginPassword} aria-label={showLoginPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip={showLoginPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip-position="bottom">{@render eyeIcon(showLoginPassword)}</button>
                 </div>
               </label>
-              {#if accountForm.calDavUrl.trim()}
+              <div>
+                <button class="btn btn-secondary btn-sm" onclick={() => findDav(true)} disabled={!davServer.trim() || davSearching}>
+                  {davSearching ? t('settings.davFinding') : t('settings.davFind')}
+                </button>
+              </div>
+              {#if davFindError}
+                <div class="autodiscover-note error" role="alert">{davFindError}</div>
+              {/if}
+              {#if /(^|\.)gmail\.com$/i.test(accountForm.incomingServer.trim())}
+                {#if isGoogleToken(accountForm.incomingPassword)}
+                  <div class="autodiscover-note">{t('settings.googleSignedIn')}</div>
+                  <div class="collection-assign">
+                    {#each [['calendars', googleImportCalendars], ['contacts', googleImportContacts]] as [kind, on] (kind)}
+                      <div class="form-row toggle-row">
+                        <button type="button" class="toggle-switch" class:on={on === true} aria-pressed={on === true}
+                          aria-label={t(kind === 'calendars' ? 'settings.googleImportCalendars' : 'settings.googleImportContacts')}
+                          onclick={() => toggleGoogleImport(kind as 'calendars' | 'contacts')}>
+                          <span class="toggle-knob"></span>
+                        </button>
+                        <span class="form-label toggle-label">{t(kind === 'calendars' ? 'settings.googleImportCalendars' : 'settings.googleImportContacts')}</span>
+                      </div>
+                    {/each}
+                  </div>
+                {:else if googleAvailable}
+                  <div>
+                    <button class="btn btn-secondary btn-sm" onclick={signInWithGoogle} disabled={googleSigningIn}>
+                      {googleSigningIn ? t('settings.googleSigningIn') : t('settings.googleSignIn')}
+                    </button>
+                  </div>
+                {/if}
+              {/if}
+            </div>
+          </section>
+
+          <!-- Calendar -->
+          <section class="settings-section">
+            <div class="detail-form">
+              {@render davRowHead('cal')}
+              {#if calRow.own}
+                <div class="dav-own">
+                  <label class="form-row">
+                    <span class="form-label">{t('settings.calDavUrl')}</span>
+                    <input autocomplete="off" class="form-input" type="url" bind:value={accountForm.calDavUrl} oninput={() => { calRow.on = !!accountForm.calDavUrl.trim(); calRow.status = ''; }} placeholder="https://calendar.example.com/dav/" />
+                  </label>
+                  <label class="form-row">
+                    <span class="form-label">{t('settings.username')}</span>
+                    <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.calDavUsername} placeholder={accountForm.email || 'username'} />
+                  </label>
+                  <label class="form-row" style:display={hidesToken(accountForm.calDavPassword, accountForm.calDavUrl) ? 'none' : null}>
+                    <span class="form-label">{t('settings.password')}</span>
+                    <div class="password-wrapper">
+                      <input autocomplete="off" class="form-input password-input" type={showCalDavPassword ? 'text' : 'password'} bind:value={accountForm.calDavPassword} />
+                      <button class="password-toggle" type="button" onclick={() => showCalDavPassword = !showCalDavPassword} aria-label={showCalDavPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip={showCalDavPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip-position="bottom">{@render eyeIcon(showCalDavPassword)}</button>
+                    </div>
+                  </label>
+                </div>
+              {/if}
+              {#if calRow.on && accountForm.calDavUrl.trim()}
                 <div class="collection-assign">
                   {#if serverCalendars && serverCalendars.length > 0}
                     <span class="form-label">{t('settings.calendarsToShow')}</span>
                     {#each serverCalendars as cal (cal.url)}
                       <div class="form-row toggle-row">
-                        <button
-                          type="button"
-                          class="toggle-switch"
-                          class:on={cal.visible}
-                          aria-pressed={cal.visible}
-                          aria-label={cal.displayName || cal.url}
-                          onclick={() => { cal.visible = !cal.visible; }}
-                        >
+                        <button type="button" class="toggle-switch" class:on={cal.visible} aria-pressed={cal.visible} aria-label={cal.displayName || cal.url} onclick={() => { cal.visible = !cal.visible; }}>
                           <span class="toggle-knob"></span>
                         </button>
                         <span class="form-label toggle-label">{cal.displayName || cal.url}</span>
@@ -3114,20 +3258,13 @@
                 </div>
               {/if}
               {#if isMailboxEnabled && calCollections.length > 0}
-                <!-- Assigning none leaves the mailbox seeing all of them, so
-                     the ticks only ever narrow. -->
+                <!-- Assigning none leaves the mailbox seeing all of them, so the ticks only ever narrow. -->
                 <div class="collection-assign">
                   <span class="form-label">{t('settings.mailboxCalendars')}</span>
                   {#each calCollections as col (col.url)}
                     <div class="form-row toggle-row">
-                      <button
-                        type="button"
-                        class="toggle-switch"
-                        class:on={col.assigned}
-                        aria-pressed={col.assigned}
-                        aria-label={col.displayName || col.url}
-                        onclick={() => selectedAccountId && toggleCollection(selectedAccountId, 'caldav', col.url, !col.assigned)}
-                      >
+                      <button type="button" class="toggle-switch" class:on={col.assigned} aria-pressed={col.assigned} aria-label={col.displayName || col.url}
+                        onclick={() => selectedAccountId && toggleCollection(selectedAccountId, 'caldav', col.url, !col.assigned)}>
                         <span class="toggle-knob"></span>
                       </button>
                       <span class="form-label toggle-label">{col.displayName || col.url}</span>
@@ -3141,53 +3278,36 @@
             </div>
           </section>
 
-          <!-- CardDAV (Contacts Sync) -->
+          <!-- Contacts -->
           <section class="settings-section">
-            <h4 class="section-title">{t('settings.cardDav')}</h4>
             <div class="detail-form">
-              <label class="form-row">
-                <span class="form-label">{t('settings.cardDavUrl')}</span>
-                <input autocomplete="off" class="form-input" type="url" bind:value={accountForm.cardDavUrl} placeholder="https://contacts.example.com/dav/" />
-              </label>
-              <label class="form-row">
-                <span class="form-label">{t('settings.username')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.cardDavUsername} placeholder={accountForm.email || 'username'} />
-              </label>
-              <label class="form-row" style:display={hidesToken(accountForm.cardDavPassword, accountForm.cardDavUrl) ? 'none' : null}>
-                <span class="form-label">{t('settings.password')}</span>
-                <div class="password-wrapper">
-                  {#if showCardDavPassword}
-                    <input autocomplete="off" class="form-input password-input" type="text" bind:value={accountForm.cardDavPassword} />
-                  {:else}
-                    <input autocomplete="off" class="form-input password-input" type="password" bind:value={accountForm.cardDavPassword} />
-                  {/if}
-                  <button class="password-toggle" type="button" onclick={() => showCardDavPassword = !showCardDavPassword} aria-label={showCardDavPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip={showCardDavPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip-position="bottom">
-                    {#if showCardDavPassword}
-                      <svg width="16" height="16" viewBox="0 0 24 24">
-                        <path fill="currentColor" d="m9.343 18.782l-1.932-.518l.787-2.939a11 11 0 0 1-3.237-1.872l-2.153 2.154l-1.414-1.414l2.153-2.154a10.96 10.96 0 0 1-2.371-5.07l1.968-.359a9.002 9.002 0 0 0 17.713 0l1.968.358a10.96 10.96 0 0 1-2.372 5.071l2.154 2.154l-1.414 1.414l-2.154-2.154a11 11 0 0 1-3.237 1.872l.788 2.94l-1.932.517l-.788-2.94a11 11 0 0 1-3.74 0z"/>
-                      </svg>
-                    {:else}
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                        <circle cx="12" cy="12" r="3" />
-                      </svg>
-                    {/if}
-                  </button>
+              {@render davRowHead('card')}
+              {#if cardRow.own}
+                <div class="dav-own">
+                  <label class="form-row">
+                    <span class="form-label">{t('settings.cardDavUrl')}</span>
+                    <input autocomplete="off" class="form-input" type="url" bind:value={accountForm.cardDavUrl} oninput={() => { cardRow.on = !!accountForm.cardDavUrl.trim(); cardRow.status = ''; }} placeholder="https://contacts.example.com/dav/" />
+                  </label>
+                  <label class="form-row">
+                    <span class="form-label">{t('settings.username')}</span>
+                    <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.cardDavUsername} placeholder={accountForm.email || 'username'} />
+                  </label>
+                  <label class="form-row" style:display={hidesToken(accountForm.cardDavPassword, accountForm.cardDavUrl) ? 'none' : null}>
+                    <span class="form-label">{t('settings.password')}</span>
+                    <div class="password-wrapper">
+                      <input autocomplete="off" class="form-input password-input" type={showCardDavPassword ? 'text' : 'password'} bind:value={accountForm.cardDavPassword} />
+                      <button class="password-toggle" type="button" onclick={() => showCardDavPassword = !showCardDavPassword} aria-label={showCardDavPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip={showCardDavPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip-position="bottom">{@render eyeIcon(showCardDavPassword)}</button>
+                    </div>
+                  </label>
                 </div>
-              </label>
+              {/if}
               {#if isMailboxEnabled && cardCollections.length > 0}
                 <div class="collection-assign">
                   <span class="form-label">{t('settings.mailboxAddressBooks')}</span>
                   {#each cardCollections as col (col.url)}
                     <div class="form-row toggle-row">
-                      <button
-                        type="button"
-                        class="toggle-switch"
-                        class:on={col.assigned}
-                        aria-pressed={col.assigned}
-                        aria-label={col.displayName || col.url}
-                        onclick={() => selectedAccountId && toggleCollection(selectedAccountId, 'carddav', col.url, !col.assigned)}
-                      >
+                      <button type="button" class="toggle-switch" class:on={col.assigned} aria-pressed={col.assigned} aria-label={col.displayName || col.url}
+                        onclick={() => selectedAccountId && toggleCollection(selectedAccountId, 'carddav', col.url, !col.assigned)}>
                         <span class="toggle-knob"></span>
                       </button>
                       <span class="form-label toggle-label">{col.displayName || col.url}</span>
@@ -3276,6 +3396,31 @@
     overflow: hidden;
     outline: none;
     gap: 4px;
+  }
+
+  .dav-status {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .dav-status.error {
+    color: var(--danger, #d13438);
+  }
+
+  .dav-own-btn {
+    margin-left: auto;
+  }
+
+  .dav-found-url {
+    font-size: 11px;
+    color: var(--text-secondary);
+    word-break: break-all;
+  }
+
+  .dav-own {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
   }
 
   .account-tabs {

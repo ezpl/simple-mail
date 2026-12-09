@@ -297,7 +297,7 @@ pub async fn list_calendar_collections(home_url: &str, username: &str, password:
 
 /// Extract the first `<d:href>` value nested inside a named property.
 /// Works for `current-user-principal`, `calendar-home-set`, `addressbook-home-set`, etc.
-fn parse_single_href_prop(xml: &str, prop_name: &str) -> Option<String> {
+pub(crate) fn parse_single_href_prop(xml: &str, prop_name: &str) -> Option<String> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     let mut in_target = false;
@@ -1505,7 +1505,7 @@ fn local_name(name: &[u8]) -> String {
 }
 
 /// Resolve a potentially relative href against a base URL.
-fn resolve_url(base_url: &str, href: &str) -> String {
+pub(crate) fn resolve_url(base_url: &str, href: &str) -> String {
     if href.starts_with("http://") || href.starts_with("https://") {
         return href.to_string();
     }

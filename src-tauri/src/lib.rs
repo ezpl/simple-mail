@@ -1,4 +1,5 @@
 mod chrome;
+mod dav_discovery;
 mod db;
 mod file_clipboard;
 mod login;
@@ -4575,6 +4576,15 @@ async fn list_caldav_calendars(url: String, username: String, password: String) 
         })
 }
 
+/// The calendar and contacts addresses of the server at `server`, found with one login. Contacts only that host.
+#[tauri::command]
+async fn discover_dav_services(server: String, username: String, password: String) -> Result<dav_discovery::Discovery, String> {
+    let url = dav_discovery::parse_server(&server)?;
+    let auth = google_oauth::dav_authorisation(url.as_str(), &username, &password).await.map_err(|e| format!("{e:#}"))?;
+    let transport = dav_discovery::Http::new(auth)?;
+    Ok(dav_discovery::discover(&transport, &url).await)
+}
+
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 struct CalendarChoice {
@@ -8126,6 +8136,7 @@ pub fn run() {
             test_smtp_connection,
             test_caldav_connection,
             list_caldav_calendars,
+            discover_dav_services,
             set_caldav_calendar_choice,
             test_carddav_connection,
             sync_calendars,

@@ -917,6 +917,19 @@ export async function listCalDavCalendars(url: string, username: string, passwor
   return (await inv('list_caldav_calendars', { url, username, password })) as ServerCalendar[];
 }
 
+/** What the search found for one service on a calendar and contacts server. */
+export interface DavFound {
+  status: 'found' | 'notFound' | 'signInFailed';
+  url: string;
+}
+
+/** Find a server's calendar and contacts addresses from its address and one login; only that host is contacted. */
+export async function discoverDavServices(server: string, username: string, password: string): Promise<{ calendar: DavFound; contacts: DavFound }> {
+  const inv = isTauri() ? await getInvoke() : null;
+  if (!inv) return { calendar: { status: 'notFound', url: '' }, contacts: { status: 'notFound', url: '' } };
+  return (await inv('discover_dav_services', { server, username, password })) as { calendar: DavFound; contacts: DavFound };
+}
+
 /** Store which server calendars are shown; unpicked ones stay hidden after sync. */
 export async function setCalDavCalendarChoice(accountId: string, calendars: (ServerCalendar & { visible: boolean })[]): Promise<void> {
   // The calendar view shows what the hidden list leaves out, so the choice is written there.
