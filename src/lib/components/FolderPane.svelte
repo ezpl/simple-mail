@@ -259,6 +259,47 @@
     onMarkFolderRead?.(folderId);
   }
 
+  function openMoveMenu(folderId: string) {
+    const row = document.querySelector<HTMLElement>(`[data-folder-id="${CSS.escape(folderId)}"]`);
+    const rect = row?.getBoundingClientRect();
+    menu = { kind: 'move', folderId, x: rect ? rect.left + 24 : 24, y: rect ? rect.bottom + 4 : 80 };
+  }
+
+  /** Keys for the folder in focus in this pane: F2, Ctrl+Shift+M, Delete, Ctrl+Shift+P, and the tree's
+   *  Left/Right as in Windows Explorer. Letters match the physical key, so every layout works.
+   *  True when the key was used here; false leaves it to the page. */
+  export function handleKey(ev: KeyboardEvent, id: string): boolean {
+    if (editing || menu?.kind === 'move') return false;
+    const mod = ev.ctrlKey || ev.metaKey;
+    const plain = !mod && !ev.shiftKey && !ev.altKey;
+    if (ev.key === 'F2' && plain) { if (isOwn(id)) startRename(id); return true; }
+    if (ev.key === 'Delete' && plain) { if (isOwn(id)) doDelete(id); return true; }
+    if (mod && ev.shiftKey && !ev.altKey && ev.code === 'KeyM') { if (isOwn(id)) openMoveMenu(id); return true; }
+    if (mod && ev.shiftKey && !ev.altKey && ev.code === 'KeyP') { onToggleFolderFavorite?.(id); return true; }
+    if (!plain || (ev.key !== 'ArrowRight' && ev.key !== 'ArrowLeft')) return false;
+    const row = sortedFolders.find((r) => r.folder.id === id);
+    if (!row) return false;
+    const open = expanded.has(id);
+    if (ev.key === 'ArrowRight') {
+      if (!row.hasChildren || open) return false;
+      expanded = new Set([...expanded, id]);
+      return true;
+    }
+    if (row.hasChildren && open) {
+      const next = new Set(expanded);
+      next.delete(id);
+      expanded = next;
+      return true;
+    }
+    if (!row.parent) return false;
+    // Up to the nearest parent that holds mail; a container alone cannot be opened.
+    const parentOf = new Map(sortedFolders.map((r) => [r.folder.id, r.parent]));
+    for (let p = row.parent; p; p = parentOf.get(p) ?? '') {
+      if (folders.find((x) => x.id === p)?.selectable !== false) { onSelectFolder(p); break; }
+    }
+    return true;
+  }
+
   function doCreateFolder(parent: string) {
     startCreate(parent);
   }
@@ -352,6 +393,7 @@
     class:folder-node={folder.selectable === false}
     class:drop-target={dropTarget === folder.id}
     style:padding-left="{16 + depth * 22}px"
+    data-folder-id={folder.id}
     draggable={isOwn(folder.id)}
     onclick={() => { if (folder.selectable !== false) onSelectFolder(folder.id); }}
     oncontextmenu={(ev) => contextMenu(ev, folder.id)}
@@ -488,15 +530,21 @@
           <button class="menu-item" disabled={(unreadCounts[folderId] ?? 0) === 0} onclick={() => doMarkRead(folderId)}>{t('readingPane.markAllRead')}</button>
         {/if}
         {#if isOwn(folderId)}
-          <button class="menu-item" onclick={() => startRename(folderId)}>{t('folders.rename')}</button>
-          <button class="menu-item" onclick={(ev) => { ev.stopPropagation(); menu = { kind: 'move', folderId, x: menu!.x, y: menu!.y }; }}>{t('folders.moveTo')}…</button>
-          <button class="menu-item" onclick={() => doDelete(folderId)}>{t('common.delete')}</button>
+          <button class="menu-item menu-item-shortcut" onclick={() => startRename(folderId)}>
+            <span>{t('folders.rename')}</span><span class="menu-shortcut">F2</span>
+          </button>
+          <button class="menu-item menu-item-shortcut" onclick={(ev) => { ev.stopPropagation(); menu = { kind: 'move', folderId, x: menu!.x, y: menu!.y }; }}>
+            <span>{t('folders.moveTo')}…</span><span class="menu-shortcut">Ctrl+Shift+M</span>
+          </button>
+          <button class="menu-item menu-item-shortcut" onclick={() => doDelete(folderId)}>
+            <span>{t('common.delete')}</span><span class="menu-shortcut">Delete</span>
+          </button>
         {/if}
         {#if (menuFolder.id === 'deleted' || menuFolder.id === 'junk') && (folderEmailCounts[menuFolder.id] ?? 0) > 0}
           <button class="menu-item" onclick={() => doEmptyFolder(menuFolder.id)}>{t('folders.emptyFolder')}</button>
         {/if}
-        <button class="menu-item" onclick={() => doToggleFavorite(menuFolder.id)}>
-          {menuFolder.isFavorite ? t('folders.unpin') : t('folders.pin')}
+        <button class="menu-item menu-item-shortcut" onclick={() => doToggleFavorite(menuFolder.id)}>
+          <span>{menuFolder.isFavorite ? t('folders.unpin') : t('folders.pin')}</span><span class="menu-shortcut">Ctrl+Shift+P</span>
         </button>
         <div class="menu-heading">{t('folders.colour')}</div>
         <div class="colour-row">

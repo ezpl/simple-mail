@@ -784,6 +784,14 @@
       // ── Find: Ctrl+F ──
       if (mod && e.key === 'f' && !e.shiftKey && !e.altKey) { e.preventDefault(); prevSearchFocus = { focusedPane, calInnerPane, selectedEmailId, selectedContactId, activeNav }; titleBarRef?.focusSearch(); return; }
 
+      // ── Folder in focus: F2, Ctrl+Shift+M, Delete, Ctrl+Shift+P and the tree's Left/Right ──
+      if (activeNav === 'mail' && focusedPane === 'folders' && folderPaneVisible && !isEditing && activeFolder
+        && folderPaneRef?.handleKey(e, activeFolder)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+
       // ── Print: Ctrl+P ──
       if (mod && e.key === 'p') { e.preventDefault(); handlePrint(); return; }
 
@@ -4177,7 +4185,7 @@
   let contactsViewRef = $state<{ navigateArrow: (key: string) => void; emailSelected: () => void; meetSelected: () => void; callSelected: () => void; toggleSelectedFavorite: () => void; toggleShowMuted: () => void } | null>(null);
   let calendarViewRef = $state<{ navigateCalList: (key: string) => 'at-top' | 'at-bottom' | 'moved'; navigateMiniCal: (key: string) => void; navigateMainCal: (key: string, shift?: boolean) => void; clearSelection: () => boolean; goToToday: () => void; focusSearchResults: () => void; navigateSearchResults: (key: string) => boolean; toggleFocusedCalListItem: () => boolean; editSearchSelectedEvent: () => void; deleteSearchSelectedEvent: () => void; joinMeeting: () => boolean; hasDetailModal: () => boolean } | null>(null);
   let messageListRef = $state<{ cycleInboxTab: () => boolean; neighbour: (down: boolean) => Email | null; extend: (down: boolean) => Email | null; selectAll: () => void } | null>(null);
-  let folderPaneRef = $state<{ neighbour: (down: boolean) => string | null; startCreate: (parent: string) => void } | null>(null);
+  let folderPaneRef = $state<{ neighbour: (down: boolean) => string | null; startCreate: (parent: string) => void; handleKey: (ev: KeyboardEvent, id: string) => boolean } | null>(null);
 
   /** A folder's name in the interface language, or its id when the account has no such folder. */
   function folderTitle(folders: Account['folders'] | undefined, id: string): string {
