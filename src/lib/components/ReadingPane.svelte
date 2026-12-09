@@ -560,7 +560,7 @@
         {#each orderedConversation as m (m.id)}
           {@const own = isOwn(m)}
           {@const open = m.id === email.id}
-          {@const parts = m.body ? splitBody(m.body) : null}
+          {@const parts = m.body ? splitBody(m.body, m.from.name) : null}
           {@const stripped = !!parts && (parts.quoted !== '' || parts.signature !== '')}
           {@const shown = showFor(m.id)}
           <article class="message-card" class:sent={own} class:received={!own} class:open use:watchCard={m.id} style="--contact-colour: {contactColour(m.from.email)}" aria-current={open}>
@@ -596,7 +596,7 @@
             {#if m.body && parts}
               <div class="card-body" class:inverted={darkMode}>
                 <MailBodyFrame
-                  html={bodySrcdoc(stripped ? visibleBody(m.body, shown) : m.body, remoteAllowedOn(m))}
+                  html={bodySrcdoc(stripped ? visibleBody(m.body, shown, m.from.name) : m.body, remoteAllowedOn(m))}
                   {darkMode}
                   onFocus={() => onFocus?.()}
                   onHoverLink={(href) => (hoveredLink = href)}
