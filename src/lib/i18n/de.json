@@ -764,7 +764,6 @@
     "noProfiles": "Dieser PC folgt keinem Profil.",
     "filesOnly": "Nur Dateien",
     "carrier": "Automatisch synchronisieren über",
-    "carrierHint": "Ein ausgeblendeter Ordner namens Simple Mail Settings in diesem Konto enthält das verschlüsselte Profil. Wählen Sie Nur Dateien, um es mit exportierten Dateien zu übertragen.",
     "lastSync": "Zuletzt synchronisiert {time}",
     "neverSynced": "Noch nicht synchronisiert",
     "syncNow": "Jetzt synchronisieren",

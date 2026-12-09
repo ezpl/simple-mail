@@ -764,7 +764,6 @@
     "noProfiles": "この PC はプロファイルをフォローしていません。",
     "filesOnly": "ファイルのみ",
     "carrier": "自動同期に使うアカウント",
-    "carrierHint": "このアカウントの Simple Mail Settings という非表示フォルダーに暗号化されたプロファイルが保存されます。エクスポートしたファイルで移す場合は「ファイルのみ」を選びます。",
     "lastSync": "最終同期 {time}",
     "neverSynced": "まだ同期されていません",
     "syncNow": "今すぐ同期",

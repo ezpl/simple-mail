@@ -2315,7 +2315,6 @@
                   <Select bind:value={syncNew.carrier} options={syncCarrierOptions(syncNew.accountIds)} />
                 </div>
               </label>
-              <p class="dav-description">{t('settingsSync.carrierHint')}</p>
               <div>
                 <button class="btn btn-primary btn-sm" onclick={handleCreateSyncProfile}
                   disabled={syncBusy || !syncNew.passphrase || syncNew.accountIds.length === 0}>{t('settingsSync.create')}</button>

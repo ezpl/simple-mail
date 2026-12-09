@@ -764,7 +764,6 @@
     "noProfiles": "This PC follows no profile.",
     "filesOnly": "Files only",
     "carrier": "Sync automatically through",
-    "carrierHint": "A hidden folder named Simple Mail Settings on this account holds the encrypted profile. Choose Files only to move it with exported files.",
     "lastSync": "Last synced {time}",
     "neverSynced": "Not synced yet",
     "syncNow": "Sync now",

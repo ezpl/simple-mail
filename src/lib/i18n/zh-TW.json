@@ -764,7 +764,6 @@
     "noProfiles": "此電腦未追蹤任何設定檔。",
     "filesOnly": "僅檔案",
     "carrier": "自動同步所用帳戶",
-    "carrierHint": "此帳戶中名為 Simple Mail Settings 的隱藏資料夾保存加密的設定檔。選擇「僅檔案」可透過匯出的檔案移轉。",
     "lastSync": "上次同步 {time}",
     "neverSynced": "尚未同步",
     "syncNow": "立即同步",

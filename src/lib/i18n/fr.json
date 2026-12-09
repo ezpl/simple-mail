@@ -764,7 +764,6 @@
     "noProfiles": "Ce PC ne suit aucun profil.",
     "filesOnly": "Fichiers uniquement",
     "carrier": "Synchroniser automatiquement via",
-    "carrierHint": "Un dossier masqué nommé Simple Mail Settings sur ce compte contient le profil chiffré. Choisissez Fichiers uniquement pour le transférer avec des fichiers exportés.",
     "lastSync": "Dernière synchronisation {time}",
     "neverSynced": "Pas encore synchronisé",
     "syncNow": "Synchroniser maintenant",

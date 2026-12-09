@@ -764,7 +764,6 @@
     "noProfiles": "此电脑未关注任何配置文件。",
     "filesOnly": "仅文件",
     "carrier": "自动同步所用帐户",
-    "carrierHint": "此帐户中名为 Simple Mail Settings 的隐藏文件夹保存加密的配置文件。选择“仅文件”可通过导出的文件转移。",
     "lastSync": "上次同步 {time}",
     "neverSynced": "尚未同步",
     "syncNow": "立即同步",

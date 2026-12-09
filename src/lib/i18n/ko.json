@@ -764,7 +764,6 @@
     "noProfiles": "이 PC는 따르는 프로필이 없습니다.",
     "filesOnly": "파일만",
     "carrier": "자동 동기화에 사용할 계정",
-    "carrierHint": "이 계정의 Simple Mail Settings라는 숨겨진 폴더에 암호화된 프로필이 저장됩니다. 내보낸 파일로 옮기려면 파일만을 선택하세요.",
     "lastSync": "마지막 동기화 {time}",
     "neverSynced": "아직 동기화되지 않음",
     "syncNow": "지금 동기화",

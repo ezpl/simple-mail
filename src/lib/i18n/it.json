@@ -764,7 +764,6 @@
     "noProfiles": "Questo PC non segue alcun profilo.",
     "filesOnly": "Solo file",
     "carrier": "Sincronizza automaticamente tramite",
-    "carrierHint": "Una cartella nascosta chiamata Simple Mail Settings in questo account contiene il profilo cifrato. Scegli Solo file per spostarlo con file esportati.",
     "lastSync": "Ultima sincronizzazione {time}",
     "neverSynced": "Non ancora sincronizzato",
     "syncNow": "Sincronizza ora",
