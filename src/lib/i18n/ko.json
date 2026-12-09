@@ -816,6 +816,7 @@
     "sending": "보내는 중… {seconds}",
     "cancel": "보내기 취소",
     "sendNow": "지금 보내기",
+    "sendNowShortcut": "지금 보내기 (Ctrl+Enter)",
     "delay": "지연 보내기",
     "off": "끄기",
     "seconds": "{seconds}초",

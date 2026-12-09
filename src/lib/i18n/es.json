@@ -816,6 +816,7 @@
     "sending": "Enviando… {seconds}",
     "cancel": "Cancelar envío",
     "sendNow": "Enviar ahora",
+    "sendNowShortcut": "Enviar ahora (Ctrl+Enter)",
     "delay": "Envío retrasado",
     "off": "Desactivado",
     "seconds": "{seconds} segundos",

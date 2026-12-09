@@ -86,12 +86,14 @@
     pendingReplies?: PendingReply[];
     /** Undo the reply whose countdown is running. */
     onUndoPending?: () => void;
+    /** Send the reply whose countdown is running at once. */
+    onSendPendingNow?: () => void;
     /** An undone reply to put back into the reply box. */
     restoreReply?: { replyToId: string; text: string; options: QuickReplyOptions } | null;
     onReplyRestored?: () => void;
   }
 
-  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, restoreReply = null, onReplyRestored }: Props = $props();
+  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored }: Props = $props();
 
   // Messages whose list was left this session; their link goes.
   let unsubscribedIds = $state(new Set<string>());
@@ -1068,6 +1070,9 @@
               {#if p.remaining !== null}
                 <span class="conversation-date">{t('sendDelay.sending', { seconds: p.remaining })}</span>
                 <button type="button" class="part-toggle" onclick={() => onUndoPending?.()}>{t('sendDelay.cancel')}</button>
+                {#if onSendPendingNow}
+                  <button type="button" class="part-toggle" title={t('sendDelay.sendNowShortcut')} onclick={() => onSendPendingNow()}>{t('sendDelay.sendNow')}</button>
+                {/if}
               {/if}
             </div>
             {#if p.html}

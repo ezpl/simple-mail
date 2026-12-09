@@ -816,6 +816,7 @@
     "sending": "Sending… {seconds}",
     "cancel": "Cancel sending",
     "sendNow": "Send now",
+    "sendNowShortcut": "Send now (Ctrl+Enter)",
     "delay": "Delayed send",
     "off": "Off",
     "seconds": "{seconds} seconds",

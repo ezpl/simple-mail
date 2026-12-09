@@ -176,6 +176,9 @@
   }
 </script>
 
+<!-- A second Ctrl+Enter during the countdown sends at once. -->
+<svelte:window onkeydown={(e) => { if (delayedSend && !compose && (e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); void sendDelayedNow(); } }} />
+
 <div class="mail-window">
   {#if compose}
     <ComposePane
@@ -194,7 +197,7 @@
     <div class="window-actions" role="status">
       <span>{t('sendDelay.sending', { seconds: delayedSend.remaining })}</span>
       <button type="button" class="btn" onclick={cancelDelayedSend}>{t('sendDelay.cancel')}</button>
-      <button type="button" class="btn" onclick={sendDelayedNow}>{t('sendDelay.sendNow')}</button>
+      <button type="button" class="btn" title={t('sendDelay.sendNowShortcut')} onclick={sendDelayedNow}>{t('sendDelay.sendNow')}</button>
     </div>
   {:else if email}
     <div class="window-actions">

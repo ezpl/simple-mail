@@ -753,6 +753,13 @@
         if (e.key === 'Escape' || (mod && e.key === 's')) return; // let ComposePane handle
       }
 
+      // ── Ctrl+Enter during a send countdown: send that message at once, unless a new reply has been typed ──
+      if (mod && e.key === 'Enter' && delayedSend) {
+        const typed = target?.isContentEditable ? (target.textContent ?? '').trim() || target.querySelector('img')
+          : target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ? target.value.trim() : '';
+        if (!typed) { e.preventDefault(); e.stopPropagation(); void sendDelayedNow(); return; }
+      }
+
       // ── Escape: clear search (all views; Calendar result pane auto-dismisses) ──
       if (e.key === 'Escape' && searchQuery.trim()) {
         e.preventDefault();
@@ -4392,7 +4399,7 @@
                   {/if}
                 </div>
               {/if}
-              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} /></div>
+              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} /></div>
             </div>
           {/if}
         {:else if activeNav === 'calendar'}
@@ -4640,7 +4647,7 @@
   <div class="undo-toast send-toast" class:stacked={toastMessage !== null} role="status">
     <span>{t('sendDelay.sending', { seconds: delayedSend.remaining })}</span>
     <button class="undo-toast-btn" onclick={cancelDelayedSend}>{t('sendDelay.cancel')}</button>
-    <button class="undo-toast-btn" onclick={sendDelayedNow}>{t('sendDelay.sendNow')}</button>
+    <button class="undo-toast-btn" title={t('sendDelay.sendNowShortcut')} onclick={sendDelayedNow}>{t('sendDelay.sendNow')}</button>
     <select class="send-toast-delay" aria-label={t('sendDelay.delay')} value={sendDelay.seconds ?? 0} onchange={(e) => changeSendDelay(Number(e.currentTarget.value))}>
       {#each SEND_DELAY_CHOICES as s (s)}<option value={s}>{delayLabel(s)}</option>{/each}
     </select>

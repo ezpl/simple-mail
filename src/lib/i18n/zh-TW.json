@@ -816,6 +816,7 @@
     "sending": "正在傳送… {seconds}",
     "cancel": "取消傳送",
     "sendNow": "立即傳送",
+    "sendNowShortcut": "立即傳送 (Ctrl+Enter)",
     "delay": "延遲傳送",
     "off": "關閉",
     "seconds": "{seconds} 秒",

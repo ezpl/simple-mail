@@ -816,6 +816,7 @@
     "sending": "送信中… {seconds}",
     "cancel": "送信を取り消す",
     "sendNow": "今すぐ送信",
+    "sendNowShortcut": "今すぐ送信 (Ctrl+Enter)",
     "delay": "遅延送信",
     "off": "オフ",
     "seconds": "{seconds} 秒",
