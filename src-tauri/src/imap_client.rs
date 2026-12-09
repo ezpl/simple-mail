@@ -968,6 +968,20 @@ pub fn folder_tree(boxes: &[Mailbox], chosen: &FolderRoles) -> (Vec<(String, Str
     (mapping, nodes)
 }
 
+/// The server's own leaf name for each standard folder other than Inbox, as
+/// (local id, display name). `mapping` is the first half of `folder_tree(boxes, …)`.
+pub fn role_display_names(boxes: &[Mailbox], mapping: &[(String, String)]) -> Vec<(String, String)> {
+    boxes.iter().zip(mapping)
+        .filter(|(_, (_, local))| matches!(local.as_str(), "sent" | "drafts" | "deleted" | "junk" | "archive"))
+        .map(|(b, (name, local))| {
+            let leaf = b.delimiter.as_deref().filter(|d| !d.is_empty())
+                .and_then(|d| name.rsplit(d).next())
+                .unwrap_or(name);
+            (local.clone(), decode_mailbox_name(leaf))
+        })
+        .collect()
+}
+
 /// Decode an RFC 3501 modified UTF-7 mailbox name for display.
 pub fn decode_mailbox_name(raw: &str) -> String {
     use base64::Engine;

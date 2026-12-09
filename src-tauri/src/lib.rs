@@ -2093,6 +2093,13 @@ async fn sync_mail(
         let mut conn = state.db.lock().map_err(|e| e.to_string())?;
         sync_state::follow_mailboxes(&mut conn, &account_id, &remote_folders).map_err(|e| e.to_string())?;
         store_own_folders(&mut conn, &account_id, &own_folders).map_err(|e| e.to_string())?;
+        // Standard folders carry the server's own name ("Spam", "Trash"), shown as it is.
+        for (id, name) in imap_client::role_display_names(&mailboxes, &remote_folders) {
+            conn.execute(
+                "UPDATE folders SET name = ?3 WHERE account_id = ?1 AND id = ?2",
+                rusqlite::params![account_id, id, name],
+            ).map_err(|e| e.to_string())?;
+        }
         let mut stmt = conn
             .prepare("SELECT id, name FROM folders WHERE account_id = ?1 AND selectable = 1 ORDER BY rowid")
             .map_err(|e| e.to_string())?;

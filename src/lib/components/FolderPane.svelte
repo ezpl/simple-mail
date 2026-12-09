@@ -320,7 +320,7 @@
 {/snippet}
 
 {#snippet nameField(depth: number, label: string)}
-  <div class="folder-item folder-edit" style:padding-left="{16 + depth * 14}px">
+  <div class="folder-item folder-edit" style:padding-left="{16 + depth * 22}px">
     <input
       class="folder-name-input"
       type="text"
@@ -343,7 +343,7 @@
     class:selected={selectedFolder === folder.id}
     class:folder-node={folder.selectable === false}
     class:drop-target={dropTarget === folder.id}
-    style:padding-left="{16 + depth * 14}px"
+    style:padding-left="{16 + depth * 22}px"
     draggable={isOwn(folder.id)}
     onclick={() => { if (folder.selectable !== false) onSelectFolder(folder.id); }}
     oncontextmenu={(ev) => contextMenu(ev, folder.id)}
@@ -371,7 +371,8 @@
       >
         <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6l6 6l-6 6"/></svg>
       </span>
-    {:else if depth > 0}
+    {:else}
+      <!-- Every row keeps the arrow column, so icons and names line up at each level. -->
       <span class="folder-chevron-space"></span>
     {/if}
     <span class="folder-icon" style:color={folder.colour}>
