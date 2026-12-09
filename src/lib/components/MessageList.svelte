@@ -106,6 +106,19 @@
     return e.inReplyTo || REPLY_PREFIX.test(e.subject) ? 'replied' : 'sent';
   }
 
+  /** Everyone who wrote in the conversation, most recent first, each once. */
+  function participants(members: Email[]): string {
+    const seen = new Set<string>();
+    const names: string[] = [];
+    for (const m of [...members].reverse()) {
+      const key = m.from.email.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      names.push(m.from.name || m.from.email);
+    }
+    return names.join('; ');
+  }
+
   function representative(members: Email[], preview: ThreadPreview): Email {
     const latest = members[members.length - 1];
     if (preview === 'latestReceived') return members.findLast((m) => !isOwn(m)) ?? latest;
@@ -271,6 +284,17 @@
 
 <svelte:window onclick={() => { showFilterMenu = false; }} />
 
+{#snippet kindIcon(kind: ResponseKind)}
+  <span class="response-kind" aria-label={t(`messageList.kind_${kind}`)} data-tooltip={t(`messageList.kind_${kind}`)} data-tooltip-position="bottom">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      {#if kind === 'received'}<path d="M17 7L7 17M7 9v8h8" />
+      {:else if kind === 'replied'}<polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 00-4-4H4" />
+      {:else if kind === 'forwarded'}<polyline points="15 17 20 12 15 7" /><path d="M4 18v-2a4 4 0 014-4h12" />
+      {:else}<path d="M7 17L17 7M9 7h8v8" />{/if}
+    </svg>
+  </span>
+{/snippet}
+
 <section class="message-list">
   <!-- Focused / Other Tabs + Filter -->
   <div class="tab-bar">
@@ -358,7 +382,7 @@
   </div>
 
   <!-- Email Items -->
-  <div class="email-items" class:active bind:this={emailItemsEl} onfocusin={() => onFocusList?.()}>
+  <div class="email-items" class:active class:threaded bind:this={emailItemsEl} onfocusin={() => onFocusList?.()}>
     {#each rows as row (row.email.id)}
       {@const email = row.email}
       {@const isThread = row.members.length > 1}
@@ -376,25 +400,16 @@
         ondblclick={() => onOpenWindow?.(email)}
         onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectEmail(email); } }}
       >
-        <div class="email-content">
-          <div class="email-top-row">
-            <span class="response-kind" aria-label={t(`messageList.kind_${kind}`)} data-tooltip={t(`messageList.kind_${kind}`)}>
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                {#if kind === 'received'}<path d="M17 7L7 17M7 9v8h8" />
-                {:else if kind === 'replied'}<polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 00-4-4H4" />
-                {:else if kind === 'forwarded'}<polyline points="15 17 20 12 15 7" /><path d="M4 18v-2a4 4 0 014-4h12" />
-                {:else}<path d="M7 17L17 7M9 7h8v8" />{/if}
-              </svg>
-            </span>
-            <span class="sender-name">
-              {#if isOwn(email)}{t('messageList.toRecipients', { names: email.to.map((c) => c.name || c.email).join(', ') })}{:else}{email.from.name || email.from.email}{/if}
-            </span>
-            <span class="email-date">{formatDate(email.date, clockNow())}</span>
-          </div>
-          <div class="email-preview-row">
-            <div class="email-preview">{#if email.folder !== currentFolder}<span class="thread-folder">{folderLabel(email.folder)}</span>{/if}{email.preview}</div>
-          </div>
-        </div>
+        <span class="avatar-face cell-avatar" style="background-color: {contactColour(email.from.email)}">
+          {#if email.from.photoUrl}<img class="avatar-img" src={email.from.photoUrl} alt={email.from.name} />{:else}{email.from.initials}{/if}
+        </span>
+        <span class="cell-l1 sender-name">{email.from.name || email.from.email}</span>
+        <span class="cell-r1">{@render kindIcon(kind)}</span>
+        <span class="cell-l2 email-preview">{email.preview}</span>
+        <span class="cell-r2">
+          {#if email.folder !== currentFolder}<span class="folder-chip">{folderLabel(email.folder)}</span>{/if}
+          <span class="email-date">{formatDate(email.date, clockNow())}</span>
+        </span>
       </div>
       {:else}
       <div
@@ -410,18 +425,25 @@
         ondblclick={() => { if (email.folder === 'drafts') onOpenDraft?.(email); else onOpenWindow?.(email); }}
         onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectEmail(email); } }}
       >
+        {#if isThread}
+          <button class="thread-toggle" tabindex="-1" aria-expanded={expanded.has(row.key)} aria-label={expanded.has(row.key) ? t('messageList.collapseConversation') : t('messageList.expandConversation')} data-tooltip={expanded.has(row.key) ? t('messageList.collapseConversation') : t('messageList.expandConversation')} onclick={(e) => toggleExpanded(e, row.key)}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" class:open={expanded.has(row.key)} aria-hidden="true">
+              <polyline points="9 6 15 12 9 18" />
+            </svg>
+          </button>
+        {/if}
         <!-- Avatar / Checkbox (hidden for Sent folder) -->
         {#if !isSent}
           {#if multiActive}
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-            <label class="avatar-checkbox" onclick={(e) => e.stopPropagation()}>
+            <label class="avatar-checkbox cell-avatar" onclick={(e) => e.stopPropagation()}>
               <input type="checkbox" checked={checkedIds.has(email.id)} onchange={(e) => toggleCheck(e, email.id)} />
             </label>
           {:else}
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-            <span class="avatar-wrapper" role="button" tabindex="-1" onclick={(e) => toggleCheck(e, email.id)}>
+            <span class="avatar-wrapper cell-avatar" role="button" tabindex="-1" onclick={(e) => toggleCheck(e, email.id)}>
               <span class="avatar-face" style="background-color: {contactColour(email.from.email)}">
                 {#if email.from.photoUrl}
                   <img class="avatar-img" src={email.from.photoUrl} alt={email.from.name} />
@@ -436,18 +458,10 @@
           {/if}
         {/if}
 
-        <!-- Content -->
-        <div class="email-content">
-          <div class="email-top-row">
             {#if isThread}
-              <button class="thread-toggle" tabindex="-1" aria-expanded={expanded.has(row.key)} aria-label={expanded.has(row.key) ? t('messageList.collapseConversation') : t('messageList.expandConversation')} onclick={(e) => toggleExpanded(e, row.key)}>
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class:open={expanded.has(row.key)}>
-                  <polyline points="9 6 15 12 9 18" />
-                </svg>
-              </button>
-            {/if}
-            {#if email.folder === 'drafts'}
-              <span class="sender-name draft-sender">
+              <span class="cell-l1 sender-name">{participants(row.members)}</span>
+            {:else if email.folder === 'drafts'}
+              <span class="cell-l1 sender-name draft-sender">
                 <span class="draft-tag">[Draft]</span>
                 {#if email.to.length > 0}
                   {email.to.map(c => c.name || c.email).join(', ')}
@@ -456,7 +470,7 @@
                 {/if}
               </span>
             {:else if isSent}
-              <span class="sender-name">
+              <span class="cell-l1 sender-name">
                 {#if email.to.length > 0}
                   {email.to.map(c => c.name || c.email).join(', ')}
                 {:else}
@@ -464,8 +478,9 @@
                 {/if}
               </span>
             {:else}
-              <span class="sender-name">{email.from.name || email.from.email}</span>
+              <span class="cell-l1 sender-name">{email.from.name || email.from.email}</span>
             {/if}
+            <div class="cell-r1">
             <div class="hover-actions">
                 <button class="hover-btn" tabindex="-1" class:active={email.isStarred} aria-label="Star" data-tooltip={email.isStarred ? t('messageList.unstar') : t('messageList.star')} data-tooltip-position="bottom" onclick={(e) => handleAction(e, () => onToggleStar?.(email))}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill={email.isStarred ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.5">
@@ -496,9 +511,15 @@
                   </svg>
                 </button>
               </div>
-          </div>
-          <div class="email-subject-row">
-            <span class="email-subject">{email.subject || t('messageList.noSubject')}</span>
+              {#if email.hasAttachment}
+                <svg class="indicator-icon" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+                  <path fill="currentColor" d="M2.283 7.975a.5.5 0 0 0 .854.354l4.595-4.597a2.5 2.5 0 1 1 3.536 3.536l-5.303 5.303a1 1 0 0 1-1.414-1.414l5.303-5.303a.5.5 0 0 0-.708-.708L3.843 10.45a2 2 0 1 0 2.828 2.828l5.303-5.303a3.5 3.5 0 1 0-4.95-4.95L2.43 7.621a.5.5 0 0 0-.146.354"/>
+                </svg>
+              {/if}
+              {@render kindIcon(kind)}
+            </div>
+            <span class="cell-l2 email-subject">{email.subject || t('messageList.noSubject')}</span>
+            <span class="cell-r2">
             {#if isThread}
               {@const sent = row.members.filter(isOwn).length}
               <span class="thread-count" aria-label={t('messageList.conversationCount', { received: row.members.length - sent, sent })} data-tooltip={t('messageList.conversationCount', { received: row.members.length - sent, sent })}>
@@ -508,18 +529,8 @@
               {#if unreadInThread > 0}<span class="thread-unread" data-tooltip={t('messageList.unreadInConversation', { count: unreadInThread })}>{unreadInThread}</span>{/if}
             {/if}
             <span class="email-date">{formatDate(email.date, clockNow())}</span>
-            <svg class="indicator-icon" style="visibility: {email.isReplied? 'visible' : 'hidden'}" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="9 17 4 12 9 7" />
-              <path d="M20 18v-2a4 4 0 00-4-4H4" />
-            </svg>
-          </div>
-          <div class="email-preview-row">
-            <div class="email-preview">{email.preview}</div>
-            <svg class="indicator-icon" style="visibility: {email.hasAttachment? 'visible' : 'hidden'}" width="14" height="14" viewBox="0 0 16 16">
-              <path fill="currentColor" d="M2.283 7.975a.5.5 0 0 0 .854.354l4.595-4.597a2.5 2.5 0 1 1 3.536 3.536l-5.303 5.303a1 1 0 0 1-1.414-1.414l5.303-5.303a.5.5 0 0 0-.708-.708L3.843 10.45a2 2 0 1 0 2.828 2.828l5.303-5.303a3.5 3.5 0 1 0-4.95-4.95L2.43 7.621a.5.5 0 0 0-.146.354"/>
-            </svg>
-          </div>
-        </div>
+            </span>
+            {#if !isThread}<span class="cell-l3 email-preview">{email.preview}</span>{/if}
       </div>
       {/if}
     {/each}
@@ -689,25 +700,65 @@
     padding: 4px 0;
   }
 
+  /* One grid for every row: expand arrow | picture | text | right-edge column. */
+  .email-items {
+    --lead: 0px;
+  }
+
+  .email-items.threaded {
+    --lead: 24px;
+  }
+
   .email-item {
-    display: flex;
-    align-items: flex-start;
-    gap: 0;
+    display: grid;
+    grid-template-columns: var(--lead) 40px minmax(0, 1fr) auto;
+    grid-template-rows: auto auto auto;
+    align-items: center;
+    row-gap: 1px;
     width: 100%;
-    padding: 5px 5px 5px 15px;
+    padding: 6px 8px 6px 4px;
     text-align: left;
     border-radius: 0;
     transition: background 0.1s ease;
     position: relative;
     border-left: 4px solid transparent;
     border-bottom: 1px solid var(--border-light);
-    min-height: 72px;
+    min-height: 48px;
     cursor: pointer;
     user-select: none;
     /* Native off-screen rendering skip — keeps thousands-of-item lists snappy */
     content-visibility: auto;
-    contain-intrinsic-size: auto 72px;
+    contain-intrinsic-size: auto 64px;
   }
+
+  .thread-toggle {
+    grid-column: 1;
+    grid-row: 1 / 3;
+  }
+
+  .cell-avatar {
+    grid-column: 2;
+    grid-row: 1 / 3;
+    align-self: start;
+  }
+
+  .cell-l1 { grid-column: 3; grid-row: 1; }
+  .cell-l2 { grid-column: 3; grid-row: 2; }
+  .cell-l3 { grid-column: 3 / 5; grid-row: 3; }
+
+  .cell-r1,
+  .cell-r2 {
+    grid-column: 4;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    padding-left: 8px;
+    min-width: 0;
+  }
+
+  .cell-r1 { grid-row: 1; }
+  .cell-r2 { grid-row: 2; }
 
   .email-item:focus {
     outline: none;
@@ -749,8 +800,6 @@
     position: relative;
     width: 32px;
     height: 32px;
-    flex-shrink: 0;
-    margin-right: 10px;
     margin-top: 2px;
     cursor: pointer;
     outline: none;
@@ -836,8 +885,6 @@
   .avatar-checkbox {
     width: 32px;
     height: 32px;
-    flex-shrink: 0;
-    margin-right: 10px;
     margin-top: 2px;
     display: flex;
     align-items: center;
@@ -869,20 +916,6 @@
   }
 
   /* ── Content ── */
-  .email-content {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-  }
-
-  .email-top-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 1px;
-  }
-
   .sender-name {
     font-size: 13px;
     font-weight: 400;
@@ -963,23 +996,12 @@
     color: #f87171;
   }
 
-  /* ── Subject Row (subject + date) ── */
-  .email-subject-row, .email-preview-row {
-    display: flex;
-    align-items:center;
-    justify-items: stretch;
-    gap: 8px;
-    margin-bottom: 1px;
-  }
-
   .email-subject {
     font-size: 12.5px;
     color: var(--text-primary);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    flex: 1;
-    min-width: 0;
   }
 
   .unread .email-subject {
@@ -999,20 +1021,23 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    flex: 1;
   }
 
   /* ── Indicators ── */
 
   .thread-toggle {
-    display: inline-flex;
+    display: flex;
     align-items: center;
     justify-content: center;
-    width: 16px;
-    height: 16px;
-    margin-right: 4px;
-    color: var(--text-secondary);
-    flex-shrink: 0;
+    width: 24px;
+    height: 24px;
+    align-self: center;
+    border-radius: 4px;
+    color: var(--text-primary);
+  }
+
+  .thread-toggle:hover {
+    color: var(--accent-text-active);
   }
 
   .thread-toggle svg {
@@ -1031,7 +1056,6 @@
     flex-shrink: 0;
     font-size: 11px;
     padding: 0 5px;
-    margin-right: 6px;
     border-radius: 8px;
     color: var(--text-secondary);
     background: var(--bg-hover);
@@ -1043,20 +1067,35 @@
     font-weight: 700;
   }
 
+  /* A message inside an opened conversation: indented one step, picture under the conversation's text. */
   .thread-child {
-    padding-left: 40px;
+    grid-template-columns: calc(var(--lead) + 40px) 40px minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+  }
+
+  .thread-child .cell-avatar {
+    margin-top: 2px;
   }
 
   .response-kind {
     display: inline-flex;
     flex-shrink: 0;
-    margin-right: 6px;
+    width: 16px;
+    justify-content: center;
     color: var(--text-secondary);
   }
 
-  .thread-folder {
-    margin-right: 6px;
-    font-weight: 600;
+  .folder-chip {
+    max-width: 110px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 10.5px;
+    line-height: 15px;
+    padding: 0 6px;
+    border-radius: 8px;
+    border: 1px solid var(--border-light);
+    background: var(--bg-hover);
     color: var(--text-secondary);
   }
 
