@@ -164,22 +164,21 @@ pub async fn build_message(
             m.singlepart(Attachment::new_inline(cid).body(bytes, ct))
         })
     });
+    // Every message carries a plain-text alternative for clients that do not show HTML.
+    let text_part = SinglePart::builder()
+        .header(ContentType::TEXT_PLAIN)
+        .body(html_to_text(&body_html));
+    let alternative = match related {
+        Some(related) => MultiPart::alternative().singlepart(text_part).multipart(related),
+        None => MultiPart::alternative().singlepart(text_part).singlepart(html_part),
+    };
 
     // Build the message body with optional attachments
     let message = if email.attachments.is_empty() {
-        match related {
-            Some(related) => builder.multipart(related).context("Failed to build email message")?,
-            None => builder
-                .header(ContentType::TEXT_HTML)
-                .body(body_html)
-                .context("Failed to build email message")?,
-        }
+        builder.multipart(alternative).context("Failed to build email message")?
     } else {
-        // Multipart message with HTML body + attachments
-        let mut multipart = match related {
-            Some(related) => MultiPart::mixed().multipart(related),
-            None => MultiPart::mixed().singlepart(html_part),
-        };
+        // Multipart message with the body + attachments
+        let mut multipart = MultiPart::mixed().multipart(alternative);
 
         for att in &email.attachments {
             let file_bytes = tokio::fs::read(&att.path)
@@ -203,6 +202,56 @@ pub async fn build_message(
     };
 
     Ok(message)
+}
+
+/// The plain-text alternative of an HTML body: one line per line break or block,
+/// list items marked, code kept as written, entities decoded, pictures dropped.
+fn html_to_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    let mut skip = 0usize; // inside <style>, <script> or <head>
+    let mut pre = 0usize;
+    while let Some(lt) = rest.find('<') {
+        let text = &rest[..lt];
+        if skip == 0 {
+            if pre > 0 {
+                out.push_str(text);
+            } else {
+                // HTML whitespace collapses to one space, and none at the start of a line.
+                for c in text.chars() {
+                    if c.is_whitespace() {
+                        if !out.is_empty() && !out.ends_with(' ') && !out.ends_with('\n') { out.push(' '); }
+                    } else {
+                        out.push(c);
+                    }
+                }
+            }
+        }
+        let Some(gt) = rest[lt..].find('>') else { rest = ""; break };
+        let tag = rest[lt + 1..lt + gt].trim().to_ascii_lowercase();
+        rest = &rest[lt + gt + 1..];
+        let closing = tag.starts_with('/');
+        let name: String = tag.trim_start_matches('/').chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        match name.as_str() {
+            "style" | "script" | "head" => { if closing { skip = skip.saturating_sub(1) } else { skip += 1 } }
+            "pre" => { if closing { pre = pre.saturating_sub(1) } else { pre += 1 } newline(&mut out); }
+            "br" => out.push('\n'),
+            "li" if !closing => { newline(&mut out); out.push_str("- "); }
+            "div" | "p" | "li" | "ul" | "ol" | "blockquote" | "tr" | "table" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => newline(&mut out),
+            _ => {}
+        }
+    }
+    if skip == 0 { out.push_str(rest); }
+    let decoded = out
+        .replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">")
+        .replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
+    let mut text = decoded.lines().map(|l| l.trim_end()).collect::<Vec<_>>().join("\r\n");
+    while text.contains("\r\n\r\n\r\n") { text = text.replace("\r\n\r\n\r\n", "\r\n\r\n"); }
+    text.trim().to_string()
+}
+
+fn newline(out: &mut String) {
+    if !out.is_empty() && !out.ends_with('\n') { out.push('\n'); }
 }
 
 /// Swap each base64 `src="data:image/…"` in the body for a `cid:` reference and

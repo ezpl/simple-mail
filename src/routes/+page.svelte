@@ -181,7 +181,7 @@
   import type { PendingActivity } from '$lib/networkActivity.svelte';
   import { startBenchIfConfigured, installBenchConsole } from '$lib/bench';
   import { ensureReadableTextColors } from '$lib/readableColors';
-  import { sanitizeComposeHtml } from '$lib/sanitizeHtml';
+  import { sanitizeComposeHtml, restoreRemoteImages } from '$lib/sanitizeHtml';
   import { replyRecipients, replySubject, signatureBlock, buildQuotedBody, textToHtml, type QuickReplyOptions, type PendingReply } from '$lib/replyBody';
   import { cancellationApplies } from '$lib/meetingCancel';
   import { applyAccent, DEFAULT_ACCENT_ID } from '$lib/theme';
@@ -1405,7 +1405,7 @@
   let delayedSend = $state<DelayedSend | null>(null);
 
   // Replies from the reply box, shown in their conversation from the moment they are sent off.
-  type PendingQuickReply = { id: string; replyToId: string; text: string; from: string; createdAt: number; sent: boolean };
+  type PendingQuickReply = { id: string; replyToId: string; text: string; html?: string; from: string; createdAt: number; sent: boolean };
   let pendingQuickReplies = $state<PendingQuickReply[]>([]);
   let pendingReplyViews = $derived<PendingReply[]>(pendingQuickReplies.map((p) => ({
     ...p, remaining: !p.sent && delayedSend?.restore?.quick?.pendingId === p.id ? delayedSend.remaining : null,
@@ -2092,7 +2092,8 @@
     return {
       to: to.map((r) => r.display).join('; '), cc: cc.map((r) => r.display).join('; '), bcc: '',
       subject: replySubject(target),
-      body: `${textToHtml(text)}<br>${signatureBlock(account?.signature ?? '')}${buildQuotedBody(target)}`,
+      // Formatted mode sends the box's own HTML (pictures as data: images, sent as inline parts).
+      body: `${options.html ? restoreRemoteImages(options.html) : textToHtml(text)}<br>${signatureBlock(account?.signature ?? '')}${buildQuotedBody(target)}`,
       showCc: cc.length > 0, showBcc: false, attachments: [...options.attachments],
     };
   }
@@ -2122,7 +2123,7 @@
     };
     undoMail = null; dismissToast();
     const pending: PendingQuickReply = {
-      id: crypto.randomUUID(), replyToId: target.id, text,
+      id: crypto.randomUUID(), replyToId: target.id, text, html: options.html,
       from: accounts.find((a) => a.id === accountId)?.email ?? '', createdAt: Date.now(), sent: delay <= 0,
     };
     pendingQuickReplies = [...pendingQuickReplies, pending];

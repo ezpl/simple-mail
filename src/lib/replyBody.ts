@@ -77,6 +77,8 @@ export interface PendingReply {
   id: string;
   replyToId: string;
   text: string;
+  /** The formatted body, for a reply sent in formatted mode. */
+  html?: string;
   from: string;
   createdAt: number;
   sent: boolean;
@@ -88,4 +90,6 @@ export interface QuickReplyOptions {
   all: boolean;
   accountId: string;
   attachments: { name: string; path: string; size: number }[];
+  /** The body as HTML when the reply box is in formatted mode; absent in plain mode. */
+  html?: string;
 }

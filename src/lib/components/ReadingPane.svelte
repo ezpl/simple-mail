@@ -6,6 +6,9 @@
   import type { Email } from '$lib/types';
   import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
+  import RichEditor from './RichEditor.svelte';
+  import { hasFormatting, htmlToPlainText } from '$lib/richText';
+  import { textToHtml } from '$lib/replyBody';
   import { isOverChatReply } from '$lib/composeDrop';
   import { formatDate, formatFullDate, formatRegional, formatTime } from '$lib/utils';
   import { learnedSignature, refreshLearnedSignature } from '$lib/learnedSignatures.svelte';
@@ -231,7 +234,12 @@
   const senderOf = (m: Email) => ({ name: m.from.name, email: m.from.email });
 
   // ── Reply box: answers the newest message ──
-  let replyText = $state('');
+  // The reply body as the shared editor holds it. Plain mode sends its text as today; formatted
+  // mode sends the HTML itself.
+  let replyHtml = $state('');
+  let replyFormatted = $state(false);
+  let askPlain = $state(false);
+  let replyText = $derived(htmlToPlainText(replyHtml));
   let replyAll = $state(true);
   let replyFiles = $state<QuickReplyOptions['attachments']>([]);
   let replyMenuOpen = $state(false);
@@ -239,7 +247,7 @@
   let replyAccountId = $state('');
   $effect(() => {
     void conversationKey;
-    untrack(() => { replyText = ''; replyFiles = []; replyAll = true; replyMenuOpen = false; fromMenuOpen = false; });
+    untrack(() => { clearReply(); replyAll = true; replyMenuOpen = false; fromMenuOpen = false; });
   });
   let replyTarget = $derived(thread.length ? thread[thread.length - 1] : null);
   let replyFrom = $derived(sendAccounts.find((a) => a.id === replyAccountId) ?? sendAccounts[0] ?? null);
@@ -248,7 +256,7 @@
     const target = replyTarget;
     if (inConversation && target && !target.body && target.folder !== 'drafts' && target.id !== email?.id) untrack(() => onNeedBody?.(target));
   });
-  let canQuickReply = $derived(!!replyTarget && !!replyFrom && !!replyText.trim()
+  let canQuickReply = $derived(!!replyTarget && !!replyFrom && (!!replyText.trim() || (replyFormatted && /<img\b/i.test(replyHtml)))
     && (!!replyTarget.body || (replyTarget.id === email?.id && bodyFailed)));
 
   // "Larsen, Glenn" and "Glenn R. Larsen (Odal)" both answer to Glenn; an address alone to its local part.
@@ -266,16 +274,38 @@
   });
   let lastReplyAt = $derived(replyTarget ? formatDate(new Date(replyTarget.date)) : '');
 
-  const replyOptions = (): QuickReplyOptions => ({ all: replyAll, accountId: replyFrom?.id ?? '', attachments: replyFiles });
+  const replyOptions = (): QuickReplyOptions => ({
+    all: replyAll, accountId: replyFrom?.id ?? '', attachments: replyFiles,
+    html: replyFormatted ? replyHtml : undefined,
+  });
+  function clearReply() {
+    replyHtml = ''; replyFiles = []; replyFormatted = false; askPlain = false;
+  }
   function sendQuickReply() {
     if (!replyTarget || !canQuickReply) return;
     onQuickReply?.(replyTarget, replyText.trim(), replyOptions());
-    replyText = ''; replyFiles = [];
+    clearReply();
   }
   function openFullReply() {
     if (!replyTarget) return;
     onFullReply?.(replyTarget, replyText.trim(), replyOptions());
-    replyText = ''; replyFiles = [];
+    clearReply();
+  }
+  // The "Formatted text" button: on at once; off asks first when formatting would be lost.
+  function toggleFormatted() {
+    if (!replyFormatted) { replyFormatted = true; replyEditor?.focus(); return; }
+    if (hasFormatting(replyHtml)) { askPlain = true; return; }
+    replyFormatted = false;
+    replyEditor?.focus();
+  }
+  function confirmPlain() {
+    replyHtml = textToHtml(replyText);
+    replyFormatted = false;
+    askPlain = false;
+    replyEditor?.focus();
+  }
+  function replyKeydown(e: KeyboardEvent) {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendQuickReply(); }
   }
   function addReplyFiles(paths: string[]) {
     const added = paths.filter((p, i) => p && paths.indexOf(p) === i && !replyFiles.some((f) => f.path === p))
@@ -322,8 +352,9 @@
     if (!r) return;
     untrack(() => {
       if (thread.some((m) => m.id === r.replyToId)) {
-        replyText = r.text; replyAll = r.options.all; replyFiles = [...r.options.attachments]; replyAccountId = r.options.accountId;
-        replyField?.focus();
+        replyHtml = r.options.html ?? textToHtml(r.text); replyFormatted = !!r.options.html; askPlain = false;
+        replyAll = r.options.all; replyFiles = [...r.options.attachments]; replyAccountId = r.options.accountId;
+        replyEditor?.focus();
       }
       onReplyRestored?.();
     });
@@ -348,20 +379,9 @@
   });
 
   // The field starts at four lines and grows with the text up to half the pane, then scrolls.
-  let replyField: HTMLTextAreaElement | undefined = $state();
-  let paneEl: HTMLElement | undefined = $state();
-  function fitReplyField() {
-    const el = replyField;
-    if (!el) return;
-    const max = Math.max(96, (paneEl?.clientHeight ?? 600) / 2);
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, max)}px`;
-    el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden';
-  }
-  $effect(() => {
-    void replyText; void replyField;
-    fitReplyField();
-  });
+  let replyEditor: RichEditor | undefined = $state();
+  let paneHeight = $state(600);
+  let replyMax = $derived(Math.max(96, paneHeight / 2));
 
   // Replies sent from here show at the newest end until their sent copy is in the conversation.
   let shownPending = $derived(inConversation
@@ -795,7 +815,7 @@
   {/if}
 {/snippet}
 
-<section class="reading-pane" bind:this={paneEl}>
+<section class="reading-pane" bind:clientHeight={paneHeight}>
   <div class="reading-pane-indicator"></div>
   {#if email && inConversation}
     <!-- A conversation reads like a chat: every message one under the other, each as tall as its content.
@@ -831,15 +851,32 @@
                 </div>
               {/if}
             </div>
-            <textarea
-              class="quick-reply-text"
-              rows="4"
-              bind:this={replyField}
-              bind:value={replyText}
-              placeholder={replyToName ? t('readingPane.replyToName', { name: replyToName }) : t('compose.reply')}
-              aria-label={t('compose.reply')}
-              onkeydown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendQuickReply(); } }}
-            ></textarea>
+            {#snippet discardReply()}
+              <button type="button" class="quick-reply-icon" aria-label={t('compose.discard')} title={t('compose.discard')} onclick={() => { clearReply(); replyEditor?.focus(); }}>
+                <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M10 5h4a2 2 0 1 0-4 0M8.5 5a3.5 3.5 0 1 1 7 0h5.75a.75.75 0 0 1 0 1.5h-1.32l-1.17 12.111A3.75 3.75 0 0 1 15.026 22H8.974a3.75 3.75 0 0 1-3.733-3.389L4.07 6.5H2.75a.75.75 0 0 1 0-1.5zm2 4.75a.75.75 0 0 0-1.5 0v7.5a.75.75 0 0 0 1.5 0zM14.25 9a.75.75 0 0 1 .75.75v7.5a.75.75 0 0 1-1.5 0v-7.5a.75.75 0 0 1 .75-.75m-7.516 9.467a2.25 2.25 0 0 0 2.24 2.033h6.052a2.25 2.25 0 0 0 2.24-2.033L18.424 6.5H5.576z"/></svg>
+              </button>
+            {/snippet}
+            <div class="quick-reply-editor" style="--editor-max: {replyMax}px">
+              <RichEditor
+                bind:this={replyEditor}
+                bind:html={replyHtml}
+                variant="compact"
+                toolbar={replyFormatted}
+                plain={!replyFormatted}
+                placeholder={replyToName ? t('readingPane.replyToName', { name: replyToName }) : t('compose.reply')}
+                ariaLabel={t('compose.reply')}
+                onFormatted={() => { replyFormatted = true; askPlain = false; }}
+                onkeydown={replyKeydown}
+                toolbarEnd={discardReply}
+              />
+            </div>
+            {#if askPlain}
+              <div class="quick-reply-ask" role="alertdialog" aria-label={t('compose.removeFormattingAsk')}>
+                <span>{t('compose.removeFormattingAsk')}</span>
+                <button type="button" class="part-toggle" onclick={() => (askPlain = false)}>{t('common.cancel')}</button>
+                <button type="button" class="part-toggle" onclick={confirmPlain}>{t('compose.removeFormatting')}</button>
+              </div>
+            {/if}
             {#if replyFiles.length > 0}
               <div class="attachments">
                 {#each replyFiles as f (f.path)}
@@ -854,6 +891,12 @@
               </div>
             {/if}
             <div class="quick-reply-actions">
+              <button type="button" class="quick-reply-icon" class:active={replyFormatted} aria-pressed={replyFormatted} aria-label={t('compose.formattedText')} title={t('compose.formattedText')} onclick={toggleFormatted}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 18l5-13 5 13M5 13.5h6" />
+                  <path d="M14.5 19.5l.6-2.6 5.6-5.6a1.4 1.4 0 0 1 2 2l-5.6 5.6z" />
+                </svg>
+              </button>
               <button type="button" class="quick-reply-icon" aria-label={t('compose.attachFiles')} title={t('compose.attachFiles')} onclick={attachReplyFiles}>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
               </button>
@@ -907,7 +950,11 @@
                 <button type="button" class="part-toggle" onclick={() => onUndoPending?.()}>{t('sendDelay.cancel')}</button>
               {/if}
             </div>
-            <div class="pending-text">{p.text}</div>
+            {#if p.html}
+              <div class="pending-text formatted">{@html sanitizeMailHtml(p.html)}</div>
+            {:else}
+              <div class="pending-text">{p.text}</div>
+            {/if}
           </article>
         {/each}
       {/snippet}
@@ -1462,20 +1509,29 @@
     overflow-wrap: anywhere;
   }
 
-  .quick-reply-text {
-    width: 100%;
-    resize: none;
-    overflow-y: hidden;
-    padding: 2px 0;
-    font: inherit;
-    font-size: 13px;
-    color: var(--text-primary);
-    background: transparent;
-    border: none;
+  .pending-text.formatted {
+    white-space: normal;
   }
 
-  .quick-reply-text:focus {
-    outline: none;
+  .pending-text.formatted :global(img) {
+    max-width: 100%;
+    height: auto;
+  }
+
+  .pending-text.formatted :global(ul) { list-style: disc; padding-left: 24px; }
+  .pending-text.formatted :global(ol) { list-style: decimal; padding-left: 24px; }
+
+  .quick-reply-ask {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .quick-reply-icon.active {
+    background: var(--bg-hover);
+    color: var(--accent-text, var(--accent));
   }
 
   .quick-reply-actions {
