@@ -4273,13 +4273,11 @@
           <TasksView
             lists={taskData.lists}
             tasks={taskData.tasks}
-            showInCalendar={tasksInCalendar}
             error={tasksError}
             requestNewTask={newTaskTrigger}
             onSave={handleSaveTask}
             onDelete={handleDeleteTask}
             onToggleList={handleToggleTaskList}
-            onShowInCalendarChange={(on) => { tasksInCalendar = on; void saveShowInCalendar(on); }}
           />
         {/if}
       </div>
@@ -4301,6 +4299,8 @@
     {davServerAddr}
     {davUsers}
     {offlineDownloadByAccount}
+    {tasksInCalendar}
+    onTasksInCalendarChange={(on) => { tasksInCalendar = on; void saveShowInCalendar(on); }}
     onChangeTheme={handleChangeTheme}
     onChangeAccentColor={handleChangeAccentColor}
     onChangeLocale={handleChangeLocale}

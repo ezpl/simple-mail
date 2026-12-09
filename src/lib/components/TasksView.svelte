@@ -10,17 +10,15 @@
   interface Props {
     lists: TaskList[];
     tasks: Task[];
-    showInCalendar: boolean;
     error?: string;
     /** Raised by the command bar's New task button. */
     requestNewTask?: number;
     onSave: (task: Task) => Promise<Task | void>;
     onDelete: (task: Task) => Promise<void>;
     onToggleList: (list: TaskList) => void;
-    onShowInCalendarChange: (on: boolean) => void;
   }
 
-  let { lists, tasks, showInCalendar, error = '', requestNewTask = 0, onSave, onDelete, onToggleList, onShowInCalendarChange }: Props = $props();
+  let { lists, tasks, error = '', requestNewTask = 0, onSave, onDelete, onToggleList }: Props = $props();
 
   /** '' shows every visible list. */
   let selectedList = $state('');
@@ -172,9 +170,7 @@
       <p class="tasks-note">{t('tasks.noLists')}</p>
     {/if}
     <div class="tasks-nav-options">
-      <label class="tasks-option"><input type="checkbox" checked={showCompleted} onchange={(e) => setShowCompleted((e.currentTarget as HTMLInputElement).checked)} /> {t('tasks.showCompleted')}</label>
-      <label class="tasks-option"><input type="checkbox" checked={showInCalendar} onchange={(e) => onShowInCalendarChange((e.currentTarget as HTMLInputElement).checked)} /> {t('tasks.showInCalendar')}</label>
-    </div>
+      <label class="tasks-option"><input type="checkbox" checked={showCompleted} onchange={(e) => setShowCompleted((e.currentTarget as HTMLInputElement).checked)} /> {t('tasks.showCompleted')}</label>    </div>
   </nav>
 
   <section class="tasks-list-pane">

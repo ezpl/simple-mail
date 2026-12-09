@@ -87,6 +87,9 @@
     davUsers: [string, string][];
     /** Per-account offline-download enabled flags. */
     offlineDownloadByAccount: Record<string, boolean>;
+    /** Whether tasks with a due date appear in the calendar. */
+    tasksInCalendar: boolean;
+    onTasksInCalendarChange: (on: boolean) => void;
     onChangeTheme: (theme: Theme) => void;
     onChangeAccentColor: (colorId: string) => void;
     onChangeLocale: (code: string) => void;
@@ -110,6 +113,8 @@
     davServerAddr,
     davUsers,
     offlineDownloadByAccount,
+    tasksInCalendar,
+    onTasksInCalendarChange,
     onChangeTheme,
     onChangeAccentColor,
     onChangeLocale,
@@ -131,7 +136,7 @@
     onReorderAccounts?.(reordered.map(a => a.id));
   }
 
-  let selectedTab = $state<'general' | 'mail' | 'localisation' | 'accounts' | 'sync-server' | 'ai' | 'settings-sync'>('general');
+  let selectedTab = $state<'general' | 'mail' | 'calendar' | 'localisation' | 'accounts' | 'sync-server' | 'ai' | 'settings-sync'>('general');
   let didInitTab = false;
 
   // ── Account selection & form ──
@@ -1030,13 +1035,13 @@
   let settingsPanelEl = $state<HTMLDivElement | null>(null);
 
   type NavItem =
-    | { kind: 'tab'; tab: 'general' | 'mail' | 'localisation' | 'sync-server' | 'ai' }
+    | { kind: 'tab'; tab: 'general' | 'mail' | 'calendar' | 'localisation' | 'sync-server' | 'ai' }
     | { kind: 'account'; accountId: string }
     | { kind: 'add-account' };
 
   let navOrder = $derived.by<NavItem[]>(() => {
     const items: NavItem[] = [];
-    if (!requireAccount) items.push({ kind: 'tab', tab: 'general' }, { kind: 'tab', tab: 'mail' }, { kind: 'tab', tab: 'localisation' });
+    if (!requireAccount) items.push({ kind: 'tab', tab: 'general' }, { kind: 'tab', tab: 'mail' }, { kind: 'tab', tab: 'calendar' }, { kind: 'tab', tab: 'localisation' });
     for (const a of accounts) items.push({ kind: 'account', accountId: a.id });
     items.push({ kind: 'add-account' });
     if (!requireAccount) items.push({ kind: 'tab', tab: 'sync-server' });
@@ -1045,7 +1050,7 @@
   });
 
   function navIndexOfCurrent(): number {
-    if (selectedTab === 'general' || selectedTab === 'mail' || selectedTab === 'localisation') return navOrder.findIndex(i => i.kind === 'tab' && i.tab === selectedTab);
+    if (selectedTab === 'general' || selectedTab === 'mail' || selectedTab === 'calendar' || selectedTab === 'localisation') return navOrder.findIndex(i => i.kind === 'tab' && i.tab === selectedTab);
     if (selectedTab === 'sync-server') return navOrder.findIndex(i => i.kind === 'tab' && i.tab === 'sync-server');
     if (selectedTab === 'ai') return navOrder.findIndex(i => i.kind === 'tab' && i.tab === 'ai');
     if (showAddForm) return navOrder.findIndex(i => i.kind === 'add-account');
@@ -1628,6 +1633,17 @@
         </button>
         <button
           class="settings-nav-item"
+          class:selected={selectedTab === 'calendar'}
+          tabindex="-1"
+          onclick={() => { selectedTab = 'calendar'; }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="5" width="18" height="16" rx="2" /><path d="M3 10h18M8 3v4M16 3v4" />
+          </svg>
+          {t('calendar.calendarLabel')}
+        </button>
+        <button
+          class="settings-nav-item"
           class:selected={selectedTab === 'localisation'}
           tabindex="-1"
           onclick={() => { selectedTab = 'localisation'; }}
@@ -1764,6 +1780,8 @@
             {t('settings.general')}
           {:else if selectedTab === 'mail'}
             {t('settings.mail')}
+          {:else if selectedTab === 'calendar'}
+            {t('calendar.calendarLabel')}
           {:else if selectedTab === 'localisation'}
             {t('settings.localisation')}
           {:else if selectedTab === 'sync-server'}
@@ -1853,6 +1871,22 @@
       </div>
 
       <div class="settings-content-body">
+        {#snippet regionalRow(key: 'dateFormat' | 'hour12' | 'firstDay' | 'firstWeek', label: string)}
+          <div class="form-row">
+            <span class="form-label">{label}</span>
+            <div class="regional-row">
+              <div class="form-select">
+                <Select
+                  value={regionalOverrides()[key] ?? COMPUTER}
+                  options={regionalLabels[key].options}
+                  ariaLabel={label}
+                  onchange={(v) => onRegionalChange(key, v)}
+                />
+              </div>
+              <span class="storage-hint">{t('settings.computerSetting', { value: regionalLabels[key].computer })}</span>
+            </div>
+          </div>
+        {/snippet}
         {#if selectedTab === 'general'}
           <div class="settings-tab-general">
           <!-- ── Appearance (theme + accent color) ── -->
@@ -2130,6 +2164,43 @@
           </section>
           </div>
 
+        {:else if selectedTab === 'calendar'}
+          <div class="settings-tab-general">
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.calendarView')}</h4>
+            <div class="detail-form">
+              {@render regionalRow('firstDay', t('settings.firstDayOfWeek'))}
+              {@render regionalRow('firstWeek', t('settings.firstWeekOfYear'))}
+              <div class="form-row toggle-row">
+                <button
+                  type="button"
+                  class="toggle-switch"
+                  class:on={regionalOverrides().showWeekNumbers}
+                  aria-pressed={regionalOverrides().showWeekNumbers}
+                  aria-label={t('settings.showWeekNumbers')}
+                  onclick={() => setRegionalOverride('showWeekNumbers', !regionalOverrides().showWeekNumbers)}
+                >
+                  <span class="toggle-knob"></span>
+                </button>
+                <span class="form-label toggle-label">{t('settings.showWeekNumbers')}</span>
+              </div>
+              <div class="form-row toggle-row">
+                <button
+                  type="button"
+                  class="toggle-switch"
+                  class:on={tasksInCalendar}
+                  aria-pressed={tasksInCalendar}
+                  aria-label={t('tasks.showInCalendar')}
+                  onclick={() => onTasksInCalendarChange(!tasksInCalendar)}
+                >
+                  <span class="toggle-knob"></span>
+                </button>
+                <span class="form-label toggle-label">{t('tasks.showInCalendar')}</span>
+              </div>
+            </div>
+          </section>
+          </div>
+
         {:else if selectedTab === 'localisation'}
           <div class="settings-tab-general">
           <!-- ── Language Section ── -->
@@ -2156,43 +2227,6 @@
             </div>
           </section>
 
-          <section class="settings-section">
-            <h4 class="section-title">{t('settings.calendarView')}</h4>
-            <div class="detail-form">
-              {@render regionalRow('firstDay', t('settings.firstDayOfWeek'))}
-              {@render regionalRow('firstWeek', t('settings.firstWeekOfYear'))}
-              <div class="form-row toggle-row">
-                <button
-                  type="button"
-                  class="toggle-switch"
-                  class:on={regionalOverrides().showWeekNumbers}
-                  aria-pressed={regionalOverrides().showWeekNumbers}
-                  aria-label={t('settings.showWeekNumbers')}
-                  onclick={() => setRegionalOverride('showWeekNumbers', !regionalOverrides().showWeekNumbers)}
-                >
-                  <span class="toggle-knob"></span>
-                </button>
-                <span class="form-label toggle-label">{t('settings.showWeekNumbers')}</span>
-              </div>
-            </div>
-          </section>
-
-          {#snippet regionalRow(key: 'dateFormat' | 'hour12' | 'firstDay' | 'firstWeek', label: string)}
-            <div class="form-row">
-              <span class="form-label">{label}</span>
-              <div class="regional-row">
-                <div class="form-select">
-                  <Select
-                    value={regionalOverrides()[key] ?? COMPUTER}
-                    options={regionalLabels[key].options}
-                    ariaLabel={label}
-                    onchange={(v) => onRegionalChange(key, v)}
-                  />
-                </div>
-                <span class="storage-hint">{t('settings.computerSetting', { value: regionalLabels[key].computer })}</span>
-              </div>
-            </div>
-          {/snippet}
           </div>
 
         {:else if selectedTab === 'sync-server'}
