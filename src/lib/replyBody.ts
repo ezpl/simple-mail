@@ -3,6 +3,7 @@
 import type { Email } from '$lib/types';
 import { formatFullDate } from '$lib/utils';
 import { escapeHtml, sanitizeComposeHtml } from '$lib/sanitizeHtml';
+import { t } from '$lib/i18n/index.svelte';
 
 export interface ReplyRecipient {
   name: string;
@@ -34,14 +35,22 @@ export function signatureBlock(signature: string): string {
   return `<div class="signature-block" style="margin-top:16px; color:#666;">${signature}</div>`;
 }
 
+/** The original below a reply or forward, as Outlook writes it: a solid line across the width, a header
+ *  block with bold labels in the app language, a blank line, then the original body, not indented.
+ *  Inline styles only, so other programs show it the same. The plain-text part turns the line into underscores. */
 export function buildQuotedBody(email: Email): string {
-  const header = `<b>From:</b> ${escapeHtml(email.from.name)} &lt;${escapeHtml(email.from.email)}&gt;<br>` +
-    `<b>Sent:</b> ${escapeHtml(formatFullDate(email.date))}<br>` +
-    `<b>To:</b> ${escapeHtml(email.to.map((t) => t.name).join(', '))}<br>` +
-    `<b>Subject:</b> ${escapeHtml(email.subject)}`;
-  return `<br><br><div class="quote-block" style="border-left:3px solid var(--accent, #0078d4); padding-left:16px; margin-top:4px; color:#666;">` +
-    `<div style="font-size:12px; margin-bottom:8px;">${header}</div>` +
-    `<div>${sanitizeComposeHtml(email.body)}</div></div>`;
+  const person = (c: { name: string; email: string }) => escapeHtml(c.name ? `${c.name} <${c.email}>` : c.email);
+  const line = (label: string, value: string) => `<b>${escapeHtml(t(label))}:</b> ${value}<br>`;
+  const cc = email.cc ?? [];
+  const header =
+    line('compose.quoteFrom', person(email.from)) +
+    line('compose.quoteSent', escapeHtml(formatFullDate(email.date))) +
+    line('compose.quoteTo', email.to.map(person).join('; ')) +
+    (cc.length ? line('compose.quoteCc', cc.map(person).join('; ')) : '') +
+    `<b>${escapeHtml(t('compose.quoteSubject'))}:</b> ${escapeHtml(email.subject)}`;
+  return `<br><br><div class="quote-block">` +
+    `<div style="border:none; border-top:1px solid #e1e1e1; padding:3pt 0 0 0;">${header}</div>` +
+    `<br><div>${sanitizeComposeHtml(email.body)}</div></div>`;
 }
 
 /** Plain typed text as reply HTML, one line per line. */

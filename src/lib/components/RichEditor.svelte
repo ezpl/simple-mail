@@ -904,13 +904,6 @@
     pointer-events: none;
   }
 
-  .rich-body :global(.quote-block) {
-    border-left: 3px solid var(--accent, #0078d4);
-    padding-left: 16px;
-    margin-top: 4px;
-    color: #666;
-  }
-
   .rich-body :global(.quote-block ul),
   .rich-body :global(.quote-block ol) {
     padding-left: 20px;

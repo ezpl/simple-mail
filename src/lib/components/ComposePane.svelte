@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Email, ComposeMode, Contact, ComposeDraft, RecipientSuggestion, ContactListMember } from '$lib/types';
   import { contactColour } from '$lib/contactColour';
-  import { formatFullDate, isLikelyEmail } from '$lib/utils';
+  import { isLikelyEmail } from '$lib/utils';
   import { open } from '@tauri-apps/plugin-dialog';
   import { invoke } from '@tauri-apps/api/core';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -9,7 +9,7 @@
   import { getContactLists } from '$lib/data/dataService';
   import { untrack } from 'svelte';
   import { t } from '$lib/i18n/index.svelte';
-  import { escapeHtml, restoreRemoteImages, sanitizeComposeHtml } from '$lib/sanitizeHtml';
+  import { restoreRemoteImages, sanitizeComposeHtml } from '$lib/sanitizeHtml';
   import { replyRecipient, replySubject, buildQuotedBody, signatureBlock as sharedSignatureBlock } from '$lib/replyBody';
   import RichEditor from './RichEditor.svelte';
 
@@ -319,7 +319,7 @@
         toChips = [];
         ccChips = [];
         subjectField = `Fwd: ${replyTo.subject.replace(/^(Re|Fwd): /i, '')}`;
-        bodyHtml = `<br>${sig}${buildForwardBody(replyTo)}`;
+        bodyHtml = `<br>${sig}${buildQuotedBody(replyTo)}`;
       }
     }
   });
@@ -355,16 +355,6 @@
   });
 
   const signatureBlock = () => sharedSignatureBlock(signature);
-
-  function buildForwardBody(email: Email): string {
-    const header = `<b>From:</b> ${escapeHtml(email.from.name)} &lt;${escapeHtml(email.from.email)}&gt;<br>` +
-      `<b>Date:</b> ${escapeHtml(formatFullDate(email.date))}<br>` +
-      `<b>Subject:</b> ${escapeHtml(email.subject)}<br>` +
-      `<b>To:</b> ${escapeHtml(email.to.map((t) => t.name).join(', '))}`;
-    return `<br><br><div class="quote-block" style="border-left:3px solid var(--accent, #0078d4); padding-left:16px; margin-top:4px; color:#666;">` +
-      `<div style="font-size:12px; margin-bottom:8px;">---------- Forwarded message ----------<br>${header}</div>` +
-      `<div>${sanitizeComposeHtml(email.body)}</div></div>`;
-  }
 
   let sendError = $state('');
   function handleSend() {

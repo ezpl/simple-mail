@@ -5,6 +5,7 @@
  *   node scripts/check-quote-strip.mjs
  */
 
+import { readFileSync } from 'node:fs';
 import { splitBody, visibleBody, learnSignature } from '../src/lib/quoteStrip.ts';
 
 let passed = 0, failures = 0;
@@ -111,6 +112,17 @@ const headers = [
   ['Da', 'Inviato'], ['差出人', '送信日時'], ['보낸 사람', '보낸 날짜'], ['发件人', '发送时间'], ['寄件者', '寄件日期'],
 ];
 for (const [from, sent] of headers) cases[`header ${from}/${sent}`] = `<p>NEW text</p><p><b>${from}:</b> Bob<br><b>${sent}:</b> 2026-03-02 10:00</p><p>OLD text</p>`;
+
+// The app's own reply and forward, in each app language, as replyBody.ts buildQuotedBody writes it
+// (labels read from the language files): a top-bordered header block, a blank line, the original.
+for (const lang of ['en', 'de', 'es', 'fr', 'it', 'ja', 'ko', 'zh-CN', 'zh-TW']) {
+  const c = JSON.parse(readFileSync(new URL(`../src/lib/i18n/${lang}.json`, import.meta.url), 'utf8')).compose;
+  const line = (label, value) => `<b>${label}:</b> ${value}<br>`;
+  cases[`own reply ${lang}`] = '<div>NEW text</div><br><br><div class="quote-block"><div style="border:none; border-top:1px solid #e1e1e1; padding:3pt 0 0 0;">'
+    + line(c.quoteFrom, 'Ann &lt;ann@example.org&gt;') + line(c.quoteSent, 'Monday 2 March 2026 10:00')
+    + line(c.quoteTo, 'Bob &lt;bob@example.org&gt;') + line(c.quoteCc, 'Cy &lt;cy@example.org&gt;')
+    + `<b>${c.quoteSubject}:</b> Lunch</div><br><div>OLD text</div></div>`;
+}
 
 // "On … wrote:" lines.
 const wrote = [

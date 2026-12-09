@@ -205,7 +205,8 @@ pub async fn build_message(
 }
 
 /// The plain-text alternative of an HTML body: one line per line break or block,
-/// list items marked, code kept as written, entities decoded, pictures dropped.
+/// list items marked, code kept as written, entities decoded, pictures dropped. A block drawn with
+/// a top border (the line above a quoted original) becomes a line of underscores, as Outlook writes it.
 fn html_to_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
@@ -237,6 +238,7 @@ fn html_to_text(html: &str) -> String {
             "pre" => { if closing { pre = pre.saturating_sub(1) } else { pre += 1 } newline(&mut out); }
             "br" => out.push('\n'),
             "li" if !closing => { newline(&mut out); out.push_str("- "); }
+            "div" if !closing && tag.contains("border-top:1px solid") => { newline(&mut out); out.push_str(&"_".repeat(32)); out.push('\n'); }
             "div" | "p" | "li" | "ul" | "ol" | "blockquote" | "tr" | "table" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => newline(&mut out),
             _ => {}
         }
