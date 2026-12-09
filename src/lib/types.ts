@@ -95,6 +95,8 @@ export interface Email {
   references?: string;
   /** Microsoft Thread-Index header (base64); its first 22 bytes name the conversation. */
   threadIndex?: string;
+  /** The message names a List-Unsubscribe target. */
+  canUnsubscribe?: boolean;
   /** SPF/DKIM/DMARC authentication results, e.g. "spf=pass dkim=pass dmarc=pass" */
   authResults?: string;
   /** Whether the email has been replied to (\Answered IMAP flag). */

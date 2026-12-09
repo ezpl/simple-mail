@@ -47,6 +47,10 @@ pub struct EnvelopeInfo {
     pub references: String,
     /// Microsoft's Thread-Index header as sent (base64); empty when absent.
     pub thread_index: String,
+    /// List-Unsubscribe targets (RFC 2369) as sent, whitespace removed; empty when absent.
+    pub list_unsubscribe: String,
+    /// List-Unsubscribe-Post names One-Click (RFC 8058).
+    pub list_unsubscribe_post: bool,
     pub subject: String,
     pub date: String,
     pub is_read: bool,
@@ -1411,9 +1415,9 @@ fn flag_to_str(flag: &Flag<'_>) -> String {
 /// The FETCH items for a message's list entry; Gmail adds its labels.
 fn envelope_query(is_gmail: bool) -> &'static str {
     if is_gmail {
-        "(UID FLAGS X-GM-LABELS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES THREAD-INDEX DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
+        "(UID FLAGS X-GM-LABELS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES THREAD-INDEX DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)])"
     } else {
-        "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES THREAD-INDEX DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
+        "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES THREAD-INDEX DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)])"
     }
 }
 
@@ -1421,6 +1425,7 @@ fn envelope_query(is_gmail: bool) -> &'static str {
 fn envelope_info(uid: u32, fetch: &Fetch) -> EnvelopeInfo {
     let envelope = parse_envelope(fetch);
     let thread = parse_thread_headers(fetch);
+    let unsubscribe = parse_list_unsubscribe(fetch);
     EnvelopeInfo {
         uid,
         from_name: envelope.0,
@@ -1433,6 +1438,8 @@ fn envelope_info(uid: u32, fetch: &Fetch) -> EnvelopeInfo {
         in_reply_to: thread.0,
         references: thread.1,
         thread_index: thread.2,
+        list_unsubscribe: unsubscribe.0,
+        list_unsubscribe_post: unsubscribe.1,
         subject: envelope.6,
         date: envelope.7,
         is_read: has_flag(fetch, Flag::Seen),
@@ -1527,6 +1534,22 @@ fn parse_thread_headers(fetch: &Fetch) -> (String, String, String) {
     let in_reply_to = ids(msg.in_reply_to()).into_iter().next().unwrap_or_default();
     let thread_index: String = msg.header_raw("Thread-Index").unwrap_or_default().split_whitespace().collect();
     (in_reply_to, ids(msg.references()).join(" "), thread_index)
+}
+
+/// List-Unsubscribe as sent with folding removed, and whether List-Unsubscribe-Post offers One-Click.
+fn parse_list_unsubscribe(fetch: &Fetch) -> (String, bool) {
+    let Some(msg) = fetch.header().and_then(|raw| mail_parser::MessageParser::default().parse_headers(raw)) else {
+        return Default::default();
+    };
+    let targets: String = msg.header_raw("List-Unsubscribe").unwrap_or_default().split_whitespace().collect();
+    let one_click = msg.header_raw("List-Unsubscribe-Post")
+        .is_some_and(|v| v.split_whitespace().collect::<String>().eq_ignore_ascii_case("List-Unsubscribe=One-Click"));
+    (targets, one_click)
+}
+
+/// The targets of a List-Unsubscribe value: each `<…>` entry, in order.
+pub fn unsubscribe_targets(value: &str) -> Vec<String> {
+    value.split('<').skip(1).filter_map(|s| s.split_once('>')).map(|(t, _)| t.trim().to_string()).filter(|t| !t.is_empty()).collect()
 }
 
 /// Parse loose date formats commonly seen in IMAP envelopes.

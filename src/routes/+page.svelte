@@ -174,7 +174,7 @@
   import { loadRemoteImages, applyRemoteImagesSetting } from '$lib/remoteImages.svelte';
   import { openMailWindow, openMailArg, launchMailArg } from '$lib/mailWindow';
   import { folderColour, loadFolderColours, setFolderColour, type FolderColour } from '$lib/folderColours.svelte';
-  import { createFolder, watchInbox } from '$lib/data/dataService';
+  import { createFolder, watchInbox, unsubscribe as leaveMailingList } from '$lib/data/dataService';
   import type { PendingActivity } from '$lib/networkActivity.svelte';
   import { startBenchIfConfigured, installBenchConsole } from '$lib/bench';
   import { ensureReadableTextColors } from '$lib/readableColors';
@@ -2054,6 +2054,20 @@
     if (delay > 0) void startDelayedSend(accountId, outbound, delay, { draft, mode: 'reply', replyTo: target });
     else fireSendEmail(accountId, outbound);
     setTimeout(() => void refreshOutbox(), 300);
+  }
+
+  /** Leave a message's mailing list in one click; a list that offers only a web page gets it opened. */
+  async function handleUnsubscribe(target: Email): Promise<boolean> {
+    if (!activeAccountId) return false;
+    try {
+      const page = await leaveMailingList(activeAccountId, target.id);
+      if (page) await shellOpen(page);
+      else showToast(t('readingPane.unsubscribed'));
+      return true;
+    } catch (e) {
+      showToast(String(e));
+      return false;
+    }
   }
 
   /** Continue a quick reply in the full composer, the typed text kept. */
@@ -4171,7 +4185,7 @@
                   {/if}
                 </div>
               {/if}
-              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} /></div>
+              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} /></div>
             </div>
           {/if}
         {:else if activeNav === 'calendar'}

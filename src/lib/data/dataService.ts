@@ -1057,3 +1057,19 @@ export async function getSenderBlocklist(accountId: string): Promise<SenderBlock
   if (!inv) return [];
   return (await inv('get_sender_blocklist', { accountId })) as SenderBlockEntry[];
 }
+
+/** Leave the list a message came from. Resolves to a web address to open when the list offers only that. */
+export async function unsubscribe(accountId: string, emailId: string): Promise<string | null> {
+  if (!isTauri()) return null;
+  const inv = await getInvoke();
+  if (!inv) return null;
+  return (await inv('unsubscribe', { accountId, emailId })) as string | null;
+}
+
+/** Who an unsubscribe for the message reaches: a web host or a mail address. */
+export async function unsubscribeTarget(emailId: string): Promise<string> {
+  if (!isTauri()) return '';
+  const inv = await getInvoke();
+  if (!inv) return '';
+  return (await inv('unsubscribe_target', { emailId })) as string;
+}

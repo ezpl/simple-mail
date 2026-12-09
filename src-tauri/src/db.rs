@@ -605,7 +605,12 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     let thread_columns_added = conn
         .execute_batch("ALTER TABLE emails ADD COLUMN thread_index TEXT NOT NULL DEFAULT ''")
         .is_ok() || thread_columns_added;
-    if thread_columns_added {
+    // List-Unsubscribe (RFC 2369) and its One-Click flag (RFC 8058); stored mail gains them the same way.
+    let unsubscribe_columns_added = conn
+        .execute_batch("ALTER TABLE emails ADD COLUMN list_unsubscribe TEXT NOT NULL DEFAULT ''")
+        .is_ok();
+    conn.execute_batch("ALTER TABLE emails ADD COLUMN list_unsubscribe_post INTEGER NOT NULL DEFAULT 0").ok();
+    if thread_columns_added || unsubscribe_columns_added {
         conn.execute(
             "UPDATE imap_folder_state SET uid_next = COALESCE(
                  (SELECT MIN(m.uid) FROM imap_uid_map m

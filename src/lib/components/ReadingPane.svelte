@@ -14,6 +14,7 @@
   import { splitBody, visibleBody, type ShowParts } from '$lib/quoteStrip';
   import { remoteImagesAlwaysAllowed, allowSender, allowDomain, domainOf } from '$lib/remoteImages.svelte';
   import MailBodyFrame from './MailBodyFrame.svelte';
+  import { unsubscribeTarget } from '$lib/data/dataService';
 
   interface Props {
     email: Email | null;
@@ -52,9 +53,35 @@
     onQuickReply?: (email: Email, text: string) => void;
     /** Continue the reply, typed text included, in the full composer. */
     onFullReply?: (email: Email, text: string) => void;
+    /** Leave the mailing list the message came from; resolves once done. */
+    onUnsubscribe?: (email: Email) => Promise<boolean>;
   }
 
-  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, ownAddresses = [], onNeedBody, onQuickReply, onFullReply }: Props = $props();
+  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe }: Props = $props();
+
+  // Messages whose list was left this session; their link goes.
+  let unsubscribedIds = $state(new Set<string>());
+  let unsubscribing = $state<string | null>(null);
+  // The question asked before leaving: which message, and who the unsubscribe reaches.
+  let leaveAsk = $state<{ email: Email; target: string } | null>(null);
+  async function askLeave(m: Email) {
+    try {
+      leaveAsk = { email: m, target: await unsubscribeTarget(m.id) };
+    } catch (e) {
+      leaveAsk = null;
+      console.warn('Unsubscribe target unknown:', e);
+    }
+  }
+  async function leaveList(m: Email) {
+    leaveAsk = null;
+    if (!onUnsubscribe || unsubscribing) return;
+    unsubscribing = m.id;
+    try {
+      if (await onUnsubscribe(m)) unsubscribedIds = new Set([...unsubscribedIds, m.id]);
+    } finally {
+      unsubscribing = null;
+    }
+  }
 
   let orderedConversation = $derived(conversation.length > 1 ? (newestFirst ? [...conversation].reverse() : conversation) : []);
   let inConversation = $derived(!!email && orderedConversation.some((m) => m.id === email.id));
@@ -320,6 +347,21 @@
             <button type="button" role="menuitem" class="attach-menu-item" onclick={() => chooseRemote('message')}>{t('readingPane.loadRemoteMessage')}</button>
             <button type="button" role="menuitem" class="attach-menu-item" onclick={() => chooseRemote('sender')}>{t('readingPane.loadRemoteSender', { address: m.from.email })}</button>
             <button type="button" role="menuitem" class="attach-menu-item" onclick={() => chooseRemote('domain')}>{t('readingPane.loadRemoteDomain', { domain: domainOf(m.from.email) })}</button>
+          </div>
+        {/if}
+      </div>
+    {/if}
+    {#if m.canUnsubscribe && onUnsubscribe && !unsubscribedIds.has(m.id)}
+      <div class="unsubscribe">
+        <button type="button" class="unsubscribe-btn" disabled={unsubscribing === m.id} aria-haspopup="dialog" aria-expanded={leaveAsk?.email.id === m.id} onclick={() => (leaveAsk?.email.id === m.id ? (leaveAsk = null) : askLeave(m))}>{t('readingPane.unsubscribe')}</button>
+        {#if leaveAsk && leaveAsk.email.id === m.id}
+          {@const ask = leaveAsk}
+          <div class="unsubscribe-ask" role="dialog" aria-label={t('readingPane.unsubscribe')}>
+            <span>{t('readingPane.unsubscribeFrom', { target: ask.target })}</span>
+            <div class="unsubscribe-ask-actions">
+              <button type="button" class="part-toggle" onclick={() => (leaveAsk = null)}>{t('common.cancel')}</button>
+              <button type="button" class="quick-reply-send" onclick={() => leaveList(ask.email)}>{t('readingPane.unsubscribe')}</button>
+            </div>
           </div>
         {/if}
       </div>
@@ -984,6 +1026,58 @@
     overflow: hidden;
     text-overflow: ellipsis;
     color: var(--text-primary);
+  }
+
+  .unsubscribe-btn {
+    flex: 0 0 auto;
+    padding: 2px 6px;
+    font-size: 12px;
+    color: var(--accent-text);
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+
+  .unsubscribe-btn:hover:not(:disabled) {
+    text-decoration: underline;
+  }
+
+  .unsubscribe-btn:disabled {
+    opacity: 0.5;
+  }
+
+  .unsubscribe {
+    position: relative;
+    flex: 0 0 auto;
+  }
+
+  .unsubscribe-ask {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 4px);
+    z-index: 1000;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 220px;
+    padding: 10px 12px;
+    font-size: 12px;
+    color: var(--text-primary);
+    background: var(--bg-primary);
+    border: 1px solid var(--border-light);
+    border-radius: 6px;
+    box-shadow: var(--shadow-md, 0 8px 32px rgba(0, 0, 0, 0.18));
+  }
+
+  .unsubscribe-ask-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  @media print {
+    .unsubscribe-btn {
+      display: none;
+    }
   }
 
   .email-labels {

@@ -199,6 +199,9 @@ pub struct Email {
     /// Microsoft Thread-Index header (base64); its first 22 bytes name the conversation.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub thread_index: String,
+    /// The message names a List-Unsubscribe target (RFC 2369).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_unsubscribe: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub auth_results: String,
     /// Display-side labels (currently Gmail X-GM-LABELS minus internal markers).
@@ -1957,9 +1960,16 @@ struct MailSyncResult {
     errors: Vec<String>,
 }
 
-/// Write a fetched envelope's In-Reply-To, References and Thread-Index onto a stored row.
-/// An envelope without them leaves the row as it is.
+/// Write a fetched envelope's In-Reply-To, References, Thread-Index and List-Unsubscribe
+/// onto a stored row. An envelope without them leaves the row as it is.
 fn store_thread_headers(conn: &rusqlite::Connection, email_id: &str, env: &imap_client::EnvelopeInfo) {
+    if !env.list_unsubscribe.is_empty() {
+        conn.execute(
+            "UPDATE emails SET list_unsubscribe = ?1, list_unsubscribe_post = ?2 WHERE id = ?3",
+            rusqlite::params![env.list_unsubscribe, env.list_unsubscribe_post as i32, email_id],
+        )
+        .ok();
+    }
     if env.in_reply_to.is_empty() && env.references.is_empty() && env.thread_index.is_empty() {
         return;
     }
@@ -2256,8 +2266,9 @@ async fn sync_mail(
                     "INSERT OR IGNORE INTO emails
                      (id, account_id, from_name, from_email, from_initials, from_color,
                       subject, preview, body, date, is_read, is_starred, is_replied, has_attachment, folder, is_pinned,
-                      reply_to, message_id, auth_results, delivered_to, raw_headers, in_reply_to, thread_refs, thread_index)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,0,?16,?17,?18,?19,?20,?21,?22,?23)",
+                      reply_to, message_id, auth_results, delivered_to, raw_headers, in_reply_to, thread_refs, thread_index,
+                      list_unsubscribe, list_unsubscribe_post)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,0,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)",
                     rusqlite::params![
                         email_id, account_id,
                         env.from_name, env.from_email, initials, color,
@@ -2274,6 +2285,7 @@ async fn sync_mail(
                         Some(env.delivered_to.as_str()).filter(|s| !s.is_empty()),
                         env.raw_headers,
                         env.in_reply_to, env.references, env.thread_index,
+                        env.list_unsubscribe, env.list_unsubscribe_post as i32,
                     ],
                 ).ok();
 
@@ -3913,6 +3925,128 @@ fn reschedule_outbox_message(state: tauri::State<'_, AppState>, id: String, dela
 #[tauri::command]
 async fn watch_inbox(app: tauri::AppHandle, account_id: String) -> Result<(), String> {
     inbox_idle::watch(&app, &account_id)
+}
+
+/// Leave the mailing list a message came from, by its List-Unsubscribe header:
+/// the One-Click POST when offered over HTTPS (RFC 8058), else a message to its
+/// mailto: target (RFC 2369). Returns the web address to open in the browser
+/// when the list offers only that.
+#[tauri::command]
+async fn unsubscribe(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    email_id: String,
+) -> Result<Option<String>, String> {
+    let (header, one_click): (String, bool) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT list_unsubscribe, list_unsubscribe_post FROM emails WHERE id = ?1",
+            rusqlite::params![email_id],
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
+        )
+        .map_err(|e| e.to_string())?
+    };
+    let targets = imap_client::unsubscribe_targets(&header);
+    let scheme_is = |t: &String, s: &str| t.get(..s.len()).is_some_and(|p| p.eq_ignore_ascii_case(s));
+    let https = targets.iter().find(|t| scheme_is(t, "https:"));
+
+    if let (true, Some(url)) = (one_click, https) {
+        // No cookies and no credentials go with it (RFC 8058 §3.1).
+        let posted = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .user_agent(identity::http_user_agent())
+            .build()
+            .map_err(|e| e.to_string())?
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body("List-Unsubscribe=One-Click")
+            .send()
+            .await;
+        match posted {
+            Ok(r) if r.status().is_success() => return Ok(None),
+            Ok(r) => log::warn!("unsubscribe [{}]: one-click POST answered {}", email_id, r.status()),
+            Err(e) => log::warn!("unsubscribe [{}]: one-click POST failed: {}", email_id, e),
+        }
+    }
+
+    if let Some(mailto) = targets.iter().find(|t| scheme_is(t, "mailto:")) {
+        let parsed = url::Url::parse(mailto).map_err(|e| e.to_string())?;
+        let address = percent_decode(parsed.path());
+        let param = |name: &str| parsed.query_pairs().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.into_owned());
+        let body = param("body").unwrap_or_else(|| "unsubscribe".into());
+        let email = smtp_client::OutboundEmail {
+            to: vec![address],
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: param("subject").unwrap_or_else(|| "unsubscribe".into()),
+            body_html: body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"),
+            attachments: Vec::new(),
+            reply_to_email_id: None,
+            in_reply_to: String::new(),
+            references: String::new(),
+        };
+        let seq = state.next_seq();
+        mail_service::send_email(&state.db, &app, seq, &account_id, &email).await?;
+        return Ok(None);
+    }
+
+    targets
+        .iter()
+        .find(|t| scheme_is(t, "https:") || scheme_is(t, "http:"))
+        .cloned()
+        .map(Some)
+        .ok_or_else(|| "The message names no way to unsubscribe".to_string())
+}
+
+/// Who an unsubscribe for the message reaches, for the question asked first:
+/// the web host the One-Click POST or page goes to, or the mailto address.
+#[tauri::command]
+fn unsubscribe_target(state: tauri::State<'_, AppState>, email_id: String) -> Result<String, String> {
+    let (header, one_click): (String, bool) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT list_unsubscribe, list_unsubscribe_post FROM emails WHERE id = ?1",
+            rusqlite::params![email_id],
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
+        )
+        .map_err(|e| e.to_string())?
+    };
+    let targets = imap_client::unsubscribe_targets(&header);
+    let scheme_is = |t: &String, s: &str| t.get(..s.len()).is_some_and(|p| p.eq_ignore_ascii_case(s));
+    let host = |t: &String| url::Url::parse(t).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_else(|| t.clone());
+    if let (true, Some(https)) = (one_click, targets.iter().find(|t| scheme_is(t, "https:"))) {
+        return Ok(host(https));
+    }
+    if let Some(mailto) = targets.iter().find(|t| scheme_is(t, "mailto:")) {
+        let address = mailto[7..].split('?').next().unwrap_or_default();
+        return Ok(percent_decode(address));
+    }
+    targets
+        .iter()
+        .find(|t| scheme_is(t, "https:") || scheme_is(t, "http:"))
+        .map(host)
+        .ok_or_else(|| "The message names no way to unsubscribe".to_string())
+}
+
+/// `%XX` escapes decoded; anything malformed is kept as written.
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Flush the outbox queue (retry pending sends).
@@ -6378,7 +6512,7 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
         "SELECT id, from_name, from_email, from_initials, from_color, subject, preview, body, date,
                 is_read, is_starred, has_attachment, folder, is_pinned, is_focused,
                 COALESCE(reply_to, ''), COALESCE(message_id, ''), COALESCE(auth_results, ''),
-                is_replied, replied_at, draft_data, in_reply_to, thread_refs, thread_index
+                is_replied, replied_at, draft_data, in_reply_to, thread_refs, thread_index, list_unsubscribe != ''
          FROM emails WHERE account_id = ?1{mailbox_clause}
          ORDER BY is_pinned DESC, date DESC",
     );
@@ -6392,11 +6526,11 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
             row.get(12)?, row.get::<_, i32>(13)?, row.get::<_, i32>(14)?,
             row.get(15)?, row.get(16)?, row.get(17)?, row.get::<_, i32>(18)?,
             row.get::<_, Option<String>>(19)?, row.get::<_, Option<String>>(20)?,
-            row.get::<_, String>(21)?, row.get::<_, String>(22)?, row.get::<_, String>(23)?))
+            row.get::<_, String>(21)?, row.get::<_, String>(22)?, row.get::<_, String>(23)?, row.get::<_, bool>(24)?))
     })
     .unwrap()
     .filter_map(|r| r.ok())
-    .map(|(id, fn_, fe, fi, fc, subj, prev, body, date, read, star, att, folder, pinned, focused, reply_to, message_id, auth_results, replied, replied_at, draft_data, in_reply_to, references, thread_index): (String, String, String, String, String, String, String, String, String, i32, i32, i32, String, i32, i32, String, String, String, i32, Option<String>, Option<String>, String, String, String)| {
+    .map(|(id, fn_, fe, fi, fc, subj, prev, body, date, read, star, att, folder, pinned, focused, reply_to, message_id, auth_results, replied, replied_at, draft_data, in_reply_to, references, thread_index, can_unsubscribe): (String, String, String, String, String, String, String, String, String, i32, i32, i32, String, i32, i32, String, String, String, i32, Option<String>, Option<String>, String, String, String, bool)| {
         let (to_recipients, cc_recipients) = recipients_by_email.remove(&id).unwrap_or_default();
         let photo_url = contact_photos.get(&fe.to_lowercase()).cloned();
         let attachments = attachments_by_email.remove(&id).unwrap_or_default();
@@ -6434,6 +6568,7 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
             in_reply_to,
             references,
             thread_index,
+            can_unsubscribe,
             auth_results,
             labels,
             draft_data: draft_data.and_then(|s| serde_json::from_str(&s).ok()),
@@ -7601,6 +7736,8 @@ pub fn run() {
             load_carddav_settings,
             sync_mail,
             watch_inbox,
+            unsubscribe,
+            unsubscribe_target,
             fetch_email_body,
             fetch_previews_around,
             open_attachment,
