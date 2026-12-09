@@ -209,6 +209,24 @@
   // ── Account selection & form ──
   let selectedAccountId = $state<string | null>(null);
   let showAddForm = $state(false);
+  // The account page's tab; kept while moving between accounts.
+  const ACCOUNT_TABS = [
+    { id: 'mail', label: 'settings.accountTabMail' },
+    { id: 'dav', label: 'settings.accountTabDav' },
+    { id: 'ai', label: 'settings.ai' },
+  ] as const;
+  let accountTab = $state<(typeof ACCOUNT_TABS)[number]['id']>('mail');
+
+  /** Arrow keys, Home and End move between the account tabs. */
+  function accountTabKeydown(e: KeyboardEvent) {
+    const at = ACCOUNT_TABS.findIndex((tab) => tab.id === accountTab);
+    const next = e.key === 'ArrowRight' ? at + 1 : e.key === 'ArrowLeft' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? ACCOUNT_TABS.length - 1 : null;
+    if (next === null) return;
+    e.preventDefault();
+    accountTab = ACCOUNT_TABS[(next + ACCOUNT_TABS.length) % ACCOUNT_TABS.length].id;
+    const list = (e.currentTarget as HTMLElement).parentElement;
+    queueMicrotask(() => (list?.querySelector('[aria-selected="true"]') as HTMLElement | null)?.focus());
+  }
   let saveSuccessLabel = $state<string | null>(null);
   let saveSuccessTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -217,7 +235,6 @@
     saveSuccessLabel = label;
     saveSuccessTimer = setTimeout(() => { saveSuccessLabel = null; saveSuccessTimer = null; }, 1500);
   }
-  let addForm = $state({ firstName: '', lastName: '', email: '', initials: '', color: '#0078d4', avatarUrl: '' });
 
   let accountForm = $state({
     firstName: '',
@@ -406,11 +423,9 @@
     if (googleImportCalendars) setGoogleImport('calendars', false);
     if (googleImportContacts) setGoogleImport('contacts', false);
   }
-  let addFormError = $state('');
   let accountFormError = $state('');
   let autodiscoverTimer: ReturnType<typeof setTimeout> | null = null;
   let autodiscoverNonce = 0;
-  let addPhotoInput = $state<HTMLInputElement | undefined>();
   let editPhotoInput = $state<HTMLInputElement | undefined>();
 
   // DAV server form state (server addr + user list are pushed in via props)
@@ -477,8 +492,7 @@
 
   function saveFromHeader() {
     if (selectedTab === 'accounts') {
-      if (showAddForm) saveAdd();
-      else if (selectedAccount) saveAccount();
+      if (showAddForm || selectedAccount) saveAccount();
     } else if (selectedTab === 'sync-server') {
       saveLocalSync();
     }
@@ -489,7 +503,11 @@
   function selectAccount(account: Account) {
     selectedAccountId = account.id;
     showAddForm = false;
-    addFormError = '';
+    loadForm(account);
+  }
+
+  /** Fills the account form from a saved account, or empties it for a new one. */
+  function loadForm(account: Account | null) {
     accountFormError = '';
     autodiscoverState = 'idle';
     autodiscoverMessage = '';
@@ -502,42 +520,49 @@
     showSmtpPassword = false;
     showCalDavPassword = false;
     showCardDavPassword = false;
-    const ss = account.serverSettings;
+    const ss = account?.serverSettings;
     lastPropagated = {};
     serverCalendars = null;
     calendarFetch = 'idle';
     calendarFetchError = '';
-    const nameParts = account.name.split(' ');
+    const nameParts = (account?.name ?? '').split(' ');
+    const email = account?.email ?? '';
     accountForm = {
       firstName: nameParts[0] ?? '',
       lastName: nameParts.slice(1).join(' '),
-      alias: account.alias ?? '',
-      email: account.email,
-      initials: account.initials,
-      color: account.color,
+      alias: account?.alias ?? '',
+      email,
+      initials: account?.initials ?? '',
+      color: account?.color ?? '#0078d4',
       protocol: ss?.protocol ?? 'imap',
       incomingServer: ss?.incomingServer ?? '',
       incomingPort: ss?.incomingPort ?? (ss?.protocol === 'pop3' ? 995 : 993),
-      incomingUsername: ss?.incomingUsername ?? account.email,
+      incomingUsername: ss?.incomingUsername ?? email,
       incomingPassword: ss?.incomingPassword ?? '',
       incomingSecurity: ss?.incomingSecurity ?? 'ssl',
       smtpServer: ss?.smtpServer ?? '',
       smtpPort: ss?.smtpPort ?? 587,
-      smtpUsername: ss?.smtpUsername ?? account.email,
+      smtpUsername: ss?.smtpUsername ?? email,
       smtpPassword: ss?.smtpPassword ?? '',
       smtpSecurity: ss?.smtpSecurity ?? 'tls',
       syncIntervalMinutes: ss?.syncIntervalMinutes ?? 5,
-      calDavUrl: account.calDavSettings?.url ?? '',
-      calDavUsername: account.calDavSettings?.username ?? '',
-      calDavPassword: account.calDavSettings?.password ?? '',
-      cardDavUrl: account.cardDavSettings?.url ?? '',
-      cardDavUsername: account.cardDavSettings?.username ?? '',
-      cardDavPassword: account.cardDavSettings?.password ?? '',
-      signature: account.signature ?? '',
-      avatarUrl: account.avatarUrl ?? '',
+      calDavUrl: account?.calDavSettings?.url ?? '',
+      calDavUsername: account?.calDavSettings?.username ?? '',
+      calDavPassword: account?.calDavSettings?.password ?? '',
+      cardDavUrl: account?.cardDavSettings?.url ?? '',
+      cardDavUsername: account?.cardDavSettings?.username ?? '',
+      cardDavPassword: account?.cardDavSettings?.password ?? '',
+      signature: account?.signature ?? '',
+      avatarUrl: account?.avatarUrl ?? '',
     };
-    // The address was typed in the step before; fill the servers from it now.
-    if (!ss?.incomingServer) queueAutoDiscover();
+    // An account saved without servers gets them filled from its address.
+    if (account && !ss?.incomingServer) queueAutoDiscover();
+  }
+
+  /** A new account's address: the servers are looked up from it, and empty usernames follow it. */
+  function onEmailInput() {
+    if (showAddForm) propagateField(accountForm.email, 'email', 'incomingUsername', 'smtpUsername');
+    queueAutoDiscover();
   }
 
   function buildAccountName(form: { firstName: string; lastName: string }): string {
@@ -561,10 +586,15 @@
   }
 
   async function saveAccount() {
-    const account = selectedAccount;
-    if (!account) return;
+    const adding = showAddForm;
+    const existing = adding ? null : selectedAccount;
+    if (!adding && !existing) return;
     if (requireAccount && !hasRequiredAccountDetails()) {
       accountFormError = t('settings.completeSettings');
+      return;
+    }
+    if (adding && (!buildAccountName(accountForm) || !accountForm.email.trim())) {
+      accountFormError = t('settings.nameEmailRequired');
       return;
     }
     if (accountForm.email.trim() && !isLikelyEmail(accountForm.email)) {
@@ -600,15 +630,14 @@
       url: accountForm.calDavUrl,
       username: accountForm.calDavUsername || accountForm.email,
       password: accountForm.calDavPassword,
-    } : account.calDavSettings?.url ? cleared() : undefined;
+    } : existing?.calDavSettings?.url ? cleared() : undefined;
     const cardDavSettings: CardDavSettings | undefined = accountForm.cardDavUrl.trim() ? {
       url: accountForm.cardDavUrl,
       username: accountForm.cardDavUsername || accountForm.email,
       password: accountForm.cardDavPassword,
-    } : account.cardDavSettings?.url ? cleared() : undefined;
+    } : existing?.cardDavSettings?.url ? cleared() : undefined;
     // Built before the login test: another account may be shown by the time it ends.
-    const update: Account = {
-      ...account,
+    const fields = {
       name: buildAccountName(accountForm),
       alias: accountForm.alias || undefined,
       email: accountForm.email,
@@ -621,10 +650,12 @@
       cardDavSettings,
     };
     const calendarChoice = serverCalendars;
-    const stillShown = () => selectedAccountId === account.id;
+    // The form on screen: the account's, or the new-account form until it is created.
+    let shownId: string | null = existing?.id ?? null;
+    const stillShown = () => (shownId === null ? showAddForm : selectedAccountId === shownId);
     // Test the login only when the server details changed, so saving a
     // signature does not wait on the network.
-    const saved = account.serverSettings;
+    const saved = existing?.serverSettings;
     const serverChanged = !saved || (Object.keys(serverSettings) as (keyof MailServerSettings)[])
       .some((k) => k !== 'syncIntervalMinutes' && saved[k] !== serverSettings[k]);
     if (serverChanged) {
@@ -639,8 +670,26 @@
         checkingServers = false;
       }
     }
+    let account = existing;
+    if (!account) {
+      if (!stillShown()) return;
+      try {
+        account = await onAddAccount({
+          name: fields.name, email: fields.email, color: fields.color, avatarUrl: fields.avatarUrl,
+          initials: fields.initials.trim() || autoInitials(fields.name),
+        });
+      } catch (e) {
+        accountFormError = t('settings.saveFailed', { error: e instanceof Error ? e.message : String(e) });
+        return;
+      }
+      // The form stays as typed: it now belongs to the created account.
+      showAddForm = false;
+      selectedAccountId = account.id;
+      shownId = account.id;
+      fields.initials = fields.initials.trim() || account.initials;
+    }
     try {
-      await onUpdateAccount(update);
+      await onUpdateAccount({ ...account, ...fields });
     } catch (e) {
       // Storing credentials can be refused outright (no OS secret store to hold
       // the encryption key). Reporting success here would leave the user
@@ -656,7 +705,7 @@
     if (requireAccount) {
       await onCompleteRequiredSetup?.();
     } else if (stillShown()) {
-      flashSaveSuccess();
+      flashSaveSuccess(existing ? undefined : t('settings.accountAdded'));
     }
   }
 
@@ -675,9 +724,7 @@
   function openAddForm() {
     selectedAccountId = null;
     showAddForm = true;
-    addForm = { firstName: '', lastName: '', email: '', initials: '', color: '#0078d4', avatarUrl: '' };
-    addFormError = '';
-    accountFormError = '';
+    loadForm(null);
     fillNameFromWindows();
   }
 
@@ -685,9 +732,9 @@
   function fillNameFromWindows() {
     if (accounts.length > 0) return;
     userDisplayName().then((full) => {
-      if (!full || addForm.firstName || addForm.lastName) return;
-      [addForm.firstName, addForm.lastName] = splitDisplayName(full);
-      addForm.initials = autoInitials(buildAccountName(addForm));
+      if (!full || !showAddForm || accountForm.firstName || accountForm.lastName) return;
+      [accountForm.firstName, accountForm.lastName] = splitDisplayName(full);
+      accountForm.initials = autoInitials(buildAccountName(accountForm));
     }).catch(() => {});
   }
 
@@ -698,11 +745,9 @@
     const space = full.indexOf(' ');
     return space < 0 ? [full, ''] : [full.slice(0, space), full.slice(space + 1).trim()];
   }
-  fillNameFromWindows();
 
   function cancelAdd() {
     showAddForm = false;
-    addFormError = '';
     if (requireAccount && accounts.length === 0) {
       onClose();
       return;
@@ -710,37 +755,8 @@
     if (accounts.length > 0) selectAccount(accounts[0]);
   }
 
-  async function saveAdd() {
-    const addName = buildAccountName(addForm);
-    if (!addName || !addForm.email.trim()) {
-      addFormError = t('settings.nameEmailRequired');
-      return;
-    }
-    if (!isLikelyEmail(addForm.email)) {
-      addFormError = t('settings.invalidEmail');
-      return;
-    }
-    addFormError = '';
-    const initials = addForm.initials.trim() || autoInitials(addName);
-    const createdAccount = await onAddAccount({ name: addName, email: addForm.email, initials, color: addForm.color, avatarUrl: addForm.avatarUrl || undefined });
-    showAddForm = false;
-    selectAccount(createdAccount);
-    selectedTab = 'accounts';
-    flashSaveSuccess(t('settings.accountAdded'));
-  }
-
   function autoInitials(name: string): string {
     return name.split(' ').filter(Boolean).map(w => w[0]).join('').toUpperCase().slice(0, 2);
-  }
-
-  function handleAddPhotoChange(e: Event) {
-    const input = e.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file || !file.type.startsWith('image/')) return;
-    const reader = new FileReader();
-    reader.onload = async () => { addForm.avatarUrl = await shrinkAvatar(reader.result as string); };
-    reader.readAsDataURL(file);
-    input.value = '';
   }
 
   function handleEditPhotoChange(e: Event) {
@@ -854,7 +870,7 @@
 
   // Propagate a value downward to fields that are empty or were previously
   // auto-filled (i.e. still hold the same value — user hasn't customised them yet).
-  type FollowingField = 'smtpServer' | 'smtpPassword' | 'smtpUsername' | 'calDavUsername' | 'cardDavUsername';
+  type FollowingField = 'smtpServer' | 'smtpPassword' | 'incomingUsername' | 'smtpUsername' | 'calDavUsername' | 'cardDavUsername';
 
   /** SMTP server still empty or still following the typed IMAP server, so discovery may replace it. */
   function smtpServerUnset(): boolean {
@@ -2669,102 +2685,23 @@
             </div>
           </section>
 
-        {:else if showAddForm}
-          <!-- ── Add Account Form ── -->
-          <section class="settings-section">
-            <h4 class="section-title">{t('settings.newAccount')}</h4>
-            {#if requireAccount}
-              <p class="setup-note">{t('settings.setupNote')}</p>
-            {/if}
-            <div class="detail-form">
-              <!-- Avatar picker -->
-              <input autocomplete="off" type="file" accept="image/*" class="acct-photo-file-input" bind:this={addPhotoInput} onchange={handleAddPhotoChange} />
-              <div class="acct-photo-picker">
-                <button type="button" class="acct-photo-avatar"
-                  onclick={() => addForm.avatarUrl ? addForm.avatarUrl = '' : addPhotoInput?.click()}
-                  data-tooltip-position="right"
-                  data-tooltip={addForm.avatarUrl ? t('common.remove') : t('settings.addPhoto')}
-                  aria-label={addForm.avatarUrl ? t('common.remove') : t('settings.addPhoto')}>
-                  {#if addForm.avatarUrl}
-                    <img class="acct-photo-img" src={addForm.avatarUrl} alt="Account avatar" />
-                  {:else}
-                    <span class="acct-photo-initials" style="background: {addForm.color}">{addForm.initials || autoInitials(buildAccountName(addForm)) || ''}</span>
-                  {/if}
-                  <span class="acct-photo-overlay">
-                    {#if addForm.avatarUrl}
-                      <svg width="20" height="20" viewBox="0 0 24 24">
-                        <path fill="currentColor" d="M3.28 2.22a.75.75 0 1 0-1.06 1.06l1.915 1.916A3.25 3.25 0 0 0 2 8.25v9.5A3.25 3.25 0 0 0 5.25 21h13.5a3.2 3.2 0 0 0 1.024-.165l.945.945a.75.75 0 0 0 1.061-1.06zM18.44 19.5H5.25a1.75 1.75 0 0 1-1.75-1.75v-9.5c0-.966.784-1.75 1.75-1.75h.19l3.11 3.11a4.5 4.5 0 0 0 6.34 6.34zm-8.822-8.822l4.205 4.205a3 3 0 0 1-4.206-4.206m1.628-2.615l1.54 1.541a3 3 0 0 1 2.111 2.11l1.54 1.541a4.5 4.5 0 0 0-5.192-5.192m9.255.187v9.068l1.364 1.365q.135-.446.136-.933v-9.5A3.25 3.25 0 0 0 18.75 5h-2.07l-.815-1.387a2.25 2.25 0 0 0-1.94-1.11h-3.803a2.25 2.25 0 0 0-1.917 1.073l-.55.896l1.09 1.091l.738-1.202l.065-.09a.75.75 0 0 1 .574-.268h3.803a.75.75 0 0 1 .646.37l1.032 1.757a.75.75 0 0 0 .647.37h2.5c.966 0 1.75.784 1.75 1.75" />
-                      </svg>
-                    {:else}
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/>
-                      </svg>
-                    {/if}
-                  </span>
-                </button>
-              </div>
-
-              <div class="form-row-inline">
-                <label class="form-row" style="flex:1">
-                  <span class="form-label">{t('settings.firstName')}</span>
-                  <input autocomplete="off" class="form-input" type="text" bind:value={addForm.firstName} placeholder="John" oninput={() => addForm.initials = autoInitials(buildAccountName(addForm))} />
-                </label>
-                <label class="form-row" style="flex:1">
-                  <span class="form-label">{t('settings.lastName')}</span>
-                  <input autocomplete="off" class="form-input" type="text" bind:value={addForm.lastName} placeholder="Doe" oninput={() => addForm.initials = autoInitials(buildAccountName(addForm))} />
-                </label>
-              </div>
-              <label class="form-row">
-                <span class="form-label">{t('settings.email')}</span>
-                <input autocomplete="off" class="form-input" type="email" bind:value={addForm.email} placeholder="john@example.com" />
-              </label>
-              <div class="form-row-inline">
-                <label class="form-row" style="flex:1">
-                  <span class="form-label">{t('settings.initials')}</span>
-                  <input autocomplete="off" class="form-input" type="text" bind:value={addForm.initials} maxlength="2" placeholder="JD" />
-                </label>
-                <div class="form-row" style="position:relative;">
-                  <span class="form-label">{t('settings.color')}</span>
-                  <button
-                    type="button"
-                    class="color-swatch-btn"
-                    aria-label="{t('settings.color')}"
-                    style="background:{addForm.color}"
-                    onclick={(e) => openColorPicker('add', e)}
-                  ></button>
-                  {#if colorPickerOpen === 'add'}
-                    <div class="color-picker-popup" style="top:{colorPickerPos.top}px;left:{colorPickerPos.left}px">
-                      {#each AVATAR_PALETTE as hex}
-                        <button
-                          type="button"
-                          class="color-picker-cell"
-                          class:selected={addForm.color === hex}
-                          style="background:{hex}"
-                          aria-label="{hex}"
-                          onclick={() => { addForm.color = hex; colorPickerOpen = null; }}
-                        ></button>
-                      {/each}
-                    </div>
-                  {/if}
-                </div>
-              </div>
-              {#if addFormError}
-                <div class="autodiscover-note error">{addFormError}</div>
-              {/if}
-              <div class="form-actions">
-                <button class="btn btn-secondary" onclick={cancelAdd}>{requireAccount ? t('settings.cancelAndExit') : t('common.cancel')}</button>
-              </div>
-            </div>
-          </section>
-
-        {:else if selectedAccount}
-          <!-- ── Account Detail ── -->
+        {:else if selectedAccount || showAddForm}
+          <!-- ── Account Detail: a new account shows the same form, every tab at once ── -->
           {#if requireAccount}
             <section class="settings-section">
-              <p class="setup-note">{t('settings.setupFinishNote')}</p>
+              <p class="setup-note">{t('settings.setupNote')}</p>
             </section>
           {/if}
 
+          <div class="account-tabs" role="tablist" aria-label={t('settings.accounts')}>
+            {#each ACCOUNT_TABS as tab (tab.id)}
+              <button type="button" role="tab" class="account-tab" class:selected={accountTab === tab.id}
+                aria-selected={accountTab === tab.id} tabindex={accountTab === tab.id ? 0 : -1}
+                onclick={() => (accountTab = tab.id)} onkeydown={accountTabKeydown}>{t(tab.label)}</button>
+            {/each}
+          </div>
+
+          {#if accountTab === 'mail'}
           <!-- General -->
           <section class="settings-section">
             <div class="detail-form">
@@ -2811,7 +2748,7 @@
               </label>
               <label class="form-row">
                 <span class="form-label">{t('settings.emailAddress')}</span>
-                <input autocomplete="off" class="form-input" type="email" bind:value={accountForm.email} oninput={queueAutoDiscover} />
+                <input autocomplete="off" class="form-input" type="email" bind:value={accountForm.email} oninput={onEmailInput} />
               </label>
               <div class="form-row-inline">
                 <label class="form-row" style="flex:1">
@@ -2847,6 +2784,11 @@
                 <span class="form-label">{t('settings.signature')}</span>
                 <textarea autocomplete="off" class="form-input signature-input" bind:value={accountForm.signature} placeholder={t('settings.signaturePlaceholder')}></textarea>
               </div>
+              {#if showAddForm}
+                <div class="form-actions">
+                  <button class="btn btn-secondary" onclick={cancelAdd}>{requireAccount ? t('settings.cancelAndExit') : t('common.cancel')}</button>
+                </div>
+              {/if}
             </div>
           </section>
 
@@ -2857,12 +2799,14 @@
           <section class="settings-section">
             <h4 class="section-title">{t('settings.mailbox')}</h4>
             <p class="dav-description">{t('settings.isMailboxDesc')}</p>
+            {#if !selectedAccount}<p class="dav-description">{t('settings.afterSaveNote')}</p>{/if}
             <div class="detail-form">
               <div class="form-row toggle-row">
                 <button
                   type="button"
                   class="toggle-switch"
                   class:on={isMailboxEnabled}
+                  disabled={!selectedAccount}
                   aria-pressed={isMailboxEnabled}
                   aria-label={t('settings.isMailbox')}
                   onclick={() => selectedAccountId && toggleIsMailbox(selectedAccountId, !isMailboxEnabled)}
@@ -3026,13 +2970,14 @@
           <section class="settings-section">
             <h4 class="section-title">{t('settings.offlineDownload')}</h4>
             <p class="dav-description">{t('settings.offlineDownloadDesc')}</p>
+            {#if !selectedAccount}<p class="dav-description">{t('settings.afterSaveNote')}</p>{/if}
             <div class="detail-form">
               <div class="form-row toggle-row">
                 <button
                   type="button"
                   class="toggle-switch"
                   class:on={offlineDownloadEnabled}
-                  disabled={offlineDownloadDisabled}
+                  disabled={offlineDownloadDisabled || !selectedAccount}
                   aria-pressed={offlineDownloadEnabled}
                   aria-label={t('settings.offlineDownload')}
                   onclick={() => selectedAccountId && toggleOfflineDownload(selectedAccountId, !offlineDownloadEnabled)}
@@ -3102,6 +3047,7 @@
             </div>
           </section>
 
+          {:else if accountTab === 'dav'}
           <!-- CalDAV (Calendar Sync) -->
           <section class="settings-section">
             <h4 class="section-title">{t('settings.calDav')}</h4>
@@ -3255,10 +3201,12 @@
             </div>
           </section>
 
+          {:else}
           <!-- AI features (per-account) -->
           <section class="settings-section">
             <h4 class="section-title">{t('settings.ai')}</h4>
             <p class="dav-description">{t('settings.aiAccountFeaturesDesc')}</p>
+            {#if !selectedAccount}<p class="dav-description">{t('settings.afterSaveNote')}</p>{/if}
             <div class="detail-form">
               {#each AI_FEATURE_ROWS as row}
                 <div class="form-row toggle-row">
@@ -3266,7 +3214,7 @@
                     type="button"
                     class="toggle-switch"
                     class:on={selectedAccountAiFeatures[row.key]}
-                    disabled={aiFeatureBusy === selectedAccountId}
+                    disabled={!selectedAccount || aiFeatureBusy === selectedAccountId}
                     aria-pressed={selectedAccountAiFeatures[row.key]}
                     aria-label={t(row.labelKey)}
                     onclick={() => selectedAccountId && toggleAiFeature(selectedAccountId, row.key)}
@@ -3278,6 +3226,8 @@
               {/each}
             </div>
           </section>
+
+          {/if}
 
           {#if accountFormError || checkingServers}
             <!-- Save sits at the top of a long form; bring its outcome into view. -->
@@ -3326,6 +3276,39 @@
     overflow: hidden;
     outline: none;
     gap: 4px;
+  }
+
+  .account-tabs {
+    display: flex;
+    gap: 4px;
+    margin: 0 0 12px;
+    border-bottom: 1px solid var(--border-light);
+  }
+
+  .account-tab {
+    padding: 8px 12px;
+    font-size: 13px;
+    color: var(--text-secondary);
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    cursor: pointer;
+  }
+
+  .account-tab:hover {
+    color: var(--text-primary);
+  }
+
+  .account-tab.selected {
+    color: var(--text-primary);
+    font-weight: 600;
+    border-bottom-color: var(--accent);
+  }
+
+  .account-tab:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 
   .setup-note {
