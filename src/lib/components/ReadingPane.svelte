@@ -208,7 +208,7 @@
     untrack(() => {
       if (key !== shownKey) {
         shownKey = key;
-        requestAnimationFrame(showNewest);
+        requestAnimationFrame(() => showNewest());
       } else {
         scrollEl?.querySelector<HTMLElement>(`[data-card-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
       }
@@ -344,16 +344,24 @@
 
   // The newest message stays in full view above the reply box: after a reply is sent off, when its
   // sent copy takes its place, and while the reply box grows (the scroll area shrinks by as much).
+  // A scroll this component makes itself is followed by layout still settling (body frames sizing,
+  // signature buttons appearing); for a moment after it the newest end stays held, so a card that
+  // grows meanwhile is brought fully into view, its border and the gap after it included.
   let atNewest = false;
-  function showNewest() {
+  let heldUntil = 0;
+  function showNewest(hold = true) {
     const el = scrollEl;
     if (!el) return;
     el.scrollTop = newestFirst ? 0 : el.scrollHeight;
     atNewest = true;
+    if (hold) heldUntil = performance.now() + 400;
   }
   function trackNewest() {
     const el = scrollEl;
-    if (el) atNewest = newestFirst ? el.scrollTop < 4 : el.scrollHeight - el.scrollTop - el.clientHeight < 4;
+    if (!el) return;
+    const there = newestFirst ? el.scrollTop < 4 : el.scrollHeight - el.scrollTop - el.clientHeight < 4;
+    if (!there && atNewest && performance.now() < heldUntil) { requestAnimationFrame(() => showNewest(false)); return; }
+    atNewest = there;
   }
   let lastPendingIds = '';
   let lastNewestId = '';
@@ -364,7 +372,7 @@
       const added = shownPending.some((p) => !lastPendingIds.split(',').includes(p.id));
       const replaced = !!lastPendingIds && newest !== lastNewestId;
       lastPendingIds = ids; lastNewestId = newest;
-      if (added || replaced) requestAnimationFrame(showNewest);
+      if (added || replaced) requestAnimationFrame(() => showNewest());
     });
   });
   $effect(() => {
@@ -942,6 +950,7 @@
           </article>
         {/each}
         {#if !newestFirst}{@render pendingBubbles()}{/if}
+        <div class="conversation-end" aria-hidden="true"></div>
       </div>
       {#if !newestFirst}{@render quickReply()}{/if}
     </div>
@@ -1133,7 +1142,12 @@
     min-height: 0;
     overflow-y: auto;
     outline: none;
-    padding: 4px 0 12px;
+    padding: 4px 0 0;
+  }
+
+  /* The gap after the last card, kept as an element: scrolling to the end always takes it in. */
+  .conversation-end {
+    height: 12px;
   }
 
   /* Each message is as tall as its content and at most 80 % of the width. The user's own sit on the
