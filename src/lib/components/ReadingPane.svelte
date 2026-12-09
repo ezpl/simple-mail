@@ -505,23 +505,23 @@
   }
 
   // Remote content stays blocked until the reader allows it for this message, its sender or its domain.
-  let remoteAllowedFor: string | null = $state(null);
-  const remoteAllowedOn = (m: Email) => remoteAllowedFor === m.id || remoteImagesAlwaysAllowed(m.from.email);
+  let remoteAllowedIds: string[] = $state([]);
+  const remoteAllowedOn = (m: Email) => remoteAllowedIds.includes(m.id) || remoteImagesAlwaysAllowed(m.from.email);
   let remoteAllowed = $derived(!!email && remoteAllowedOn(email));
-  let remoteBlocked = $derived(!!email && !remoteAllowed && !isJunk && hasRemoteContent(email.body));
-  let remoteMenuOpen = $state(false);
+  const remoteBlockedOn = (m: Email) => !remoteAllowedOn(m) && !isJunk && !!m.body && hasRemoteContent(m.body);
+  /** The message whose "Load images" menu is open, if any. */
+  let remoteMenuFor: string | null = $state(null);
 
-  function chooseRemote(choice: 'message' | 'sender' | 'domain') {
-    remoteMenuOpen = false;
-    if (!email) return;
-    if (choice === 'message') remoteAllowedFor = email.id;
-    else if (choice === 'sender') allowSender(email.from.email);
-    else allowDomain(email.from.email);
+  function chooseRemote(m: Email, choice: 'message' | 'sender' | 'domain') {
+    remoteMenuFor = null;
+    if (choice === 'message') remoteAllowedIds = [...remoteAllowedIds, m.id];
+    else if (choice === 'sender') allowSender(m.from.email);
+    else allowDomain(m.from.email);
   }
 
   $effect(() => {
-    if (!remoteMenuOpen) return;
-    const close = () => (remoteMenuOpen = false);
+    if (!remoteMenuFor) return;
+    const close = () => (remoteMenuFor = null);
     const onEsc = (ev: KeyboardEvent) => { if (ev.key === 'Escape') close(); };
     window.addEventListener('click', close);
     window.addEventListener('keydown', onEsc);
@@ -561,12 +561,10 @@
   </div>
 {/snippet}
 
-{#snippet subjectRow(m: Email)}
-  <div class="email-subject-row">
-    <h1 class="email-subject">{m.subject}</h1>
-    {#if remoteBlocked}
+{#snippet remoteControl(m: Email)}
+      {@const menuOpen = remoteMenuFor === m.id}
       <div class="remote-images">
-        <button type="button" class="remote-images-btn" title={t('readingPane.remoteBlocked')} aria-haspopup="menu" aria-expanded={remoteMenuOpen} onclick={(e) => { e.stopPropagation(); remoteMenuOpen = !remoteMenuOpen; }}>
+        <button type="button" class="remote-images-btn" title={t('readingPane.remoteBlocked')} aria-haspopup="menu" aria-expanded={menuOpen} onclick={(e) => { e.stopPropagation(); remoteMenuFor = menuOpen ? null : m.id; }}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="4" width="18" height="16" rx="2" />
             <circle cx="9" cy="10" r="2" />
@@ -575,15 +573,21 @@
           {t('readingPane.loadRemote')}
           <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
         </button>
-        {#if remoteMenuOpen}
+        {#if menuOpen}
           <div class="remote-images-menu" role="menu">
-            <button type="button" role="menuitem" class="attach-menu-item" onclick={() => chooseRemote('message')}>{t('readingPane.loadRemoteMessage')}</button>
-            <button type="button" role="menuitem" class="attach-menu-item" onclick={() => chooseRemote('sender')}>{t('readingPane.loadRemoteSender', { address: m.from.email })}</button>
-            <button type="button" role="menuitem" class="attach-menu-item" onclick={() => chooseRemote('domain')}>{t('readingPane.loadRemoteDomain', { domain: domainOf(m.from.email) })}</button>
+            <button type="button" role="menuitem" class="attach-menu-item" onclick={() => chooseRemote(m, 'message')}>{t('readingPane.loadRemoteMessage')}</button>
+            <button type="button" role="menuitem" class="attach-menu-item" onclick={() => chooseRemote(m, 'sender')}>{t('readingPane.loadRemoteSender', { address: m.from.email })}</button>
+            <button type="button" role="menuitem" class="attach-menu-item" onclick={() => chooseRemote(m, 'domain')}>{t('readingPane.loadRemoteDomain', { domain: domainOf(m.from.email) })}</button>
           </div>
         {/if}
       </div>
-    {/if}
+{/snippet}
+
+{#snippet subjectRow(m: Email)}
+  <div class="email-subject-row">
+    <h1 class="email-subject">{m.subject}</h1>
+    <!-- The chat view shows the control on each card instead. -->
+    {#if !inConversation && remoteBlockedOn(m)}{@render remoteControl(m)}{/if}
     {#if m.canUnsubscribe && onUnsubscribe && !unsubscribedIds.has(m.id)}
       <div class="unsubscribe">
         <button type="button" class="unsubscribe-btn" disabled={unsubscribing === m.id} aria-haspopup="dialog" aria-expanded={leaveAsk?.email.id === m.id} onclick={() => (leaveAsk?.email.id === m.id ? (leaveAsk = null) : askLeave(m))}>{t('readingPane.unsubscribe')}</button>
@@ -917,7 +921,7 @@
               {/if}
             </div>
             {#if open && showAllHeaders}<div class="card-headers">{@render allHeaders(m)}</div>{/if}
-            <div class="card-extras">{@render messageExtras(m)}</div>
+            <div class="card-extras">{#if remoteBlockedOn(m)}{@render remoteControl(m)}{/if}{@render messageExtras(m)}</div>
             {#if m.body && parts}
               <div class="card-body" class:inverted={darkMode}>
                 <MailBodyFrame
@@ -1237,6 +1241,15 @@
 
   .card-extras:empty {
     display: none;
+  }
+
+  .card-extras .remote-images {
+    align-self: flex-start;
+  }
+
+  .card-extras .remote-images-menu {
+    right: auto;
+    left: 0;
   }
 
   /* The dark-theme invert for one message's body. A short box in a conversation; see .email-scroll.inverted. */

@@ -388,11 +388,24 @@
   }
 
   // Write content into the iframe whenever the document or the element changes.
+  // A document already written keeps the Content-Security-Policy its <meta> set:
+  // document.open() reuses the same document, and a second policy only narrows
+  // the first, so images allowed after the first write stayed blocked. Such a
+  // frame is navigated to a fresh blank document instead, and rewriteIfReset
+  // writes the new html when it loads. The element and its height stay, so the
+  // card neither collapses nor moves the scroll position.
   $effect(() => {
     if (iframeEl && html) {
-      iframeInitialized = false;
       onHoverLink?.(null);
-      writeIframeContent(iframeEl, html);
+      const doc = iframeEl.contentDocument;
+      if (writtenDoc && doc === writtenDoc && iframeEl.contentWindow) {
+        teardownIframe?.();
+        writtenHtml = html;
+        iframeEl.contentWindow.location.replace('about:blank');
+      } else {
+        iframeInitialized = false;
+        writeIframeContent(iframeEl, html);
+      }
     }
     return () => teardownIframe?.();
   });
