@@ -740,33 +740,28 @@ pub async fn fetch_bodies_full_batch(
 
 // ── IDLE for real-time push ─────────────────────────────
 
-/// Start IMAP IDLE on the given folder. Returns when the server sends
-/// an update (new mail, flag change, expunge). Caller should re-sync after.
+/// Start IMAP IDLE (RFC 2177) on the given folder. Returns when the server
+/// sends an update (new mail, flag change, expunge), with `true`, or after
+/// `timeout` without one, with `false`. The caller re-syncs on `true`.
 ///
 /// `timeout` is how long to IDLE before restarting (RFC recommends ≤29 min).
-///
-/// Currently unused — kept for the planned "real-time receive" feature (one
-/// long-lived IDLE session per prioritized account, falling back to periodic
-/// polling for the rest).
-#[allow(dead_code)]
 pub async fn idle_wait(
     mut session: ImapSession,
     imap_folder: &str,
     timeout: std::time::Duration,
-) -> Result<ImapSession> {
+) -> Result<(ImapSession, bool)> {
     session.select(imap_folder).await?;
 
     let mut idle = session.idle();
     idle.init().await?;
 
-    // idle.wait() returns (future, stop_source) — we await the future
-    let (idle_future, _stop) = idle.wait();
-    let _result = tokio::time::timeout(timeout, idle_future).await;
+    let woke = {
+        let (idle_future, _stop) = idle.wait_with_timeout(timeout);
+        matches!(idle_future.await?, async_imap::extensions::idle::IdleResponse::NewData(_))
+    };
 
-    // wait_keepalive() / manual done returns the session
     let session = idle.done().await?;
-
-    Ok(session)
+    Ok((session, woke))
 }
 
 // ── Folder listing ──────────────────────────────────────

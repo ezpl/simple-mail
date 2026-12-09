@@ -12,6 +12,7 @@ mod autodiscover;
 mod google_oauth;
 pub mod dav_server;
 mod offline_download;
+mod inbox_idle;
 mod events;
 mod ai_config;
 mod ai_service;
@@ -357,6 +358,8 @@ pub struct AppState {
     /// not fetch the same mailbox twice; presence of a key ⇒ a pass is running.
     /// Mirrors the `offline_workers` pattern.
     pub syncing_logins: Mutex<std::collections::HashSet<String>>,
+    /// Cancellation tokens for the per-login Inbox IDLE watchers (see inbox_idle).
+    pub inbox_watchers: Mutex<std::collections::HashMap<String, tokio_util::sync::CancellationToken>>,
 }
 
 impl AppState {
@@ -2000,6 +2003,8 @@ async fn sync_mail(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     account_id: String,
+    /// Sync this local folder alone (the Inbox on an IDLE wake); every folder when absent.
+    folder: Option<String>,
 ) -> Result<MailSyncResult, String> {
     let seq = state.next_seq();
     let event_account_id = account_id.clone();
@@ -2084,6 +2089,7 @@ async fn sync_mail(
             .query_map(rusqlite::params![account_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
             .map_err(|e| e.to_string())?
             .filter_map(|r| r.ok())
+            .filter(|(id, _)| folder.as_deref().is_none_or(|f| f == id))
             .collect::<Vec<_>>();
         rows
     };
@@ -3901,6 +3907,12 @@ fn reschedule_outbox_message(state: tauri::State<'_, AppState>, id: String, dela
     conn.execute("UPDATE outbox_queue SET send_after = ?2 WHERE id = ?1", rusqlite::params![id, due])
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Watch the Inbox of the account's login over IMAP IDLE; a no-op while a watch runs.
+#[tauri::command]
+async fn watch_inbox(app: tauri::AppHandle, account_id: String) -> Result<(), String> {
+    inbox_idle::watch(&app, &account_id)
 }
 
 /// Flush the outbox queue (retry pending sends).
@@ -7532,6 +7544,7 @@ pub fn run() {
                 offline_workers: Mutex::new(std::collections::HashMap::new()),
                 event_seq: AtomicU64::new(0),
                 syncing_logins: Mutex::new(std::collections::HashSet::new()),
+                inbox_watchers: Mutex::new(std::collections::HashMap::new()),
             });
 
             // Resume offline-download workers for any accounts that had the
@@ -7587,6 +7600,7 @@ pub fn run() {
             save_carddav_settings,
             load_carddav_settings,
             sync_mail,
+            watch_inbox,
             fetch_email_body,
             fetch_previews_around,
             open_attachment,

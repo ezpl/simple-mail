@@ -450,12 +450,20 @@ export interface ContactSyncResult {
   deletedCount: number;
 }
 
-/** Sync mail (IMAP) for a given account. */
-export async function syncMail(accountId: string): Promise<MailSyncResult | null> {
+/** Sync mail (IMAP) for a given account: one local folder when given, else every folder. */
+export async function syncMail(accountId: string, folder?: string): Promise<MailSyncResult | null> {
   if (!isTauri()) return null;
   const inv = await getInvoke();
   if (!inv) return null;
-  return (await inv('sync_mail', { accountId })) as MailSyncResult;
+  return (await inv('sync_mail', { accountId, folder: folder ?? null })) as MailSyncResult;
+}
+
+/** Keep an IMAP IDLE watch on the account's Inbox; a change arrives as `mail:inbox-changed`. */
+export async function watchInbox(accountId: string): Promise<void> {
+  if (!isTauri()) return;
+  const inv = await getInvoke();
+  if (!inv) return;
+  await inv('watch_inbox', { accountId });
 }
 
 /** Sync calendars (CalDAV) for a given account. */

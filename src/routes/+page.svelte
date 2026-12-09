@@ -174,7 +174,7 @@
   import { loadRemoteImages, applyRemoteImagesSetting } from '$lib/remoteImages.svelte';
   import { openMailWindow, openMailArg, launchMailArg } from '$lib/mailWindow';
   import { folderColour, loadFolderColours, setFolderColour, type FolderColour } from '$lib/folderColours.svelte';
-  import { createFolder } from '$lib/data/dataService';
+  import { createFolder, watchInbox } from '$lib/data/dataService';
   import type { PendingActivity } from '$lib/networkActivity.svelte';
   import { startBenchIfConfigured, installBenchConsole } from '$lib/bench';
   import { ensureReadableTextColors } from '$lib/readableColors';
@@ -282,6 +282,7 @@
   let syncTimerId: ReturnType<typeof setInterval> | null = null;
   let unlistenMailSent: (() => void) | null = null;
   let unlistenLocalChange: (() => void) | null = null;
+  let unlistenInboxChanged: (() => void) | null = null;
   let unlistenSyncProgress: (() => void) | null = null;
   // The bottom bar: real progress once the backend has reported a total, a running segment until then.
   let syncProgress = $state<MailSyncProgressEvent | null>(null);
@@ -1161,6 +1162,8 @@
           void refreshOutbox();
         }).then((unlisten) => { unlistenMailSent = unlisten; });
         listen('mail:local-change', () => { if (!syncing) void reloadFromDb().catch(() => {}); }).then((unlisten) => { unlistenLocalChange = unlisten; });
+        // IMAP IDLE saw the Inbox change: sync that Inbox now, or as soon as a running sync ends.
+        listen<string>('mail:inbox-changed', (e) => syncInboxWhenFree(e.payload)).then((unlisten) => { unlistenInboxChanged = unlisten; });
         subscribeSyncProgress((p) => { if (syncing) syncProgress = p; }).then((unlisten) => { unlistenSyncProgress = unlisten; });
         // Phase 1: backend pushes echoes via the mail event channels. The store
         // filters stale echoes; we apply the new values to the relevant emails array.
@@ -1241,6 +1244,7 @@
     if (syncTimerId) clearInterval(syncTimerId);
     if (unlistenMailSent) unlistenMailSent();
     if (unlistenLocalChange) unlistenLocalChange();
+    if (unlistenInboxChanged) unlistenInboxChanged();
     unlistenSyncProgress?.();
     if (unlistenOffline) unlistenOffline();
     if (unlistenFlagEvents) unlistenFlagEvents();
@@ -1669,12 +1673,26 @@
     if (!folderMails.some((e) => e.id === selectedEmailId)) selectedEmailId = folderMails[0]?.id ?? '';
   }
 
-  async function handleSyncAccount(accountId: string) {
+  /** An Inbox sync asked for by IMAP IDLE; waits for a running sync rather than being dropped. */
+  function syncInboxWhenFree(accountId: string) {
+    if (syncing) { setTimeout(() => syncInboxWhenFree(accountId), 2000); return; }
+    void handleSyncAccount(accountId, 'inbox');
+  }
+
+  // Every configured login keeps an IMAP IDLE watch on its Inbox; the backend runs one per login.
+  $effect(() => {
+    for (const acct of accounts) {
+      if (isAccountFullyConfigured(acct)) void watchInbox(acct.id).catch((e) => console.warn('Inbox watch failed:', e));
+    }
+  });
+
+  /** `folder` syncs that local folder alone and leaves the interval's clock alone. */
+  async function handleSyncAccount(accountId: string, folder?: string) {
     if (syncing) return;
     syncing = true;
     try {
-      await syncMail(accountId);
-      lastSyncTime.set(accountId, Date.now());
+      await syncMail(accountId, folder);
+      if (!folder) lastSyncTime.set(accountId, Date.now());
       const refreshed = await loadAccounts();
       const prevActiveId = activeAccountId;
       const prevFolder = activeFolder;
