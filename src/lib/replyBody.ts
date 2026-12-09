@@ -4,6 +4,7 @@ import type { Email } from '$lib/types';
 import { formatFullDate } from '$lib/utils';
 import { escapeHtml, sanitizeComposeHtml } from '$lib/sanitizeHtml';
 import { t } from '$lib/i18n/index.svelte';
+import { stripReplyPrefixes } from '$lib/threading';
 
 export interface ReplyRecipient {
   name: string;
@@ -27,7 +28,7 @@ export function replyRecipient(email: Email): ReplyRecipient {
 }
 
 export function replySubject(email: Email): string {
-  return `Re: ${email.subject.replace(/^(Re|Fwd): /i, '')}`;
+  return `Re: ${stripReplyPrefixes(email.subject.replace(/^Fwd: /i, ''))}`;
 }
 
 export function signatureBlock(signature: string): string {

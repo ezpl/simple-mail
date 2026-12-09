@@ -91,7 +91,6 @@ export interface SettingsAiFeaturesChangedEvent {
   accountId: string;
   junkFilter: boolean;
   priorityDetect: boolean;
-  autoDraft: boolean;
   externalAccess: boolean;
   replyDetect: boolean;
   seq: number;

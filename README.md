@@ -142,10 +142,11 @@ Everything AI is off by default. Settings has an **AI** tab with two model APIs,
   - For drafting, each earlier message is asked whether it is useful context; 0.6 or above is used.
 
 ### Per-account features
+AI Draft has no per-account switch: the AI Draft button is available for every account whenever AI is on and a
+language model is set.
+
 - **Junk Filtering** moves spam and phishing to Junk.
 - **Priority Detection** marks mail needing attention as Priority.
-- **AI Draft Replies** is a stored switch; the AI Draft button appears whenever AI is on and a language model is
-  set.
 - **No-reply Detection** disables Reply on mail whose reply address is judged unmonitored; off, the address pattern
   alone decides.
 - **External Agent Access** lets the local agent server reach the account.

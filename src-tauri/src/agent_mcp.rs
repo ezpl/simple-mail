@@ -327,7 +327,7 @@ fn tools_list() -> Value {
         },
         {
             "name": "mail.delete",
-            "description": "Delete an email (soft-delete to trash, or permanent if already there).",
+            "description": "Move an email to Deleted. An email already in Deleted is refused: deleting it for good needs the person's confirmation.",
             "inputSchema": { "type": "object", "properties": { "accountId": acct, "emailId": email_id }, "required": ["accountId", "emailId"] }
         },
         {
@@ -450,7 +450,7 @@ async fn execute_tool(state: &McpState, name: &str, args: &Value) -> Result<Valu
             require_external(&state.db, &account_id)?;
             let email_id = arg_str(args, "emailId")?;
             let seq = next_seq(state);
-            mail_service::delete_email(&state.db, &state.app, seq, &account_id, &email_id)?;
+            mail_service::delete_email(&state.db, &state.app, seq, &account_id, &email_id, false)?;
             Ok(json!({ "ok": true }))
         }
         "mail.draft" => {

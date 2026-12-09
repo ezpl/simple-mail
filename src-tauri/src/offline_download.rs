@@ -1,5 +1,5 @@
 //! Background worker that downloads full message bodies for accounts where
-//! the user has enabled offline download. One task runs per enabled account.
+//! the user has enabled offline download. One task runs per login.
 //!
 //! Design notes:
 //! - Each batch opens a fresh IMAP connection (short-lived, matches the rest

@@ -10,14 +10,18 @@ const REPLY_PREFIX = /^\s*(re|sv|svar|aw|antw|antwort|r|rif|ris|res|odp|回复|�
 /** Finnish "VS:" is a reply but Norwegian "Vs:" a forward, so only upper case is stripped. */
 const FINNISH_REPLY_PREFIX = /^\s*VS\s*(\[\d+\])?\s*:\s*/;
 
-export function normaliseSubject(subject: string): string {
+/** The subject with every leading reply prefix ("Re:", "SV:", "AW:" …) removed, case kept. */
+export function stripReplyPrefixes(subject: string): string {
   let s = subject;
   for (;;) {
     const next = s.replace(REPLY_PREFIX, '').replace(FINNISH_REPLY_PREFIX, '');
-    if (next === s) break;
+    if (next === s) return s;
     s = next;
   }
-  return s.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+export function normaliseSubject(subject: string): string {
+  return stripReplyPrefixes(subject).replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 /** The conversation part of a Thread-Index: its first 22 bytes, as hex. */

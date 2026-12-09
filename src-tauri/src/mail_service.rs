@@ -67,22 +67,7 @@ pub async fn mark_original_replied(
         }
     };
 
-    let outcome = async {
-        let mut session = imap_client::connect(&settings).await?;
-        let remote = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
-        let imap_folder = remote.iter().find(|(_, m)| *m == folder).map(|(n, _)| n.clone());
-        if let Some(imap_folder) = imap_folder {
-            let flags = &[async_imap::types::Flag::Answered];
-            let r = imap_client::set_flags(&mut session, &imap_folder, &[uid], flags).await;
-            let _ = session.logout().await;
-            r
-        } else {
-            let _ = session.logout().await;
-            Ok(())
-        }
-    }.await;
-
-    if let Err(e) = outcome {
+    if let Err(e) = imap_client::store_flag(&settings, &folder, uid, async_imap::types::Flag::Answered, true).await {
         // The local is_replied=1 stands regardless: the reply WAS sent. Only the
         // server-side flag mirror failed, and the next sync reconciles it.
         log::warn!("send: \\Answered flag not mirrored to server for {}: {}", reply_to_email_id, e);
@@ -257,16 +242,15 @@ pub fn move_email(
     Ok(())
 }
 
-/// Delete an email: soft-delete (move to "deleted") or permanent if already
-/// there. Applies the local DB change up front; the IMAP move/expunge runs in
-/// the background. Soft delete emits `mail:email-folder-changed`; permanent
-/// delete emits `mail:email-removed`.
+/// Delete an email: move to "deleted", or for good when already there, which needs `confirmed`. The local change
+/// applies at once and the IMAP work runs in the background; without a server Trash the move fails and is rolled back.
 pub fn delete_email(
     db: &Arc<Mutex<Connection>>,
     app: &AppHandle,
     seq: u64,
     account_id: &str,
     email_id: &str,
+    confirmed: bool,
 ) -> Result<(), String> {
     let account_id = account_id.to_string();
     let email_id = email_id.to_string();
@@ -304,8 +288,12 @@ pub fn delete_email(
     };
 
     let permanent = folder == "deleted";
-    {
+    if permanent && !confirmed {
+        return Err("permanent deletion needs confirmation".to_string());
+    }
+    let reminder_keys = {
         let conn = db.lock().map_err(|e| e.to_string())?;
+        let keys = crate::star_reminders::keys_of(&conn, std::slice::from_ref(&email_id));
         if permanent {
             conn.execute("DELETE FROM email_recipients WHERE email_id = ?1", rusqlite::params![email_id]).ok();
             conn.execute("DELETE FROM imap_uid_map WHERE email_id = ?1", rusqlite::params![email_id]).ok();
@@ -318,7 +306,8 @@ pub fn delete_email(
             ).map_err(|e| e.to_string())?;
             conn.execute("DELETE FROM imap_uid_map WHERE email_id = ?1", rusqlite::params![email_id]).ok();
         }
-    }
+        keys
+    };
 
     let db_arc = db.clone();
     let app = app.clone();
@@ -337,28 +326,14 @@ pub fn delete_email(
 
                 let res: anyhow::Result<Option<u32>> = if let Some(source) = source_imap {
                     if permanent {
-                        use futures::TryStreamExt;
-                        session.select(&source).await?;
-                        let uid_str = uid.to_string();
-                        session.uid_store(&uid_str, "+FLAGS (\\Deleted)").await?
-                            .try_collect::<Vec<_>>().await?;
-                        session.expunge().await?.try_collect::<Vec<_>>().await?;
-                        Ok(None)
+                        imap_client::delete_messages(&mut session, &source, &[uid]).await.map(|_| None)
                     } else {
                         let trash_imap = remote_folders.iter()
                             .find(|(_, mapped)| mapped == "deleted")
                             .map(|(name, _)| name.clone());
-                        if let Some(trash) = trash_imap {
-                            imap_client::move_message(&mut session, &source, &trash, uid, &message_id).await
-                        } else {
-                            log::warn!("No Trash folder found on IMAP server, flagging as \\Deleted");
-                            use futures::TryStreamExt;
-                            session.select(&source).await?;
-                            let uid_str = uid.to_string();
-                            session.uid_store(&uid_str, "+FLAGS (\\Deleted)").await?
-                                .try_collect::<Vec<_>>().await?;
-                            session.expunge().await?.try_collect::<Vec<_>>().await?;
-                            Ok(None)
+                        match trash_imap {
+                            Some(trash) => imap_client::move_message(&mut session, &source, &trash, uid, &message_id).await,
+                            None => Err(anyhow::anyhow!("no Trash folder on the server")),
                         }
                     }
                 } else {
@@ -391,6 +366,13 @@ pub fn delete_email(
             }
         }
 
+        if !soft_delete_failed {
+            if let Ok(conn) = db_arc.lock() {
+                for k in &reminder_keys {
+                    crate::star_reminders::set(&conn, k, None).ok();
+                }
+            }
+        }
         if permanent {
             events::emit_email_removed(&app, &account_id, vec![email_id], seq);
         } else if soft_delete_failed {
@@ -629,7 +611,6 @@ pub async fn upload_draft(
     account_id: &str,
     email_id: &str,
 ) -> Result<(), String> {
-    use futures::TryStreamExt;
 
     let (settings, from_name, from_email, old_mid, draft_json, old_uids) = {
         let conn = db.lock().map_err(|e| e.to_string())?;
@@ -763,16 +744,7 @@ pub async fn upload_draft(
         }
         stale.retain(|u| Some(*u) != new_uid);
         if !stale.is_empty() {
-            session.select(&drafts_folder).await.map_err(|e| e.to_string())?;
-            let uid_set = stale.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
-            session
-                .uid_store(&uid_set, "+FLAGS (\\Deleted)")
-                .await
-                .map_err(|e| e.to_string())?
-                .try_collect::<Vec<_>>()
-                .await
-                .map_err(|e| e.to_string())?;
-            session.expunge().await.map_err(|e| e.to_string())?.try_collect::<Vec<_>>().await.ok();
+            imap_client::delete_messages(&mut session, &drafts_folder, &stale).await.map_err(|e| format!("{e:#}"))?;
             if let Ok(conn) = db.lock() {
                 sync_state::delete_imap_uids(&conn, account_id, "drafts", &stale).ok();
             }
@@ -795,7 +767,6 @@ pub async fn upload_draft(
 /// Compact email summary for search results / classification candidates.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct EmailSummary {
     pub id: String,
     pub from_name: String,
@@ -809,7 +780,6 @@ pub struct EmailSummary {
 /// Full email content for drafting context / MCP get.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct EmailFull {
     pub id: String,
     pub from_name: String,
@@ -860,7 +830,6 @@ fn is_visible(conn: &Connection, account_id: &str, email_id: &str) -> Result<boo
 /// this through MCP, so without the scope a mailbox's agent could read its
 /// sibling's mail — and a mailbox account would find nothing at all, since its
 /// mail is keyed to the login rather than to it.
-#[allow(dead_code)]
 pub fn search(
     db: &Arc<Mutex<Connection>>,
     account_id: &str,
@@ -911,7 +880,6 @@ pub fn search(
 /// mailbox on the same login. Email ids are guessable UUIDs from a shared id
 /// space, so this check is what stops an external agent reading across
 /// mailboxes by id.
-#[allow(dead_code)]
 pub fn get(
     db: &Arc<Mutex<Connection>>,
     account_id: &str,

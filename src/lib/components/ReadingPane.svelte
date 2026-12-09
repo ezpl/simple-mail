@@ -63,6 +63,8 @@
     invitationCard?: Snippet;
     /** Every message of the conversation, oldest first, this one included. */
     conversation?: Email[];
+    /** The conversation's grouping key, which a message joining it does not change. */
+    threadKey?: string;
     newestFirst?: boolean;
     onSelectMessage?: (email: Email) => void;
     /** Mark messages of the open conversation read (a card clicked, or Mark all read). */
@@ -108,7 +110,7 @@
     onAiDraft?: (email: Email) => void;
   }
 
-  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored, onSetSenderPicture, onToggleStar, onStarMenu, onReminderDone, aiDraftEnabled = false, aiDraftBusy = false, onAiDraft }: Props = $props();
+  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], threadKey = '', newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored, onSetSenderPicture, onToggleStar, onStarMenu, onReminderDone, aiDraftEnabled = false, aiDraftBusy = false, onAiDraft }: Props = $props();
 
   // The sender whose avatar was clicked, waiting for the file picker.
   let pictureInput = $state<HTMLInputElement>(undefined!);
@@ -156,13 +158,12 @@
   // the view toggle overrides that per conversation for this session and becomes the stored choice.
   let thread = $derived(conversation.length > 1 ? conversation : []);
   let isThread = $derived(!!email && thread.some((m) => m.id === email.id));
-  let conversationKey = $derived(thread.map((m) => m.id).sort()[0] ?? '');
+  let conversationKey = $derived(thread.length > 0 ? threadKey : '');
   const viewChoice = new SvelteMap<string, boolean>();
   let chatOn = $derived(isThread && (viewChoice.get(conversationKey) ?? (chatView && thread.some(isOwn))));
   /** True when `m`, opened with `conv` as its conversation, shows as a chat; opening it there marks nothing read. */
-  export function opensAsChat(m: Email, conv: Email[]): boolean {
+  export function opensAsChat(m: Email, conv: Email[], key: string): boolean {
     if (conv.length < 2 || !conv.some((c) => c.id === m.id)) return false;
-    const key = conv.map((c) => c.id).sort()[0];
     return viewChoice.get(key) ?? (chatView && conv.some(isOwn));
   }
   let unreadInThread = $derived(thread.filter((m) => !m.isRead));
@@ -282,7 +283,7 @@
   let replyAccountId = $state('');
   $effect(() => {
     void conversationKey;
-    untrack(() => { clearReply(); replyAll = true; replyMenuOpen = false; fromMenuOpen = false; });
+    untrack(() => { clearReply(); replyAll = true; replyMenuOpen = false; fromMenuOpen = false; replyAccountId = ''; });
   });
   let replyTarget = $derived(thread.length ? thread[thread.length - 1] : null);
   let replyFrom = $derived(sendAccounts.find((a) => a.id === replyAccountId) ?? sendAccounts[0] ?? null);
@@ -343,7 +344,7 @@
     clearReply();
   }
   function openFullReply() {
-    if (!replyTarget) return;
+    if (!replyTarget || replyBlocked) return;
     onFullReply?.(replyTarget, replyText.trim(), replyOptions());
     clearReply();
   }
@@ -415,6 +416,11 @@
       onReplyRestored?.();
     });
   });
+
+  /** True when the reply box holds no text and no files. */
+  export function replyIsEmpty(): boolean {
+    return !replyText.trim() && replyFiles.length === 0 && !/<img\b/i.test(replyHtml);
+  }
 
   // Toasts at the foot of the window rise above the reply box while it sits at the bottom.
   let replyBoxEl: HTMLDivElement | undefined = $state();
@@ -674,9 +680,6 @@
     if (el) el.scrollTop += delta;
   }
 
-  export function toggleHeaders() {
-    showAllHeaders = !showAllHeaders;
-  }
   let hoveredLink: string | null = $state(null);
 
   /** Build the self-contained document written into the iframe. The assembly
@@ -1116,7 +1119,7 @@
               <button type="button" class="quick-reply-icon" aria-label={t('compose.attachFiles')} title={t('compose.attachFiles')} onclick={attachReplyFiles}>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
               </button>
-              <button type="button" class="quick-reply-icon" aria-label={t('readingPane.replyInFullEditor')} title={t('readingPane.replyInFullEditor')} onclick={openFullReply}>
+              <button type="button" class="quick-reply-icon" aria-label={t('readingPane.replyInFullEditor')} title={t('readingPane.replyInFullEditor')} onclick={openFullReply} disabled={replyBlocked}>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" /></svg>
               </button>
               {#if aiDraftEnabled && !replyBlocked}

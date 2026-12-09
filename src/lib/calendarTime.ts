@@ -1,5 +1,7 @@
 // Calendar time arithmetic with no Svelte or regional dependencies, so scripts/check-calendar-time.mjs can load it.
 
+import type { CalendarEvent } from './types';
+
 /** Minutes after midnight for a typed time, or null; without an am/pm marker the hour is on the 24-hour clock. */
 export function parseTypedTime(text: string): number | null {
   const s = text.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -85,4 +87,82 @@ export function occurrenceInZone(local: Date, seriesStart: Date, tz: string | un
   if (now === null || then === null) return local;
   const localShift = seriesStart.getTimezoneOffset() - local.getTimezoneOffset();
   return new Date(local.getTime() + (localShift - (now - then)) * 60000);
+}
+
+const WDAY_ABBR = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'] as const;
+
+/** Whether `date` matches a BYDAY token such as "3TU" or "-1MO". */
+export function matchesByDay(byDay: string, date: Date): boolean {
+  const m = byDay.match(/^(-?\d+)(MO|TU|WE|TH|FR|SA|SU)$/);
+  if (!m) return false;
+  const n = parseInt(m[1]);
+  const targetWday = WDAY_ABBR.indexOf(m[2] as typeof WDAY_ABBR[number]);
+  if (date.getDay() !== targetWday) return false;
+  const year = date.getFullYear(), month = date.getMonth(), day = date.getDate();
+  if (n > 0) {
+    const firstOffset = (targetWday - new Date(year, month, 1).getDay() + 7) % 7;
+    return day === 1 + firstOffset + (n - 1) * 7;
+  }
+  const lastDay = new Date(year, month + 1, 0);
+  const lastOffset = (lastDay.getDay() - targetWday + 7) % 7;
+  return day === lastDay.getDate() - lastOffset;
+}
+
+/** Start of a recurring event's occurrence on `day`, or null when the series does not land on that day. */
+export function occurrenceOn(event: Pick<CalendarEvent, 'start' | 'isAllDay' | 'sourceTzid' | 'recurrence'>, day: Date): Date | null {
+  const { recurrence } = event;
+  if (!recurrence) return null;
+
+  const base = event.start;
+  const baseDate = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+  const targetDate = new Date(day.getFullYear(), day.getMonth(), day.getDate());
+
+  if (targetDate < baseDate) return null;
+
+  if (recurrence.endDate) {
+    const [ey, em, ed] = recurrence.endDate.split('-').map(Number);
+    if (targetDate > new Date(ey, em - 1, ed)) return null;
+  }
+
+  const diffDays = Math.round((targetDate.getTime() - baseDate.getTime()) / 86400000);
+  let occurs = false;
+
+  switch (recurrence.freq) {
+    case 'daily':
+      occurs = diffDays % recurrence.interval === 0;
+      break;
+    case 'weekly':
+      occurs = diffDays % (recurrence.interval * 7) === 0;
+      break;
+    case 'monthly': {
+      const monthDiff =
+        (targetDate.getFullYear() - baseDate.getFullYear()) * 12 +
+        (targetDate.getMonth() - baseDate.getMonth());
+      if (monthDiff % recurrence.interval !== 0) break;
+      occurs = recurrence.byDay
+        ? matchesByDay(recurrence.byDay, targetDate)
+        : targetDate.getDate() === baseDate.getDate();
+      break;
+    }
+    case 'yearly': {
+      const yearDiff = targetDate.getFullYear() - baseDate.getFullYear();
+      if (yearDiff % recurrence.interval !== 0 || targetDate.getMonth() !== baseDate.getMonth()) break;
+      occurs = recurrence.byDay
+        ? matchesByDay(recurrence.byDay, targetDate)
+        : targetDate.getDate() === baseDate.getDate();
+      break;
+    }
+  }
+
+  if (!occurs) return null;
+
+  // Exception dates are single occurrences deleted from the series.
+  if (recurrence.exdates?.length) {
+    const targetStr = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}-${String(targetDate.getDate()).padStart(2, '0')}`;
+    if (recurrence.exdates.includes(targetStr)) return null;
+  }
+
+  const local = new Date(targetDate);
+  local.setHours(base.getHours(), base.getMinutes(), base.getSeconds(), 0);
+  return event.isAllDay ? local : occurrenceInZone(local, base, event.sourceTzid);
 }

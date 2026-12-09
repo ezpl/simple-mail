@@ -332,52 +332,8 @@ pub fn purge(conn: &Connection, login: &LoginId) -> Result<()> {
     Ok(())
 }
 
-/// SQL predicate selecting the `emails` rows belonging to a mailbox address,
-/// for splicing into a query over `emails` after `account_id = ?<login>`.
-/// Binds the address as `?<addr_idx>`.
-///
-/// A message belongs to the mailbox when **any** of three things holds, tried
-/// in this order — the earlier, address-specific signals outrank the later ones:
-///
-/// 1. **To/Cc matches** (`email_recipients`) — the address the sender actually
-///    wrote. Already populated for *all* existing mail, which is what lets the
-///    filter work retroactively with no re-sync.
-/// 2. **`delivered_to` matches and no sibling is named in To/Cc** — the
-///    delivery address catches BCC'd and mailing-list mail, which names the
-///    mailbox nowhere else. Captured at sync; NULL on rows stored before the
-///    column existed.
-///
-///    The sibling check is what keeps this from swallowing the whole login.
-///    Where several addresses alias into **one** physical mailbox, the MTA
-///    stamps the *mailbox's* own address on every message it delivers — Postfix
-///    writes `Delivered-To:` after alias expansion, so mail sent to `sales@`
-///    arrives carrying `Delivered-To: takashi@`. Left unqualified, that one
-///    address matches everything and its account absorbs every sibling's mail.
-///    So when To/Cc explicitly names another mailbox on the login, rule 1 has
-///    already given the message an owner and the delivery claim stands down.
-///
-///    The trade-off: a message BCC'd to this mailbox but addressed to a sibling
-///    lands in the sibling. Both copies arrive in the same physical mailbox, so
-///    nothing is lost — it is filed under one address instead of two.
-/// 3. **Delivery is unknown and nobody claims it** — fail open. Without this,
-///    flipping the switch on would make a user's existing BCC'd and
-///    mailing-list mail silently disappear: it predates `delivered_to` (2) and
-///    names them in neither To nor Cc (1). Such a message shows up in every
-///    mailbox on the login rather than vanishing from all of them. Once a
-///    re-sync backfills `delivered_to`, rule 2 takes over and it resolves to
-///    the one true mailbox.
-///
-/// Sent and Drafts invert the test: a mailbox's outgoing mail is *from* its
-/// address, not *to* it, so matching recipients there would show a sibling's
-/// sent mail and hide its own.
-///
-/// Note a message with a **known** `delivered_to` that matches no mailbox on
-/// the login (say, `sales@`) is deliberately hidden from every mailbox — it
-/// demonstrably isn't theirs. A non-mailbox account on the same login still
-/// sees it, since it applies no filter at all.
-///
-/// `emails.account_id` is the login id, so `o.login_id = emails.account_id`
-/// enumerates the sibling mailboxes competing for the message.
+/// Rows of `emails` belonging to the mailbox address bound at `?ADDR`: To/Cc match, else Delivered-To when no sibling
+/// is named, else unclaimed mail (fail open); Sent and Drafts match the sender. Spliced after `account_id = ?<login>`.
 pub const MAILBOX_PREDICATE: &str = "
     AND (CASE WHEN emails.folder IN ('sent', 'drafts') THEN
               lower(emails.from_email) = lower(?ADDR)

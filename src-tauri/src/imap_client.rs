@@ -521,7 +521,6 @@ pub async fn sync_folder(
             account_id, local_folder, new_uids.len(), result.new_emails.len(), is_initial
         );
 
-        // Build a UID→index map for quick lookup
         let uid_to_idx: std::collections::HashMap<u32, usize> = result.new_emails.iter()
             .enumerate()
             .map(|(i, e)| (e.uid, i))
@@ -1117,14 +1116,21 @@ pub async fn set_flags(
     if uids.is_empty() { return Ok(()); }
     session.select(imap_folder).await?;
 
-    let uid_str: Vec<String> = uids.iter().map(|u| u.to_string()).collect();
-    let range = uid_str.join(",");
-
     let flag_strs: Vec<String> = flags.iter().map(|f| flag_to_str(f)).collect();
-    let flag_str = flag_strs.join(" ");
+    store_uids(session, &uid_set(uids), &format!("+FLAGS.SILENT ({})", flag_strs.join(" "))).await
+}
 
-    session.uid_store(&range, format!("+FLAGS ({})", flag_str)).await?.try_collect::<Vec<_>>().await?;
-    Ok(())
+/// One flag set or cleared on one message over its own connection. A folder the server lacks is not an error.
+pub async fn store_flag(settings: &MailServerSettings, folder: &str, uid: u32, flag: Flag<'_>, on: bool) -> Result<()> {
+    let mut session = connect(settings).await?;
+    let remote = list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
+    let res = match remote.iter().find(|(_, mapped)| mapped == folder) {
+        Some((name, _)) if on => set_flags(&mut session, name, &[uid], &[flag]).await,
+        Some((name, _)) => remove_flags(&mut session, name, &[uid], &[flag]).await,
+        None => Ok(()),
+    };
+    let _ = session.logout().await;
+    res
 }
 
 /// Every unseen message in the folder marked \Seen: one UID SEARCH UNSEEN, then one STORE on that set.
@@ -1133,9 +1139,7 @@ pub async fn mark_folder_seen(session: &mut ImapSession, imap_folder: &str) -> R
     let mut uids: Vec<u32> = session.uid_search("UNSEEN").await?.into_iter().collect();
     if uids.is_empty() { return Ok(()); }
     uids.sort_unstable();
-    let range = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
-    session.uid_store(&range, "+FLAGS (\\Seen)").await?.try_collect::<Vec<_>>().await?;
-    Ok(())
+    store_uids(session, &uid_set(&uids), "+FLAGS.SILENT (\\Seen)").await
 }
 
 /// Remove flags from messages by UID.
@@ -1148,14 +1152,8 @@ pub async fn remove_flags(
     if uids.is_empty() { return Ok(()); }
     session.select(imap_folder).await?;
 
-    let uid_str: Vec<String> = uids.iter().map(|u| u.to_string()).collect();
-    let range = uid_str.join(",");
-
     let flag_strs: Vec<String> = flags.iter().map(|f| flag_to_str(f)).collect();
-    let flag_str = flag_strs.join(" ");
-
-    session.uid_store(&range, format!("-FLAGS ({})", flag_str)).await?.try_collect::<Vec<_>>().await?;
-    Ok(())
+    store_uids(session, &uid_set(uids), &format!("-FLAGS.SILENT ({})", flag_strs.join(" "))).await
 }
 
 /// Move a message to another folder (IMAP MOVE or COPY+DELETE).
@@ -1175,8 +1173,7 @@ pub async fn move_message(
     // Try MOVE extension first (RFC 6851), fall back to COPY + STORE \Deleted + EXPUNGE
     if session.uid_mv(&uid_str, to_folder).await.is_err() {
         session.uid_copy(&uid_str, to_folder).await?;
-        session.uid_store(&uid_str, "+FLAGS (\\Deleted)").await?.try_collect::<Vec<_>>().await?;
-        session.expunge().await?.try_collect::<Vec<_>>().await?;
+        expunge_uids(session, &uid_str).await?;
     }
 
     // Resolve the new UID in the destination by Message-ID header SEARCH.
@@ -1185,7 +1182,7 @@ pub async fn move_message(
     Ok(new_uid)
 }
 
-fn uid_set(uids: &[u32]) -> String {
+pub(crate) fn uid_set(uids: &[u32]) -> String {
     uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
 }
 
@@ -1200,7 +1197,6 @@ pub async fn move_messages(session: &mut ImapSession, from_folder: &str, to_fold
     let set = uid_set(uids);
     if session.uid_mv(&set, to_folder).await.is_err() {
         session.uid_copy(&set, to_folder).await?;
-        session.uid_store(&set, "+FLAGS (\\Deleted)").await?.try_collect::<Vec<_>>().await?;
         expunge_uids(session, &set).await?;
     }
     session.select(to_folder).await?;
@@ -1221,19 +1217,20 @@ pub async fn delete_messages(session: &mut ImapSession, folder: &str, uids: &[u3
         return Ok(());
     }
     session.select(folder).await?;
-    let set = uid_set(uids);
-    session.uid_store(&set, "+FLAGS (\\Deleted)").await?.try_collect::<Vec<_>>().await?;
-    expunge_uids(session, &set).await
+    expunge_uids(session, &uid_set(uids)).await
 }
 
-/// UID EXPUNGE (UIDPLUS) of the set, else a plain EXPUNGE.
-async fn expunge_uids(session: &mut ImapSession, set: &str) -> Result<()> {
-    let done = match session.uid_expunge(set).await {
-        Ok(st) => st.try_collect::<Vec<_>>().await.is_ok(),
-        Err(_) => false,
-    };
-    if !done {
-        session.expunge().await?.try_collect::<Vec<_>>().await?;
+/// UID STORE with the tagged reply checked: async-imap's `uid_store` stream ends Ok on a NO or BAD.
+pub(crate) async fn store_uids(session: &mut ImapSession, set: &str, change: &str) -> Result<()> {
+    session.run_command_and_check_ok(format!("UID STORE {set} {change}")).await?;
+    Ok(())
+}
+
+/// Flags the set \Deleted, then UID EXPUNGE (UIDPLUS), else a plain EXPUNGE; every tagged reply is checked.
+pub(crate) async fn expunge_uids(session: &mut ImapSession, set: &str) -> Result<()> {
+    store_uids(session, set, "+FLAGS.SILENT (\\Deleted)").await?;
+    if session.run_command_and_check_ok(format!("UID EXPUNGE {set}")).await.is_err() {
+        session.run_command_and_check_ok("EXPUNGE").await?;
     }
     Ok(())
 }
@@ -1288,27 +1285,8 @@ fn extract_gmail_labels(fetch: &Fetch) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The address the MTA delivered this message to, from the FETCH's
-/// `BODY.PEEK[HEADER.FIELDS (DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)]`.
-/// Empty when the server sends none of them.
-///
-/// Headers are tried in descending trustworthiness: `Delivered-To` is the
-/// standard, the `X-` variants are common Postfix/Exim spellings.
-///
-/// Two things worth knowing:
-///
-/// * `fetch.header()` returns this despite the request naming specific fields,
-///   because `imap-proto` parses `HEADER.FIELDS (…)` into the same
-///   `MessageSection::Header` as a bare `HEADER`, discarding the field list.
-///   The corollary is a trap: **never request both `BODY.PEEK[HEADER]` and
-///   `BODY.PEEK[HEADER.FIELDS (…)]` in one FETCH** — they collapse onto the
-///   same section and `header()` returns whichever arrived first.
-/// * The request uses `.PEEK` so reading the header does not set `\Seen` and
-///   silently mark the user's mail as read.
-///
-/// Only ever used to partition mail between the user's *own* mailboxes. It is
-/// an unauthenticated header and trivially forged, so it must never be treated
-/// as an authentication or authorisation signal.
+/// Delivered-To, else X-Original-To, else X-Envelope-To; unauthenticated, so only for splitting mail between the user's own mailboxes.
+/// Never request BODY.PEEK[HEADER] and HEADER.FIELDS in one FETCH: imap-proto merges them.
 fn parse_delivered_to(fetch: &Fetch) -> String {
     fetch.header().map(|raw| pick_delivered_to(&String::from_utf8_lossy(raw))).unwrap_or_default()
 }
@@ -1677,17 +1655,8 @@ fn envelope_info(uid: u32, fetch: &Fetch) -> EnvelopeInfo {
 
 /// Extract sender name and email from IMAP envelope.
 fn parse_envelope(fetch: &Fetch) -> (String, String, Vec<(String, String)>, Vec<(String, String)>, String, String, String, String, bool) {
-    // Built from the raw header block, NOT from the server's ENVELOPE.
-    //
-    // ENVELOPE is the server re-serialising addresses into IMAP quoted strings,
-    // and Proton Bridge gets that wrong for non-ASCII display names: it emitted
-    // `"Zero \uea00"` (Go-style escaping of a private-use glyph) on 2026-08-30,
-    // which is not a legal IMAP quoted string, so imap-proto rejected the whole
-    // FETCH response and the folder could never sync again while that message
-    // existed. A `BODY.PEEK[HEADER.FIELDS (...)]` section comes back as a
-    // byte-counted literal and is passed through untouched; mail-parser then
-    // does the RFC 5322/2047 work the server was doing badly. Same round trip,
-    // one header section (see `parse_delivered_to` for why only one).
+    // Built from the raw header literal, never ENVELOPE: Proton Bridge writes illegal quoted strings for some
+    // non-ASCII names there, and imap-proto then rejects the whole FETCH (see `parse_delivered_to` for one section).
     let raw = match fetch.header() {
         Some(h) => h,
         None => return Default::default(),
@@ -1872,7 +1841,6 @@ pub struct AttachmentMeta {
 /// replaced by the files inside it, typed by their names like any other attachment.
 fn attachment_parts(raw: &str) -> Vec<(String, String, Option<Vec<u8>>)> {
     use mail_parser::MimeHeaders;
-    use mail_parser::PartType;
 
     let mut result = Vec::new();
     let Some(msg) = mail_parser::MessageParser::default().parse(raw.as_bytes()) else { return result };
@@ -1891,12 +1859,7 @@ fn attachment_parts(raw: &str) -> Vec<(String, String, Option<Vec<u8>>)> {
             let sub = ct.c_subtype.as_deref().unwrap_or("octet-stream");
             format!("{}/{}", ct.c_type.as_ref(), sub)
         }).unwrap_or_else(|| "application/octet-stream".to_string());
-        let bytes: Option<Vec<u8>> = match &part.body {
-            PartType::Binary(data) | PartType::InlineBinary(data) => Some(data.to_vec()),
-            PartType::Text(text) => Some(text.as_bytes().to_vec()),
-            PartType::Html(html) => Some(html.as_bytes().to_vec()),
-            _ => None,
-        };
+        let bytes: Option<Vec<u8>> = Some(part.contents().to_vec());
         let is_tnef = mime_type.eq_ignore_ascii_case(crate::tnef::MIME_TYPE)
             || filename.eq_ignore_ascii_case("winmail.dat");
         if let (true, Some(data)) = (is_tnef, &bytes) {
@@ -2096,7 +2059,6 @@ pub fn decode_mime_header(input: &str) -> String {
         }
         remaining = &remaining[start + 2..];
 
-        // Parse charset
         let Some(q1) = remaining.find('?') else {
             result.push_str("=?");
             break;
@@ -2112,7 +2074,6 @@ pub fn decode_mime_header(input: &str) -> String {
         let encoding = &remaining[..q2];
         remaining = &remaining[q2 + 1..];
 
-        // Parse encoded text until closing ?=
         let Some(end) = remaining.find("?=") else {
             result.push_str(&format!("=?{}?{}?", charset, encoding));
             break;
@@ -2409,9 +2370,6 @@ mod auth_results_tests {
     }
 }
 
-/// Extract HTML body from raw RFC 822 message.
-/// Falls back to wrapping plaintext in <pre> if no HTML part found.
-/// Inline images referenced via `cid:` URIs are resolved to `data:` URIs.
 /// The body to show. A message carrying a winmail.dat that decodes starts with
 /// `tnef::CONVERTED_MARK`, and its body is the one inside winmail.dat unless the
 /// message has an HTML part of its own.
@@ -2443,6 +2401,8 @@ fn winmail(raw: &str) -> Option<(crate::tnef::TnefMessage, bool)> {
     Some((tnef, has_html))
 }
 
+/// The HTML body of a raw RFC 822 message, else its plain text wrapped in <pre>;
+/// `cid:` images are resolved to `data:` URIs.
 fn mime_html_body(raw: &str) -> String {
     let message = match mail_parser::MessageParser::default().parse(raw.as_bytes()) {
         Some(msg) => msg,
@@ -2541,8 +2501,11 @@ fn resolve_cid_references(message: &mail_parser::Message<'_>, html: &str) -> Str
     // Replace all cid: references in the HTML
     let mut result = html.to_string();
     for (cid, data_uri) in &cid_map {
-        // Match both quoted and unquoted forms: src="cid:xxx" or src=cid:xxx
-        result = result.replace(&format!("cid:{}", cid), data_uri);
+        let target = format!("cid:{}", cid);
+        let grown = result.matches(&target).count().saturating_mul(data_uri.len());
+        if result.len().saturating_add(grown) <= crate::tnef::MAX_INLINED_BODY_BYTES {
+            result = result.replace(&target, data_uri);
+        }
     }
     result
 }

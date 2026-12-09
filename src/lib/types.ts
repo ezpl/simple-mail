@@ -275,7 +275,6 @@ export interface AiConfigInput {
 export interface AccountAiFeatures {
   junkFilter: boolean;
   priorityDetect: boolean;
-  autoDraft: boolean;
   externalAccess: boolean;
   replyDetect: boolean;
 }

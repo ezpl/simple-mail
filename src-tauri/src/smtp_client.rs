@@ -122,7 +122,6 @@ pub async fn build_message(
     let from_addr: lettre::Address = from_email.parse().context("Invalid from email address")?;
     let from_mailbox = Mailbox::new(Some(from_name.to_string()), from_addr);
 
-    // Build the message
     let mut builder = Message::builder()
         .from(from_mailbox)
         .message_id(message_id.map(|s| s.to_string()))
@@ -135,19 +134,16 @@ pub async fn build_message(
         builder = builder.references(email.references.clone());
     }
 
-    // Add To recipients
     for addr in &email.to {
         builder = builder.to(addr.parse().context(format!("Invalid To address: {}", addr))?);
     }
 
-    // Add Cc recipients
     for addr in &email.cc {
         if !addr.is_empty() {
             builder = builder.cc(addr.parse().context(format!("Invalid Cc address: {}", addr))?);
         }
     }
 
-    // Add Bcc recipients
     for addr in &email.bcc {
         if !addr.is_empty() {
             builder = builder.bcc(addr.parse().context(format!("Invalid Bcc address: {}", addr))?);
@@ -420,13 +416,6 @@ async fn send_calendar_message(
 
 // ── Outbox queue for reliable offline sending ───────────
 
-/// Queue an email for sending. Returns (outbox_id, message_id).
-///
-/// `from_email` is used to form the domain part of the Message-ID so that
-/// upstream servers don't reject the message for an off-domain id. The id is
-/// stored in the full RFC 5322 form `<uuid@domain>` — it reaches the wire
-/// verbatim via [`build_message`], and a bare `uuid@domain` is a malformed
-/// header (SpamAssassin INVALID_MSGID, −1.167).
 /// Where a queued message's attachments are spooled: `<storage>/outbox/<queue id>/`.
 pub fn spool_dir(storage_dir: &std::path::Path, outbox_id: &str) -> std::path::PathBuf {
     storage_dir.join("outbox").join(outbox_id)
@@ -480,6 +469,9 @@ fn spool_attachments(
     Ok(OutboundEmail { attachments: spooled, ..email.clone() })
 }
 
+/// Queue an email for sending. Returns (outbox_id, message_id).
+/// The Message-ID takes its domain from `from_email` and is stored as `<uuid@domain>`, the form
+/// [`build_message`] sends verbatim; a bare `uuid@domain` is a malformed header.
 pub fn queue_email(
     conn: &Connection,
     storage_dir: &std::path::Path,

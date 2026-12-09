@@ -342,9 +342,10 @@ export function fireMoveEmail(accountId: string, emailId: string, targetFolder: 
 /** Delete an email: soft-delete (moves to "deleted" folder) or permanent
  * if already there. Soft delete echoes `mail:email-folder-changed`;
  * permanent delete echoes `mail:email-removed`. */
-export function fireDeleteEmail(accountId: string, emailId: string): void {
+/** `confirmed` says a permanent delete (a message already in Deleted Items) was confirmed; without it the backend refuses one. */
+export function fireDeleteEmail(accountId: string, emailId: string, confirmed: boolean): void {
   incInFlight(emailId, FOLDER_KEY, { kind: 'imap-update', accountId });
-  invoke('delete_email', { accountId, emailId }).catch((err) => {
+  invoke('delete_email', { accountId, emailId, confirmed }).catch((err) => {
     console.error('delete_email failed before backgrounding:', err);
     decInFlight(emailId, FOLDER_KEY);
   });
@@ -524,7 +525,6 @@ export function fireAiDraftReply(
   return invoke('ai_draft_reply', { accountId, emailId, instructions: instructions ?? null });
 }
 
-/** Fetch a single email body. Completion via `subscribeBodyFetched`. */
 /** Resolves `true` once the fetch was accepted — the body itself arrives via
  *  `subscribeBodyFetched` — and `false` if it was rejected, so the caller can
  *  drop its loading state and let the message be tried again. */

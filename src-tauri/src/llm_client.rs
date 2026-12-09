@@ -4,9 +4,7 @@
 //! vLLM) by changing `base_url`. To benefit from server-side prompt caching,
 //! callers should keep any fixed system/few-shot block as a byte-identical
 //! leading prefix and place variable content (e.g. the email) at the tail.
-//!
-//! Phase 0 exposes a concrete `HttpLlmClient`. A `LlmClient` trait + mock will
-//! be introduced in Phase 2 alongside the classification unit tests.
+//! `HttpLlmClient` implements the `LlmClient` trait, which tests replace with a mock.
 
 use serde::{Deserialize, Serialize};
 use std::future::Future;
@@ -26,10 +24,6 @@ impl ChatMessage {
     }
     pub fn user(content: impl Into<String>) -> Self {
         ChatMessage { role: "user".into(), content: content.into() }
-    }
-    #[allow(dead_code)]
-    pub fn assistant(content: impl Into<String>) -> Self {
-        ChatMessage { role: "assistant".into(), content: content.into() }
     }
 }
 

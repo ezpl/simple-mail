@@ -104,7 +104,6 @@ impl AiConfig {
 pub struct AccountAiFeatures {
     pub junk_filter: bool,
     pub priority_detect: bool,
-    pub auto_draft: bool,
     pub external_access: bool,
     /// Let a model judge whether replies to this account's mail can reach
     /// anyone. Off, the address pattern alone decides (no mail leaves).
@@ -117,7 +116,6 @@ impl Default for AccountAiFeatures {
         AccountAiFeatures {
             junk_filter: false,
             priority_detect: false,
-            auto_draft: false,
             external_access: false,
             reply_detect: false,
         }
@@ -145,7 +143,6 @@ pub fn init_ai_tables(conn: &Connection) -> Result<()> {
             account_id      TEXT PRIMARY KEY,
             junk_filter     INTEGER NOT NULL DEFAULT 0,
             priority_detect INTEGER NOT NULL DEFAULT 0,
-            auto_draft      INTEGER NOT NULL DEFAULT 0,
             external_access INTEGER NOT NULL DEFAULT 0,
             FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
         );
@@ -244,22 +241,46 @@ pub fn load_ai_config(conn: &Connection) -> Result<AiConfig> {
     }
 }
 
-/// Save the global config, encrypting the API key. An empty `api_key`
-/// preserves the existing stored key, so a masked round-trip from the UI
-/// (which never receives the real key) doesn't wipe it.
+/// Whether two endpoint addresses name the same host; a stored key is only ever sent to its own host.
+fn same_host(a: &str, b: &str) -> bool {
+    let host = |u: &str| {
+        let u = u.trim();
+        url::Url::parse(u).or_else(|_| url::Url::parse(&format!("https://{u}"))).ok()
+            .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+    };
+    host(a).is_some() && host(a) == host(b)
+}
+
+/// The stored language-model and decision-model keys, each empty where `cfg` points at another host.
+pub fn stored_keys_for(conn: &Connection, cfg: &AiConfig) -> Result<(String, String)> {
+    let stored = load_ai_config(conn)?;
+    let key = if same_host(&stored.base_url, &cfg.base_url) { stored.api_key.clone() } else { String::new() };
+    let decision = if same_host(stored.decision_url(), cfg.decision_url()) { stored.decision_api_key.clone() } else { String::new() };
+    Ok((key, decision))
+}
+
+/// Save the global config, encrypting the API key. An empty `api_key` keeps the stored key while the host is
+/// unchanged, so a masked round-trip from the UI does not wipe it; with another host the key is dropped.
 pub fn save_ai_config(conn: &Connection, cfg: &AiConfig) -> Result<()> {
+    let stored = load_ai_config(conn).unwrap_or_default();
     // `column` is one of two fixed names, never user input.
-    let keep_or_encrypt = |plain: &str, column: &str| -> Result<String> {
-        if plain.is_empty() {
+    let keep_or_encrypt = |plain: &str, column: &str, keep: bool| -> Result<String> {
+        if !plain.is_empty() {
+            crypto::encrypt_password(plain).map_err(crypto_err)
+        } else if keep {
             Ok(conn
                 .query_row(&format!("SELECT {column} FROM ai_config WHERE id = 1"), [], |r| r.get::<_, String>(0))
                 .unwrap_or_default())
         } else {
-            crypto::encrypt_password(plain).map_err(crypto_err)
+            Ok(String::new())
         }
     };
-    let api_key_enc = keep_or_encrypt(&cfg.api_key, "api_key_enc")?;
-    let decision_api_key_enc = keep_or_encrypt(&cfg.decision_api_key, "decision_api_key_enc")?;
+    let api_key_enc = keep_or_encrypt(&cfg.api_key, "api_key_enc", same_host(&stored.base_url, &cfg.base_url))?;
+    let decision_api_key_enc = keep_or_encrypt(
+        &cfg.decision_api_key,
+        "decision_api_key_enc",
+        same_host(stored.decision_url(), cfg.decision_url()),
+    )?;
     conn.execute(
         "INSERT INTO ai_config (id, enabled, base_url, api_key_enc, classify_model, draft_model, max_tokens, temperature,
                                 decision_base_url, decision_api_key_enc, decision_model)
@@ -280,7 +301,7 @@ pub fn save_ai_config(conn: &Connection, cfg: &AiConfig) -> Result<()> {
 /// Load a account's feature toggles, defaulting to all-off when no row exists.
 pub fn load_account_features(conn: &Connection, account_id: &str) -> Result<AccountAiFeatures> {
     let mut stmt = conn.prepare(
-        "SELECT junk_filter, priority_detect, auto_draft, external_access, reply_detect
+        "SELECT junk_filter, priority_detect, external_access, reply_detect
          FROM account_ai_features WHERE account_id = ?1",
     )?;
     let mut rows = stmt.query(params![account_id])?;
@@ -288,9 +309,8 @@ pub fn load_account_features(conn: &Connection, account_id: &str) -> Result<Acco
         Ok(AccountAiFeatures {
             junk_filter: row.get::<_, i32>(0)? != 0,
             priority_detect: row.get::<_, i32>(1)? != 0,
-            auto_draft: row.get::<_, i32>(2)? != 0,
-            external_access: row.get::<_, i32>(3)? != 0,
-            reply_detect: row.get::<_, i32>(4)? != 0,
+            external_access: row.get::<_, i32>(2)? != 0,
+            reply_detect: row.get::<_, i32>(3)? != 0,
         })
     } else {
         Ok(AccountAiFeatures::default())
@@ -300,9 +320,9 @@ pub fn load_account_features(conn: &Connection, account_id: &str) -> Result<Acco
 pub fn save_account_features(conn: &Connection, account_id: &str, f: &AccountAiFeatures) -> Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO account_ai_features
-         (account_id, junk_filter, priority_detect, auto_draft, external_access, reply_detect)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![account_id, f.junk_filter as i32, f.priority_detect as i32, f.auto_draft as i32, f.external_access as i32, f.reply_detect as i32],
+         (account_id, junk_filter, priority_detect, external_access, reply_detect)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![account_id, f.junk_filter as i32, f.priority_detect as i32, f.external_access as i32, f.reply_detect as i32],
     )?;
     Ok(())
 }

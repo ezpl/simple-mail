@@ -16,6 +16,8 @@ const PR_BODY_HTML: u16 = 0x1013;
 const PR_INTERNET_CPID: u16 = 0x3FDE;
 /// Larger RTF is not unpacked; the crate allocates the declared size up front.
 const MAX_RTF_BYTES: u32 = 32 * 1024 * 1024;
+/// A picture is inlined only while the body stays below this; past it, it is listed as a file.
+pub(crate) const MAX_INLINED_BODY_BYTES: usize = 32 * 1024 * 1024;
 const ATT_ATTACH_REND_DATA: u32 = 0x0006_9002;
 const ATT_ATTACH_TITLE: u32 = 0x0001_8010;
 const ATT_ATTACH_DATA: u32 = 0x0006_800F;
@@ -174,16 +176,20 @@ pub fn decode(input: &[u8]) -> Result<TnefMessage, TnefError> {
     for a in atts {
         let Some(data) = a.data.as_ref() else { continue };
         let mut shown = false;
+        // The placeholder is matched with its closing quote, so placeholder 1 never matches inside 10.
         let at_placeholder = a.position.is_some_and(|p| p != u32::MAX).then(|| {
             placed += 1;
-            format!("cid:{}{}", crate::rtf::OBJATTPH_CID, placed - 1)
+            format!("cid:{}{}\"", crate::rtf::OBJATTPH_CID, placed - 1)
         });
         if let (Some(h), Some(mime)) = (html.as_mut(), a.image_type()) {
             use base64::Engine;
             let uri = format!("data:{};base64,{}", mime, base64::engine::general_purpose::STANDARD.encode(data));
-            for target in a.cid.iter().map(|c| format!("cid:{c}")).chain(at_placeholder) {
-                if h.contains(&target) {
-                    *h = h.replace(&target, &uri);
+            let targets = a.cid.iter().map(|c| (format!("cid:{c}"), uri.clone()))
+                .chain(at_placeholder.map(|t| (t, format!("{uri}\""))));
+            for (target, with) in targets {
+                let grown = h.matches(&target).count().saturating_mul(with.len());
+                if grown > 0 && h.len().saturating_add(grown) <= MAX_INLINED_BODY_BYTES {
+                    *h = h.replace(&target, &with);
                     shown = true;
                 }
             }

@@ -40,15 +40,11 @@ struct Request<'a, S: Serialize> {
     questions: &'a HashMap<String, Question>,
 }
 
-/// One answer. Only `noul` is read today; `choice` is kept for callers that
-/// pick among options.
+/// One answer; only `noul` is read.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Answer {
     #[serde(default)]
     pub noul: Option<f64>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    pub choice: Option<String>,
 }
 
 #[derive(Deserialize)]

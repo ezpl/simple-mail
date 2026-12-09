@@ -929,7 +929,13 @@ fn find_reference_mail(
     seed_from: &str,
     seed_subject: &str,
 ) -> Result<Vec<ReferenceMail>, String> {
-    let subject_like = format!("%{}%", normalize_subject(seed_subject));
+    // Empty when the subject normalises to nothing, which turns the subject condition off.
+    let subject = normalize_subject(seed_subject);
+    let subject_like = if subject.is_empty() {
+        String::new()
+    } else {
+        format!("%{}%", subject.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
+    };
     // Scoped to the account's view: a drafted reply must not quote context from
     // a sibling mailbox that happens to share this login.
     let view = crate::login::view_of(conn, account_id).map_err(|e| e.to_string())?;
@@ -943,7 +949,7 @@ fn find_reference_mail(
          FROM emails
          WHERE account_id = ?1
            AND id != ?2
-           AND (from_email = ?3 OR subject LIKE ?4){}
+           AND (from_email = ?3 OR (?4 <> '' AND subject LIKE ?4 ESCAPE '\\')){}
          ORDER BY date DESC
          LIMIT ?6",
         crate::login::mailbox_clause(view.mailbox.as_deref(), 7),
@@ -1255,7 +1261,7 @@ mod tests {
     }
 
     fn features(junk: bool, prio: bool) -> AccountAiFeatures {
-        AccountAiFeatures { junk_filter: junk, priority_detect: prio, auto_draft: false, external_access: false, reply_detect: false }
+        AccountAiFeatures { junk_filter: junk, priority_detect: prio, external_access: false, reply_detect: false }
     }
 
     #[test]

@@ -1,34 +1,4 @@
-/**
- * renderTrace.ts — opt-in timing for the reading pane's mail render.
- *
- * Exists to answer one open question: why some messages take visibly longer to
- * appear in dark theme than in light. The dark path filters the iframe root,
- * but that filter measured at only +2ms on initial render and +1.2ms per resize
- * in Chromium — far too little to explain it. The engine that actually renders
- * mail here is WebKitGTK, which no browser-side benchmark can stand in for, so
- * the timings have to come from the app itself.
- *
- * Off by default and free when off: a disabled trace is a shared no-op object,
- * so the render path pays one property lookup per event.
- *
- * Enable from the webview devtools (Tauri dev builds have them), then open the
- * same message in each theme and compare:
- *
- *   __mailRenderTrace.enable()      // persists in localStorage
- *   __mailRenderTrace.entries       // completed traces, newest last
- *   __mailRenderTrace.disable()
- *
- * The marks that matter:
- *   write      document.write()+close() returned — synchronous parse only
- *   firstSize  pane first got a height, i.e. the moment content became
- *              visible. Until then the iframe is 0px tall and the mail is
- *              blank however much of it has parsed
- *   load       iframe window 'load' — subresources finished
- *   settled    last height change
- *
- * A dark/light gap concentrated before `firstSize` points at parse or a
- * render-blocking subresource; a gap after it points at paint.
- */
+// Opt-in render timings for the reading pane: `__mailRenderTrace.enable()`, then `.entries`.
 
 const STORAGE_KEY = 'mailRenderTrace';
 

@@ -323,7 +323,7 @@ function signatureStart(html: string, lines: Line[], sender: Sender, learned: re
       starts.push(i > 0 && /^_{10,}$/.test(lines[i - 1].text) ? lines[i - 1].at : lines[i].at);
     } else if ((names.has(text.toLowerCase().replace(/[.,]$/, '')) || isWrittenName(text, known) || DASH_NAME.test(text))
       && tailIs(lines, i + 1, isSignatureLine)) starts.push(lines[i].at);
-    else if (lines[i].blankBefore && tailIs(lines, i, isContact)) starts.push(lines[i].at);
+    else if (lines[i].blankBefore && lines.length - i >= 2 && tailIs(lines, i, isContact)) starts.push(lines[i].at);
   }
   return starts;
 }

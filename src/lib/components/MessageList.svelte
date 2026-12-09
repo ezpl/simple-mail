@@ -6,6 +6,7 @@
   import { t } from '$lib/i18n/index.svelte';
   import { beginFolderDrag } from '$lib/folderDrag.svelte';
   import { dueOf, formatReminder } from '$lib/starReminders.svelte';
+  import { stripReplyPrefixes } from '$lib/threading';
   import { mailView, setThreadPreview, type ThreadPreview } from '$lib/mailView.svelte';
 
   interface Props {
@@ -107,11 +108,10 @@
   /** What a message in a conversation is: one received (or received and replied to), or the user's own reply, forward or new message. */
   type ResponseKind = 'received' | 'replied' | 'forwarded' | 'sent';
   const FORWARD_PREFIX = /^\s*(fwd?|fw|wg|vs|tr|rv)\s*:/i;
-  const REPLY_PREFIX = /^\s*(re|sv|aw|ref?)\s*:/i;
   function responseKind(e: Email): ResponseKind {
     if (!isOwn(e)) return e.isReplied ? 'replied' : 'received';
     if (FORWARD_PREFIX.test(e.subject)) return 'forwarded';
-    return e.inReplyTo || REPLY_PREFIX.test(e.subject) ? 'replied' : 'sent';
+    return e.inReplyTo || stripReplyPrefixes(e.subject) !== e.subject ? 'replied' : 'sent';
   }
 
   /** Everyone who wrote in the conversation, most recent first, each once. */
@@ -187,12 +187,9 @@
     }
   }
 
-  export function clearChecked() {
-    checkedIds = new Set();
-  }
-
   // ── Windows list selection: Ctrl toggles, Shift extends from the anchor ──
   let anchorId = $state<string | null>(null);
+  let cursorId: string | null = null;
 
   function rangeTo(id: string): Set<string> {
     const ids = headRows.map((e) => e.id);
@@ -212,17 +209,19 @@
     }
     if (ev.shiftKey) {
       checkedIds = rangeTo(email.id);
+      cursorId = email.id;
       return;
     }
-    anchorId = email.id;
+    anchorId = cursorId = email.id;
     onSelectEmail(email);
   }
 
-  /** Shift+arrow: move to the next row and select from the anchor to it. */
+  /** Shift+arrow: move the range's moving end to the next row and select from the anchor to it. */
   export function extend(down: boolean): Email | null {
-    const next = neighbour(down);
+    const next = step(selectedEmail?.id ?? cursorId, down);
     if (!next) return null;
-    if (!anchorId) anchorId = selectedEmail?.id ?? next.id;
+    if (!anchorId || checkedIds.size === 0) anchorId = selectedEmail?.id ?? next.id;
+    cursorId = next.id;
     checkedIds = rangeTo(next.id);
     return next;
   }
@@ -255,11 +254,17 @@
     action();
   }
 
-  /** The row after or before the current one; the current row is the one holding the open message. */
+  /** Arrow: the row after or before the open message; it becomes the anchor of a later Shift+arrow. */
   export function neighbour(down: boolean): Email | null {
+    const next = step(selectedEmail?.id ?? null, down);
+    if (next) anchorId = cursorId = next.id;
+    return next;
+  }
+
+  function step(fromId: string | null, down: boolean): Email | null {
     if (rows.length === 0) return null;
-    let i = rows.findIndex((r) => r.email.id === selectedEmail?.id);
-    if (i < 0) i = rows.findIndex((r) => !r.child && r.members.some((m) => m.id === selectedEmail?.id));
+    let i = rows.findIndex((r) => r.email.id === fromId);
+    if (i < 0) i = rows.findIndex((r) => !r.child && r.members.some((m) => m.id === fromId));
     if (i < 0) return rows[0].email;
     return rows[Math.max(0, Math.min(rows.length - 1, i + (down ? 1 : -1)))].email;
   }

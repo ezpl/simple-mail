@@ -17,7 +17,7 @@
   let { folders, currentFolder, recent, onMove, filterable = false, onCancel }: Props = $props();
 
   let rows = $derived(flattenFolders(folders, folderDisplayName));
-  const canTake = (f: Folder) => f.selectable !== false && f.id !== currentFolder;
+  const canTake = (f: Folder) => f.selectable !== false && f.id !== currentFolder && f.id !== 'outbox' && f.id !== 'drafts';
   let recentFolders = $derived(
     recent
       .map((id) => folders.find((f) => f.id === id))

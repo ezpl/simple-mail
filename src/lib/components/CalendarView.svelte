@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { CalendarEvent, CalendarCategory, CalendarViewMode, EventAttendee, EventRecurrence, FullContact } from '$lib/types';
+  import type { CalendarEvent, CalendarCategory, CalendarViewMode, EventAttendee, FullContact } from '$lib/types';
   import { contactColour } from '$lib/contactColour';
   import {
     getWeekDays,
@@ -14,7 +14,7 @@
     weekdayNames,
     weekNumber,
   } from '$lib/utils';
-  import { draggedStartMinutes, endAfterStartChange, minutesAtY, oneHourFrom, occurrenceInZone } from '$lib/calendarTime';
+  import { draggedStartMinutes, endAfterStartChange, minutesAtY, oneHourFrom, occurrenceOn } from '$lib/calendarTime';
   import { clockNow, clockToday } from '$lib/clock.svelte';
   import { flushSync, untrack } from 'svelte';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
@@ -36,7 +36,6 @@
     prefillMeeting?: { title: string; attendees: EventAttendee[] } | null;
     onResetPrefillMeeting?: () => void;
     searchQuery?: string;
-    onClearSearch?: () => void;
     calFocusedPane?: 'none' | 'cal-sidebar' | 'cal-main';
     calInnerPane?: 'none' | 'cal-list-inner' | 'cal-mini-inner' | 'cal-main-inner';
     onFocusPaneRequest?: (pane: 'cal-list-inner'| 'cal-mini-inner' | 'cal-main') => void;
@@ -48,7 +47,7 @@
     ownAddresses?: string[];
   }
 
-  let { events, categories, viewMode, contacts = [], onSaveEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', onClearSearch, calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest, onRespondEvent, onVisibilityChange, ownAddresses = [] }: Props = $props();
+  let { events, categories, viewMode, contacts = [], onSaveEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest, onRespondEvent, onVisibilityChange, ownAddresses = [] }: Props = $props();
 
   /** Someone else organised it: only the user's own answer can change. */
   function isInvitation(e: CalendarEvent): boolean {
@@ -137,7 +136,6 @@
     const q = searchQuery.trim().toLowerCase();
     const now = clockNow();
 
-    // Filter events matching query
     const matched = filteredEvents.filter(e =>
       e.title.toLowerCase().includes(q) ||
       (e.location ?? '').toLowerCase().includes(q) ||
@@ -303,70 +301,11 @@
     return tip;
   }
 
-  /**
-   * If event has recurrence, returns a virtual instance adjusted to `day`,
-   * or null if the recurrence doesn't land on that day.
-   */
+  /** A virtual instance of a recurring event on `day`, or null when the series does not land on that day. */
   function getRecurringInstanceForDay(event: CalendarEvent, day: Date): CalendarEvent | null {
-    const { recurrence } = event;
-    if (!recurrence) return null;
-
-    const base = event.start;
-    const baseDate = new Date(base.getFullYear(), base.getMonth(), base.getDate());
-    const targetDate = new Date(day.getFullYear(), day.getMonth(), day.getDate());
-
-    if (targetDate < baseDate) return null;
-
-    if (recurrence.endDate) {
-      const [ey, em, ed] = recurrence.endDate.split('-').map(Number);
-      if (targetDate > new Date(ey, em - 1, ed)) return null;
-    }
-
-    const diffDays = Math.round((targetDate.getTime() - baseDate.getTime()) / 86400000);
-    let occurs = false;
-
-    switch (recurrence.freq) {
-      case 'daily':
-        occurs = diffDays % recurrence.interval === 0;
-        break;
-      case 'weekly':
-        occurs = diffDays % (recurrence.interval * 7) === 0;
-        break;
-      case 'monthly': {
-        const monthDiff =
-          (targetDate.getFullYear() - baseDate.getFullYear()) * 12 +
-          (targetDate.getMonth() - baseDate.getMonth());
-        if (monthDiff % recurrence.interval !== 0) { occurs = false; break; }
-        occurs = recurrence.byDay
-          ? matchesByDay(recurrence.byDay, targetDate)
-          : targetDate.getDate() === baseDate.getDate();
-        break;
-      }
-      case 'yearly': {
-        const yearDiff = targetDate.getFullYear() - baseDate.getFullYear();
-        if (yearDiff % recurrence.interval !== 0 || targetDate.getMonth() !== baseDate.getMonth()) { occurs = false; break; }
-        occurs = recurrence.byDay
-          ? matchesByDay(recurrence.byDay, targetDate)
-          : targetDate.getDate() === baseDate.getDate();
-        break;
-      }
-    }
-
-    if (!occurs) return null;
-
-    // Check exception dates (deleted single occurrences)
-    if (recurrence.exdates?.length) {
-      const targetStr = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}-${String(targetDate.getDate()).padStart(2, '0')}`;
-      if (recurrence.exdates.includes(targetStr)) return null;
-    }
-
-    const duration = event.end.getTime() - event.start.getTime();
-    const local = new Date(targetDate);
-    local.setHours(base.getHours(), base.getMinutes(), base.getSeconds(), 0);
-    const instStart = event.isAllDay ? local : occurrenceInZone(local, base, event.sourceTzid);
-    const instEnd = new Date(instStart.getTime() + duration);
-
-    return { ...event, start: instStart, end: instEnd };
+    const instStart = occurrenceOn(event, day);
+    if (!instStart) return null;
+    return { ...event, start: instStart, end: new Date(instStart.getTime() + event.end.getTime() - event.start.getTime()) };
   }
 
   function getEventsForDay(day: Date): CalendarEvent[] {
@@ -877,7 +816,6 @@
 
   let calendarOptions = $derived(categories.map((c) => ({ value: c.id, label: calendarDisplayName(c) })));
 
-  // Delete recurring confirmation
   let showDeleteRecurDialog = $state(false);
   let pendingDeleteEvent = $state<CalendarEvent | null>(null);
   let pendingDeleteInstanceDate = $state<string>('');
@@ -944,27 +882,6 @@
   function byDayLabelYearly(dateStr: string): string {
     const d = new Date(dateStr + 'T00:00:00');
     return `${byDayLabel(dateStr)} in ${localizedMonth(d.getMonth())}`;
-  }
-
-  /**
-   * Test whether `date` matches a BYDAY token (e.g. "3TU", "-1MO").
-   * Used in getRecurringInstanceForDay for monthly-by-weekday.
-   */
-  function matchesByDay(byDay: string, date: Date): boolean {
-    const m = byDay.match(/^(-?\d+)(MO|TU|WE|TH|FR|SA|SU)$/);
-    if (!m) return false;
-    const n = parseInt(m[1]);
-    const targetWday = WDAY_ABBR.indexOf(m[2] as typeof WDAY_ABBR[number]);
-    if (date.getDay() !== targetWday) return false;
-    const year = date.getFullYear(), month = date.getMonth(), day = date.getDate();
-    if (n > 0) {
-      const firstOffset = (targetWday - new Date(year, month, 1).getDay() + 7) % 7;
-      return day === 1 + firstOffset + (n - 1) * 7;
-    } else {
-      const lastDay = new Date(year, month + 1, 0);
-      const lastOffset = (lastDay.getDay() - targetWday + 7) % 7;
-      return day === lastDay.getDate() - lastOffset;
-    }
   }
 
   function openNewEvent(range?: { date: Date; from: number; to: number }) {

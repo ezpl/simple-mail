@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import type { FullContact, ContactList, ContactListMember } from '$lib/types';
   import { contactColour } from '$lib/contactColour';
+  import { initialsOf } from '$lib/initials';
   import { pictureFromBlob, pictureFile, PICTURE_ACCEPT } from '$lib/picture';
   import { fireToggleContactFavorite } from '$lib/stores/contactsStore.svelte';
   import { t } from '$lib/i18n/index.svelte';
@@ -271,10 +272,6 @@
   }
   function moveAddressRow(i: number, dir: -1 | 1) { ctAddresses = moveRow(ctAddresses, i, dir); }
 
-  function addressIsEmpty(a: AddressRow): boolean {
-    return !a.street.trim() && !a.city.trim() && !a.region.trim() && !a.postalCode.trim() && !a.country.trim();
-  }
-
   function formatAddress(a: { street?: string; city?: string; region?: string; postalCode?: string; country?: string }): string {
     return [a.street, a.city, a.region, a.postalCode, a.country].filter(s => s && s.trim()).join(', ');
   }
@@ -300,10 +297,8 @@
     return parts.join(' ') || ctOrganization.trim();
   }
 
-  // A contact needs a name (or an organisation) and, if it has emails, valid
-  // ones. It does NOT need an email: an address book holds phone-only and
-  // postal-only people too, and requiring one left every such CardDAV contact
-  // uneditable (Save greyed out, 2026-08-30). Mail-app habit, not a rule.
+  // A contact needs a name (or an organisation) and valid emails if it has any; an address book
+  // holds phone-only and postal-only people too, so an email is not required.
   let ctCanSave = $derived(
     !!buildFullName() &&
     ctEmails.every(e => !e.email.trim() || isLikelyEmail(e.email))
@@ -424,10 +419,6 @@
     );
   }
 
-  function getInitials(name: string): string {
-    return name.split(' ').map((w) => w[0]).join('').toUpperCase().slice(0, 2);
-  }
-
   function saveContact() {
     const fullName = buildFullName();
     const cleanedEmails = ctEmails
@@ -473,7 +464,7 @@
       emails: cleanedEmails,
       phones: cleanedPhones,
       addresses: cleanedAddresses,
-      initials: existing?.initials ?? getInitials(fullName),
+      initials: existing?.initials ?? initialsOf(fullName),
       color: existing?.color ?? AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)],
       organization: ctOrganization.trim() || undefined,
       jobTitle: ctJobTitle.trim() || undefined,
@@ -787,7 +778,7 @@
             tabindex="-1"
             onclick={() => { selectedListId = list.id; activePane = 'list'; }}
           >
-            <span class="contact-avatar-sm" style="background: var(--accent, #0078d4)">{getInitials(list.name)}</span>
+            <span class="contact-avatar-sm" style="background: var(--accent, #0078d4)">{initialsOf(list.name)}</span>
             <div class="contact-item-info">
               <span class="contact-item-name">{list.name}</span>
               <span class="contact-item-detail">{list.members.length === 1 ? t('contacts.memberCount', { count: 1 }) : t('contacts.membersCount', { count: list.members.length })}</span>
@@ -867,7 +858,7 @@
       <div class="contact-detail-card">
         <div class="contact-hero">
           <div class="contact-hero-avatar" style="background: var(--accent, #0078d4)">
-            {getInitials(selectedList.name)}
+            {initialsOf(selectedList.name)}
           </div>
           <div class="contact-hero-text">
             <h2 class="contact-hero-name">{selectedList.name}</h2>
@@ -904,7 +895,7 @@
               {#if mc?.photoUrl}
                 <img class="contact-avatar-sm contact-avatar-img" src={mc.photoUrl} alt={member.name || member.email} />
               {:else}
-                <span class="contact-avatar-sm" style="background: {contactColour(member.email)}">{getInitials(member.name || member.email)}</span>
+                <span class="contact-avatar-sm" style="background: {contactColour(member.email)}">{initialsOf(member.name || member.email)}</span>
               {/if}
               <div class="list-member-info">
                 <span class="list-member-name">{member.name || member.email}</span>
@@ -940,11 +931,7 @@
       </div>
     {:else if selectedContact}
       <div class="contact-detail-card">
-        <!-- Header / Hero. Keyed on the contact so the whole block remounts per
-             selection: WebKitGTK fails to repaint the name when only the
-             sibling avatar swaps from initials <div> to <img> (2026-08-30, a
-             stale "Carl Overhuls" over Caroline's photo). Fresh nodes always
-             paint; the DOM was correct in Chromium all along. -->
+        <!-- Keyed on the contact: WebKitGTK does not repaint the name when only the avatar element changes. -->
         {#key selectedContact.id}
         <div class="contact-hero">
           <input autocomplete="off" type="file" accept={PICTURE_ACCEPT} class="ct-photo-file-input" bind:this={heroPhotoInput}
@@ -1004,10 +991,7 @@
         <div class="contact-info-section">
           <h3 class="contact-info-heading">{t('contacts.contactInfo')}</h3>
 
-          <!-- Keyed by position, not by value: synced cards legitimately repeat an
-               entry (a phone gave Lindsay Esch two identical home addresses, 2026-08-30),
-               and a duplicate key throws each_key_duplicate, which kills the render
-               tree -- the editor could not close and nothing responded. -->
+          <!-- Keyed by position: synced cards can repeat an entry, and a duplicate key throws each_key_duplicate. -->
           {#each selectedContact.emails ?? [] as e, i (i)}
             <div class="contact-info-row">
               <div class="contact-info-label">

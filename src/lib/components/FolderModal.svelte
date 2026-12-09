@@ -38,7 +38,7 @@
   function handleKeydown(ev: KeyboardEvent) {
     if (ev.key === 'Escape') {
       onCancel();
-    } else if (ev.key === 'Enter') {
+    } else if (ev.key === 'Enter' && !(ev.target instanceof HTMLButtonElement)) {
       handleSubmit();
     }
   }
