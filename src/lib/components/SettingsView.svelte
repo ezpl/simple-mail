@@ -21,6 +21,7 @@
   import { sendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
   import { remoteImages, forgetSender, forgetDomain } from '$lib/remoteImages.svelte';
   import { blockedTypes, setBlockedTypes, restoreBlockedTypes } from '$lib/blockedTypes.svelte';
+  import CollapsibleSection from './CollapsibleSection.svelte';
   import { ask } from '@tauri-apps/plugin-dialog';
   import type { StorageInfo } from '$lib/data/dataService';
   import { ACCENT_PRESETS, accentPreset, accentSwatch } from '$lib/theme';
@@ -2214,23 +2215,23 @@
             </div>
           </section>
 
-          <section class="settings-section">
-            <h4 class="section-title">{t('settings.blockedTypes')}</h4>
+          <CollapsibleSection title={t('settings.blockedTypes')} summary={t('settings.blockedTypesCount', { count: blockedTypes.list.length })} storageKey="settings-blocked-types">
+            {#snippet actions()}
+              <button class="btn btn-secondary btn-sm" onclick={restoreBlockedTypes}>{t('settings.blockedTypesRestore')}</button>
+            {/snippet}
             <div class="blocked-types">
               {#each blockedTypes.list as ext (ext)}
                 <span class="blocked-type">.{ext}<button type="button" aria-label={t('common.remove')} title={t('common.remove')} onclick={() => removeBlockedType(ext)}>✕</button></span>
               {/each}
             </div>
-            <div class="form-row">
+            <div class="add-row">
               <input class="form-input" bind:value={newBlockedType} placeholder=".exe" aria-label={t('settings.blockedTypesAdd')}
                 onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addBlockedType(); } }} />
-              <button class="btn btn-sm" onclick={addBlockedType} disabled={!newBlockedType.trim()}>{t('settings.blockedTypesAdd')}</button>
-              <button class="btn btn-sm" onclick={restoreBlockedTypes}>{t('settings.blockedTypesRestore')}</button>
+              <button class="btn btn-primary btn-sm" onclick={addBlockedType} disabled={!newBlockedType.trim()}>{t('settings.blockedTypesAdd')}</button>
             </div>
-          </section>
+          </CollapsibleSection>
 
-          <section class="settings-section">
-            <h4 class="section-title">{t('settings.remoteImages')}</h4>
+          <CollapsibleSection title={t('settings.remoteImages')} summary={t('settings.remoteImagesCount', { count: remoteImages.senders.length + remoteImages.domains.length })} storageKey="settings-remote-images">
             <p class="dav-description">{t('settings.remoteImagesDesc')}</p>
             <div class="detail-form">
               {#if remoteImages.senders.length > 0 || remoteImages.domains.length > 0}
@@ -2254,7 +2255,7 @@
                 <p class="dav-no-users">{t('settings.remoteImagesNone')}</p>
               {/if}
             </div>
-          </section>
+          </CollapsibleSection>
 
           <!-- ── Storage (top section) ── -->
           <section class="settings-section">
@@ -3909,6 +3910,18 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+  }
+
+  .add-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  .add-row .form-input {
+    flex: 1;
+    min-width: 0;
   }
 
   .form-row {

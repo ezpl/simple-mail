@@ -532,6 +532,8 @@
     "blockedTypes": "已封鎖的檔案類型",
     "blockedTypesAdd": "新增",
     "blockedTypesRestore": "還原預設",
+    "blockedTypesCount": "{count} 種類型",
+    "remoteImagesCount": "{count} 個寄件者和網域",
     "blockedTypesRemoveConfirm": "允許開啟 .{ext} 檔案?",
     "remoteImagesDesc": "來自這些寄件者和網域的圖片會自動載入。垃圾郵件一律不載入遠端圖片。",
     "remoteImagesSender": "寄件者",

@@ -532,6 +532,8 @@
     "blockedTypes": "已阻止的文件类型",
     "blockedTypesAdd": "添加",
     "blockedTypesRestore": "恢复默认",
+    "blockedTypesCount": "{count} 种类型",
+    "remoteImagesCount": "{count} 个发件人和域",
     "blockedTypesRemoveConfirm": "允许打开 .{ext} 文件?",
     "remoteImagesDesc": "来自这些发件人和域的图片会自动加载。垃圾邮件从不加载远程图片。",
     "remoteImagesSender": "发件人",

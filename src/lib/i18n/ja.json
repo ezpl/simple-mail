@@ -532,6 +532,8 @@
     "blockedTypes": "ブロックするファイルの種類",
     "blockedTypesAdd": "追加",
     "blockedTypesRestore": "既定に戻す",
+    "blockedTypesCount": "{count} 種類",
+    "remoteImagesCount": "差出人とドメイン {count} 件",
     "blockedTypesRemoveConfirm": ".{ext} ファイルを開けるようにしますか?",
     "remoteImagesDesc": "これらの差出人とドメインからの画像は自動的に読み込まれます。迷惑メールでは外部画像は読み込まれません。",
     "remoteImagesSender": "差出人",

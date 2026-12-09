@@ -532,6 +532,8 @@
     "blockedTypes": "차단된 파일 형식",
     "blockedTypesAdd": "추가",
     "blockedTypesRestore": "기본값 복원",
+    "blockedTypesCount": "{count}개 형식",
+    "remoteImagesCount": "보낸 사람 및 도메인 {count}개",
     "blockedTypesRemoveConfirm": ".{ext} 파일 열기를 허용할까요?",
     "remoteImagesDesc": "이 보낸 사람과 도메인의 이미지는 자동으로 불러옵니다. 스팸 메일은 외부 이미지를 불러오지 않습니다.",
     "remoteImagesSender": "보낸 사람",

@@ -532,6 +532,8 @@
     "blockedTypes": "Gesperrte Dateitypen",
     "blockedTypesAdd": "Hinzufügen",
     "blockedTypesRestore": "Standard wiederherstellen",
+    "blockedTypesCount": "{count} Typen",
+    "remoteImagesCount": "{count} Absender und Domänen",
     "blockedTypesRemoveConfirm": ".{ext}-Dateien öffnen lassen?",
     "remoteImagesDesc": "Bilder von diesen Absendern und Domains werden automatisch geladen. In Junk-Mail werden externe Bilder nie geladen.",
     "remoteImagesSender": "Absender",

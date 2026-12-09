@@ -532,6 +532,8 @@
     "blockedTypes": "Tipos de archivo bloqueados",
     "blockedTypesAdd": "Añadir",
     "blockedTypesRestore": "Restaurar predeterminado",
+    "blockedTypesCount": "{count} tipos",
+    "remoteImagesCount": "{count} remitentes y dominios",
     "blockedTypesRemoveConfirm": "¿Permitir abrir archivos .{ext}?",
     "remoteImagesDesc": "Las imágenes de estos remitentes y dominios se cargan automáticamente. El correo no deseado nunca carga imágenes remotas.",
     "remoteImagesSender": "Remitente",

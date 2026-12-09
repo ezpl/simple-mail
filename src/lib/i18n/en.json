@@ -532,6 +532,8 @@
     "blockedTypes": "Blocked file types",
     "blockedTypesAdd": "Add",
     "blockedTypesRestore": "Restore default",
+    "blockedTypesCount": "{count} types",
+    "remoteImagesCount": "{count} senders and domains",
     "blockedTypesRemoveConfirm": "Allow .{ext} files to be opened?",
     "remoteImagesDesc": "Images from these senders and domains load automatically. Junk mail never loads remote images.",
     "remoteImagesSender": "Sender",

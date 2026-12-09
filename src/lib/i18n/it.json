@@ -532,6 +532,8 @@
     "blockedTypes": "Tipi di file bloccati",
     "blockedTypesAdd": "Aggiungi",
     "blockedTypesRestore": "Ripristina predefiniti",
+    "blockedTypesCount": "{count} tipi",
+    "remoteImagesCount": "{count} mittenti e domini",
     "blockedTypesRemoveConfirm": "Consentire l’apertura dei file .{ext}?",
     "remoteImagesDesc": "Le immagini di questi mittenti e domini vengono caricate automaticamente. La posta indesiderata non carica mai immagini remote.",
     "remoteImagesSender": "Mittente",

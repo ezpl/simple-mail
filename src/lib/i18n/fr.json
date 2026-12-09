@@ -532,6 +532,8 @@
     "blockedTypes": "Types de fichiers bloqués",
     "blockedTypesAdd": "Ajouter",
     "blockedTypesRestore": "Rétablir par défaut",
+    "blockedTypesCount": "{count} types",
+    "remoteImagesCount": "{count} expéditeurs et domaines",
     "blockedTypesRemoveConfirm": "Autoriser l’ouverture des fichiers .{ext} ?",
     "remoteImagesDesc": "Les images de ces expéditeurs et domaines se chargent automatiquement. Les courriers indésirables ne chargent jamais d'images distantes.",
     "remoteImagesSender": "Expéditeur",
