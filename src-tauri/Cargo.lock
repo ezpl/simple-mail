@@ -2726,12 +2726,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "language-tags"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4345964bb142484797b161f473a503a434de77149dd8c7427788c6e13379388"
-
-[[package]]
 name = "lettre"
 version = "0.11.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3994,7 +3988,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "tower",
- "tower-http 0.6.11",
+ "tower-http",
  "tower-service",
  "url",
  "wasm-bindgen",
@@ -4606,10 +4600,8 @@ dependencies = [
  "tauri-plugin-window-state",
  "tokio",
  "tokio-util",
- "tower-http 0.7.1",
  "url",
  "uuid",
- "vcard_parser",
  "webkit2gtk",
  "windows-sys 0.61.2",
 ]
@@ -5546,21 +5538,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tower-http"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08a05a66a4fdd61cbbe0a1d755ffe0ca6aba159dd4820936a0ff8a8278245b9c"
-dependencies = [
- "bitflags",
- "bytes",
- "http",
- "percent-encoding",
- "pin-project-lite",
- "tower-layer",
- "tower-service",
-]
-
-[[package]]
 name = "tower-layer"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5738,18 +5715,6 @@ dependencies = [
  "js-sys",
  "serde_core",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "vcard_parser"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34b558c3b41d735624db18290b6b2301f35516ddae9216e35aaf45bc0c66da3b"
-dependencies = [
- "language-tags",
- "nom",
- "time",
- "url",
 ]
 
 [[package]]

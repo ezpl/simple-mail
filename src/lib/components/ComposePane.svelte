@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Email, ComposeMode, Contact, ComposeDraft, RecipientSuggestion, ContactListMember } from '$lib/types';
+  import type { Email, ComposeMode, Contact, ComposeDraft, RecipientSuggestion } from '$lib/types';
   import { contactColour } from '$lib/contactColour';
   import { isLikelyEmail } from '$lib/utils';
   import { open } from '@tauri-apps/plugin-dialog';
@@ -12,6 +12,7 @@
   import { restoreRemoteImages, sanitizeComposeHtml } from '$lib/sanitizeHtml';
   import { replyRecipient, replySubject, buildQuotedBody, signatureBlock as sharedSignatureBlock } from '$lib/replyBody';
   import RichEditor from './RichEditor.svelte';
+  import { stripReplyPrefixes } from '$lib/threading';
 
   interface Attachment {
     name: string;
@@ -250,7 +251,6 @@
       return;
     }
     if (e.key === 'Backspace' && !input) {
-      // Remove last chip
       const chips = field === 'to' ? toChips : field === 'cc' ? ccChips : bccChips;
       if (chips.length > 0) removeChip(field, chips.length - 1);
       return;
@@ -318,7 +318,7 @@
       } else if (mode === 'forward' && replyTo) {
         toChips = [];
         ccChips = [];
-        subjectField = `Fwd: ${replyTo.subject.replace(/^(Re|Fwd): /i, '')}`;
+        subjectField = `Fwd: ${stripReplyPrefixes(replyTo.subject.replace(/^Fwd: /i, ''))}`;
         bodyHtml = `<br>${sig}${buildQuotedBody(replyTo)}`;
       }
     }
@@ -357,14 +357,18 @@
   const signatureBlock = () => sharedSignatureBlock(signature);
 
   let sendError = $state('');
-  function handleSend() {
+  /** Send, with any address still typed in To, Cc or Bcc taken as a recipient first. */
+  export function handleSend() {
+    if (toInput.trim()) commitInput('to');
+    if (ccInput.trim()) commitInput('cc');
+    if (bccInput.trim()) commitInput('bcc');
     const allChips = [...toChips, ...ccChips, ...bccChips];
     if (allChips.some(c => !isLikelyEmail(c.email))) {
       sendError = t('compose.invalidRecipients');
       return;
     }
     sendError = '';
-    onSend({ to: toField, cc: ccField, bcc: bccField, subject: subjectField, body: restoreRemoteImages(bodyHtml), attachments });
+    onSend({ to: chipsToString(toChips), cc: chipsToString(ccChips), bcc: chipsToString(bccChips), subject: subjectField, body: restoreRemoteImages(bodyHtml), attachments });
   }
 
   async function openFilePicker() {

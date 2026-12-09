@@ -123,31 +123,8 @@
    *  the new one. */
   let teardownIframe: (() => void) | null = null;
 
-  /** Replace an animated image with its first frame.
-   *
-   *  WebKit decodes an animated GIF frame by frame as it plays and keeps the
-   *  frames: a marketing mail with three animated headers measured +475 MB in
-   *  the web process, held until memory pressure that a large machine never
-   *  reaches. Nothing in mail needs to move, so the image is drawn once to a
-   *  canvas — the frame showing at load, which is the first — and the canvas
-   *  takes its place. The GIF then has no client and no further frame is
-   *  decoded.
-   *
-   *  The canvas replaces the element rather than feeding a re-encoded still
-   *  back into `src`, because a remote image taints the canvas and its pixels
-   *  cannot be read back; it can still be displayed. Sizing attributes and
-   *  inline style carry over, and the document CSS sizes `canvas` like `img`.
-   *  Mail CSS that selects `img` by tag will not reach the canvas — an
-   *  accepted difference for an image that was going to animate.
-   *
-   *  Only images whose URL names a frame-based animated format — GIF, WebP,
-   *  APNG — are frozen: the bytes cannot be sniffed cross-origin, and freezing
-   *  every image would break the mail CSS that selects `img` for no memory
-   *  gain, since a still image decodes to one frame either way. A WebP or PNG
-   *  may of course be still; freezing one costs nothing. An animated PNG
-   *  served as plain `.png` slips through, as does any animation served
-   *  without an extension. SVG is left alone: its animations re-rasterize a
-   *  single bitmap rather than caching frames, so they cost CPU, not memory. */
+  /** Replace an animated GIF, WebP or APNG (by URL) with a canvas of its first frame:
+   *  WebKit keeps every decoded frame (+475 MB measured on one mail). */
   function freezeAnimatedImage(img: HTMLImageElement) {
     const doc = img.ownerDocument;
     if (!img.isConnected || img.naturalWidth === 0 || img.naturalHeight === 0) return;
@@ -404,7 +381,7 @@
         iframeEl.contentWindow.location.replace('about:blank');
       } else {
         iframeInitialized = false;
-        writeIframeContent(iframeEl, html);
+        untrack(() => writeIframeContent(iframeEl!, html));
       }
     }
     return () => teardownIframe?.();

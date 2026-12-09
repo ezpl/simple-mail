@@ -1,25 +1,5 @@
-//! # `account_id` in this schema means *login id*
-//!
-//! A **login** is one set of server credentials. An **account** is a *view*
-//! onto a login: an identity (address, name, colour) plus an optional mailbox
-//! filter. Several accounts can share one login when several addresses are
-//! delivered to the same server account.
-//!
-//! All *synced-data* tables are keyed by **login**, and their column is still
-//! named `account_id` for historical reasons — it holds a [`crate::login::LoginId`],
-//! not an `accounts.id`. Obtain one only via [`crate::login::resolve`].
-//!
-//! | `account_id` holds a **login id** | `account_id` holds a real **account id** |
-//! |---|---|
-//! | `emails`, `email_labels`, `folders` | `account_ai_features` (per-view toggles) |
-//! | `imap_folder_state`, `imap_uid_map` | `account_collections` (per-view assignment) |
-//! | `calendar_events`, `caldav_*_state` | `outbox_queue` (sending identity) |
-//! | `contacts`, `carddav_*_state` | `dav_server_users` (per-address login) |
-//! | `mail_server_settings`, `caldav_settings`, `carddav_settings` | |
-//! | `sender_blocklist` | |
-//!
-//! Child tables (`email_recipients`, `event_attendees`, `contact_*`) are keyed
-//! indirectly through their parent's id and so need no login column.
+//! Synced tables key on the login id in a column still named `account_id`; obtain it only via [`crate::login::resolve`].
+//! A real account id is held only by `account_ai_features`, `account_collections`, `outbox_queue` and `dav_server_users`.
 
 use rusqlite::{Connection, Result, params};
 #[cfg(debug_assertions)]
@@ -1239,7 +1219,6 @@ fn migrate_relist_attachments(conn: &Connection) {
 /// One-time migration: encrypt any plaintext passwords still in the database.
 /// Uses a settings flag to avoid re-running on every startup.
 fn migrate_encrypt_passwords(conn: &Connection) {
-    // Check if already migrated
     let already: bool = conn
         .query_row(
             "SELECT value FROM settings WHERE key = 'passwords_encrypted'",
@@ -1334,7 +1313,6 @@ fn migrate_encrypt_passwords(conn: &Connection) {
         }
     }
 
-    // Mark migration complete
     conn.execute(
         "INSERT OR REPLACE INTO settings (key, value) VALUES ('passwords_encrypted', '1')",
         [],

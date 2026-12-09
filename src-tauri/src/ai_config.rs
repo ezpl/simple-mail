@@ -241,22 +241,46 @@ pub fn load_ai_config(conn: &Connection) -> Result<AiConfig> {
     }
 }
 
-/// Save the global config, encrypting the API key. An empty `api_key`
-/// preserves the existing stored key, so a masked round-trip from the UI
-/// (which never receives the real key) doesn't wipe it.
+/// Whether two endpoint addresses name the same host; a stored key is only ever sent to its own host.
+fn same_host(a: &str, b: &str) -> bool {
+    let host = |u: &str| {
+        let u = u.trim();
+        url::Url::parse(u).or_else(|_| url::Url::parse(&format!("https://{u}"))).ok()
+            .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+    };
+    host(a).is_some() && host(a) == host(b)
+}
+
+/// The stored language-model and decision-model keys, each empty where `cfg` points at another host.
+pub fn stored_keys_for(conn: &Connection, cfg: &AiConfig) -> Result<(String, String)> {
+    let stored = load_ai_config(conn)?;
+    let key = if same_host(&stored.base_url, &cfg.base_url) { stored.api_key.clone() } else { String::new() };
+    let decision = if same_host(stored.decision_url(), cfg.decision_url()) { stored.decision_api_key.clone() } else { String::new() };
+    Ok((key, decision))
+}
+
+/// Save the global config, encrypting the API key. An empty `api_key` keeps the stored key while the host is
+/// unchanged, so a masked round-trip from the UI does not wipe it; with another host the key is dropped.
 pub fn save_ai_config(conn: &Connection, cfg: &AiConfig) -> Result<()> {
+    let stored = load_ai_config(conn).unwrap_or_default();
     // `column` is one of two fixed names, never user input.
-    let keep_or_encrypt = |plain: &str, column: &str| -> Result<String> {
-        if plain.is_empty() {
+    let keep_or_encrypt = |plain: &str, column: &str, keep: bool| -> Result<String> {
+        if !plain.is_empty() {
+            crypto::encrypt_password(plain).map_err(crypto_err)
+        } else if keep {
             Ok(conn
                 .query_row(&format!("SELECT {column} FROM ai_config WHERE id = 1"), [], |r| r.get::<_, String>(0))
                 .unwrap_or_default())
         } else {
-            crypto::encrypt_password(plain).map_err(crypto_err)
+            Ok(String::new())
         }
     };
-    let api_key_enc = keep_or_encrypt(&cfg.api_key, "api_key_enc")?;
-    let decision_api_key_enc = keep_or_encrypt(&cfg.decision_api_key, "decision_api_key_enc")?;
+    let api_key_enc = keep_or_encrypt(&cfg.api_key, "api_key_enc", same_host(&stored.base_url, &cfg.base_url))?;
+    let decision_api_key_enc = keep_or_encrypt(
+        &cfg.decision_api_key,
+        "decision_api_key_enc",
+        same_host(stored.decision_url(), cfg.decision_url()),
+    )?;
     conn.execute(
         "INSERT INTO ai_config (id, enabled, base_url, api_key_enc, classify_model, draft_model, max_tokens, temperature,
                                 decision_base_url, decision_api_key_enc, decision_model)

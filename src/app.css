@@ -305,7 +305,7 @@ a {
   .message-list,
   .settings-overlay,
   .sync-error-banner,
-  .folder-modal-overlay,
+  .modal-overlay,
   .tooltip-bubble,
   .tooltip-arrow {
     display: none !important;
@@ -372,13 +372,13 @@ a {
   }
 
   /* Hide compose chrome (toolbar, send button, discard) */
-  .compose-toolbar,
+  .rich-toolbar,
   .compose-footer,
   .compose-header-actions {
     display: none !important;
   }
 
-  .compose-body-wrap {
+  .rich-body-wrap {
     overflow: visible !important;
   }
 

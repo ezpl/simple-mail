@@ -1,25 +1,5 @@
-//! What window chrome this environment expects the app to draw.
-//!
-//! The window is undecorated (`decorations: false` in `tauri.conf.json`), so
-//! the title bar is the app's own — which means the app has to answer a
-//! question the toolkit used to answer for it: *which* controls belong on it
-//! here.
-//!
-//! * macOS keeps its native traffic lights, so we draw none and leave room for
-//!   them.
-//! * A tiling compositor places and sizes windows itself. Minimize and
-//!   maximize are not implemented there — `xdg_toplevel.set_minimized` is
-//!   ignored, and "maximized" has no meaning in a tiled layout — so a button
-//!   for either is a button that does nothing.
-//! * Everywhere else: minimize, maximize and close.
-//!
-//! Wayland has an exact answer to this in `xdg_toplevel.wm_capabilities`, and
-//! X11 in `_NET_WM_ALLOWED_ACTIONS`, but neither is surfaced by the window
-//! layer underneath us. Reading the environment is the approximation, kept to
-//! one table so it is cheap to correct.
-//!
-//! Kept in step with the same file in the sibling app (simple-sheet): both draw
-//! their own title bar and face the same question.
+//! Which window controls to draw: none on macOS, no minimise or maximise on a tiling compositor, all three
+//! elsewhere; read from the environment.
 
 use serde::Serialize;
 

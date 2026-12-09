@@ -85,9 +85,9 @@ export function suggestions(now: Date = new Date()): { id: SuggestionId; at: Dat
   const day = now.getDay();
   if (day !== 6 && day !== 0) out.push({ id: 'weekend', at: at(now, 6 - day, WEEKEND_HOUR) });
   out.push({ id: 'nextWeek', at: at(now, ((8 - day) % 7) || 7, WORKDAY_START_HOUR) });
-  const month = at(now, 0, WORKDAY_START_HOUR);
-  month.setMonth(month.getMonth() + 1);
-  out.push({ id: 'month', at: month });
+  // The same day next month, or its last day when that month is shorter.
+  const lastDay = new Date(now.getFullYear(), now.getMonth() + 2, 0).getDate();
+  out.push({ id: 'month', at: new Date(now.getFullYear(), now.getMonth() + 1, Math.min(now.getDate(), lastDay), WORKDAY_START_HOUR) });
   return out;
 }
 

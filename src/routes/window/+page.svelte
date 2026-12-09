@@ -8,15 +8,17 @@
   import { save as dialogSave } from '@tauri-apps/plugin-dialog';
   import ReadingPane from '$lib/components/ReadingPane.svelte';
   import ComposePane from '$lib/components/ComposePane.svelte';
+  import FolderModal from '$lib/components/FolderModal.svelte';
   import type { ComposeDraft, ComposeMode, Contact, Email } from '$lib/types';
-  import { attachmentContent, copyAttachment, deleteOutboxMessage, fetchEmailBody, flushOutbox, loadAccentColor, loadLocale, loadTheme, openAttachment, queueDelayedEmail, saveAttachment } from '$lib/data/dataService';
-  import { sendDelay, loadSendDelay } from '$lib/sendDelay.svelte';
+  import { attachmentContent, copyAttachment, deleteOutboxMessage, rescheduleOutboxMessage, fetchEmailBody, flushOutbox, loadAccentColor, loadLocale, loadTheme, openAttachment, queueDelayedEmail, saveAttachment } from '$lib/data/dataService';
+  import { sendDelay, loadSendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
   import { loadBlockedTypes } from '$lib/blockedTypes.svelte';
   import { fireDeleteEmail, fireSendEmail } from '$lib/stores/mailStore.svelte';
   import { applyAccent } from '$lib/theme';
   import { setLocale, detectLocale, t } from '$lib/i18n/index.svelte';
   import { loadRemoteImages } from '$lib/remoteImages.svelte';
   import { contactColour } from '$lib/contactColour';
+  import { initialsOf } from '$lib/initials';
   import { parseMailto } from '$lib/mailto';
   import type { MailWindowRequest } from '$lib/mailWindow';
 
@@ -34,8 +36,7 @@
   function contact(c: { name?: string; email?: string }): Contact {
     const name = c.name ?? '';
     const address = c.email ?? '';
-    const initials = (name || address).split(/\s+/).map((w) => w[0]?.toUpperCase() ?? '').join('').slice(0, 2);
-    return { name, email: address, initials, color: contactColour(address) };
+    return { name, email: address, initials: initialsOf(name, address), color: contactColour(address) };
   }
 
   /** Addresses from the composer's "Name <address>; address" field. */
@@ -89,7 +90,7 @@
     compose = { mode, replyTo: email, draft: null };
   }
 
-  function handleSend(d: { to: string; cc: string; bcc: string; subject: string; body: string; attachments: { name: string; path: string }[] }) {
+  async function handleSend(d: { to: string; cc: string; bcc: string; subject: string; body: string; attachments: { name: string; path: string }[] }) {
     const addresses = (s: string) => recipients(s).map((c) => c.email);
     const replying = compose?.replyTo && request?.kind === 'message' && (compose.mode === 'reply' || compose.mode === 'replyAll');
     const outbound = {
@@ -97,6 +98,7 @@
       attachments: d.attachments.map((a) => ({ name: a.name, path: a.path })),
       replyToEmailId: replying ? compose!.replyTo!.id : null,
     };
+    if (sendDelay.seconds === null) setSendDelay(await askSendDelay());
     const delay = sendDelay.seconds ?? 0;
     if (delay > 0) { void startDelayedSend(outbound, delay); return; }
     fireSendEmail(accountId, outbound);
@@ -127,10 +129,19 @@
     }, 1000);
   }
 
+  // The first send asks for the delay, as the main window does.
+  let sendDelayAsk = $state<((seconds: number) => void) | null>(null);
+  function askSendDelay(): Promise<number> {
+    return new Promise((resolve) => { sendDelayAsk = (s) => { sendDelayAsk = null; resolve(s); }; });
+  }
+
   async function sendDelayedNow() {
-    if (!delayedSend) return;
+    const d = delayedSend;
+    if (!d) return;
     delayedSend = null;
     stopDelayedTimer();
+    // The flush sends only due messages, so the queued one is made due first.
+    await rescheduleOutboxMessage(d.id, 0).catch(() => {});
     await flushOutbox(accountId).catch(() => {});
     win.close();
   }
@@ -163,9 +174,13 @@
     win.close();
   }
 
-  function handleDelete() {
+  // A message already in Deleted Items goes for good, and that is asked first.
+  let confirmDelete = $state(false);
+  function handleDelete(confirmed = false) {
     if (!email || request?.kind !== 'message') return;
-    fireDeleteEmail(accountId, email.id);
+    if (email.folder === 'deleted' && !confirmed) { confirmDelete = true; return; }
+    confirmDelete = false;
+    fireDeleteEmail(accountId, email.id, confirmed);
     win.close();
   }
 
@@ -207,7 +222,7 @@
         <button type="button" class="btn" onclick={() => startCompose('forward')}>{t('compose.forward')}</button>
       {/if}
       {#if request?.kind === 'message'}
-        <button type="button" class="btn" onclick={handleDelete}>{t('common.delete')}</button>
+        <button type="button" class="btn" onclick={() => handleDelete()}>{t('common.delete')}</button>
       {/if}
     </div>
     <ReadingPane
@@ -225,7 +240,40 @@
   {/if}
 </div>
 
+{#if confirmDelete}
+  <FolderModal
+    kind="confirm"
+    title={t('common.delete')}
+    message={t('messageList.deleteForeverConfirm', { count: 1 })}
+    confirmLabel={t('common.delete')}
+    dangerConfirm={true}
+    onSubmit={() => handleDelete(true)}
+    onCancel={() => (confirmDelete = false)}
+  />
+{/if}
+
+{#if sendDelayAsk}
+  <div class="send-delay-overlay" role="presentation"></div>
+  <div class="send-delay-dialog" role="dialog" aria-modal="true" aria-labelledby="send-delay-title">
+    <h3 id="send-delay-title">{t('sendDelay.askTitle')}</h3>
+    <p>{t('sendDelay.askText')}</p>
+    <div class="send-delay-choices">
+      {#each SEND_DELAY_CHOICES as s (s)}
+        <button class="send-delay-choice" onclick={() => sendDelayAsk?.(s)}>{s === 0 ? t('sendDelay.off') : t('sendDelay.seconds', { seconds: s })}</button>
+      {/each}
+    </div>
+  </div>
+{/if}
+
 <style>
+  .send-delay-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); z-index: 10000; }
+  .send-delay-dialog { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 10001; width: min(420px, calc(100vw - 32px)); background: var(--bg-primary); color: var(--text-primary); border-radius: 8px; padding: 20px; box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3); }
+  .send-delay-dialog h3 { margin: 0 0 8px; font-size: 16px; }
+  .send-delay-dialog p { margin: 0 0 16px; color: var(--text-secondary); font-size: 13px; }
+  .send-delay-choices { display: flex; flex-wrap: wrap; gap: 8px; }
+  .send-delay-choice { padding: 6px 12px; border: 1px solid var(--border-light); border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
+  .send-delay-choice:hover { background: var(--bg-hover, rgba(127, 127, 127, 0.12)); }
+
   .mail-window {
     display: flex;
     flex-direction: column;

@@ -375,10 +375,8 @@ fn parse_ms_autodiscover_pox(xml: &str, domain: &str) -> Result<DiscoveredConfig
 ///   _submission._tcp.{domain}  → SMTP submission (port 587)
 ///   _submissions._tcp.{domain} → SMTP submission over TLS (port 465)
 ///
-/// We resolve these ourselves using a simple TXT/SRV approach via the OS
-/// resolver. Since Rust's std doesn't expose SRV, we shell out to
-/// `nslookup` on Windows or parse `/etc/resolv.conf` on Unix.
-/// For simplicity, we use a quick tokio DNS lookup to test connectivity.
+/// No SRV record is read: each service name is resolved as an A/AAAA host with `tokio::net::lookup_host`,
+/// and a name that resolves is taken as the server, on the service's default port.
 async fn dns_srv_lookup(domain: &str) -> Result<DiscoveredConfig> {
     let mut incoming = Vec::new();
     let mut outgoing = Vec::new();
@@ -504,31 +502,7 @@ async fn probe_common_ports(domain: &str) -> Result<DiscoveredConfig> {
 
 // ── Autoconfig XML parser (Mozilla & domain-hosted) ─────
 
-/// Parse the standard autoconfig XML format used by Mozilla ISPDB
-/// and domain-hosted autoconfig files.
-///
-/// Example structure:
-/// ```xml
-/// <clientConfig version="1.1">
-///   <emailProvider id="gmail.com">
-///     <displayName>Google Mail</displayName>
-///     <incomingServer type="imap">
-///       <hostname>imap.gmail.com</hostname>
-///       <port>993</port>
-///       <socketType>SSL</socketType>
-///       <authentication>OAuth2</authentication>
-///       <username>%EMAILADDRESS%</username>
-///     </incomingServer>
-///     <outgoingServer type="smtp">
-///       <hostname>smtp.gmail.com</hostname>
-///       <port>465</port>
-///       <socketType>SSL</socketType>
-///       <authentication>OAuth2</authentication>
-///       <username>%EMAILADDRESS%</username>
-///     </outgoingServer>
-///   </emailProvider>
-/// </clientConfig>
-/// ```
+/// Parses Mozilla autoconfig XML (ISPDB and domain-hosted config-v1.1.xml).
 fn parse_autoconfig_xml(xml: &str) -> Result<DiscoveredConfig> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
@@ -647,27 +621,6 @@ fn extract_attr(e: &quick_xml::events::BytesStart, name: &str) -> Option<String>
         }
     }
     None
-}
-
-/// Expand a username template: replace %EMAILADDRESS%, %EMAILLOCALPART%, %EMAILDOMAIN%.
-///
-/// Currently unused — `ServerConfig.username_template` is parsed from autoconfig
-/// XML but not yet consumed when converting to `MailServerSettings`. Providers
-/// that default to `%EMAILADDRESS%` (most) work by accident; providers using
-/// `%EMAILLOCALPART%` (e.g. Fastmail variants) will fail login until this is
-/// wired into the settings conversion.
-#[allow(dead_code)]
-pub fn expand_username(template: &str, email: &str) -> String {
-    let (local, domain) = if let Some(at) = email.rfind('@') {
-        (&email[..at], &email[at + 1..])
-    } else {
-        (email, "")
-    };
-
-    template
-        .replace("%EMAILADDRESS%", email)
-        .replace("%EMAILLOCALPART%", local)
-        .replace("%EMAILDOMAIN%", domain)
 }
 
 #[cfg(test)]

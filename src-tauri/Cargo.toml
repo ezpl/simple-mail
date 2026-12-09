@@ -55,9 +55,6 @@ quick-xml = { version = "0.37", features = ["serialize"] }
 # iCalendar parsing
 ical = "0.11"
 
-# vCard parsing
-vcard_parser = "0.2"
-
 # Allocator. glibc gives every thread its own 64 MB heap and keeps it once it has
 # grown, so the IMAP fetch and body-download batches — which run across the tokio
 # pool for the life of the session — ratchet resident memory up and never give it
@@ -82,7 +79,6 @@ encoding_rs = "0.8"
 
 # Embedded DAV server
 axum = "0.8"
-tower-http = { version = "0.7", features = ["cors"] }
 tauri-plugin-single-instance = "2.5"
 tauri-plugin-window-state = "2.5"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }

@@ -1,25 +1,5 @@
-/**
- * The record of each pending network operation, which the activity toast
- * describes.
- *
- * An entry is added when a fire-and-forget operation starts and released when
- * its backend echo arrives. An echo that never comes — a missed emit, a
- * force-ended session, an operation that dies past every retry — would leave
- * its entry pending for good.
- *
- * Backend operations are bounded (IMAP connect 30s, SMTP 60s), so a genuine
- * op resolves — success or failure — well within a few minutes. This
- * watchdog is the backstop for the echo going missing regardless: it expires
- * increments that outlive any legitimate operation, oldest first. A late echo
- * after expiry is harmless — `dec` floors at zero and the stores guard their
- * own decrements by key.
- *
- * Each increment records what the operation is — which server it talks to,
- * in which direction, for which account — and hands back a token. Decrement
- * with the token and exactly that entry is released; without one, the oldest
- * is, which keeps the number pending right but can mislabel what remains. Every caller
- * in the app passes its token.
- */
+// Pending network operations for the activity toast; an entry is released by its echo's token,
+// or expired by the watchdog when the echo never comes.
 
 /** What an operation is doing, from the user's point of view. `local` is a
  *  database write that never leaves the machine; it is recorded but is not

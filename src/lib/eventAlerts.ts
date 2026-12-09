@@ -8,7 +8,7 @@
 
 import type { CalendarEvent } from '$lib/types';
 import { formatTime } from '$lib/utils';
-import { occurrenceInZone } from '$lib/calendarTime';
+import { occurrenceOn } from '$lib/calendarTime';
 
 interface AlertEntry {
   eventId: string;       // base event id
@@ -107,7 +107,6 @@ function scheduleNext() {
   timerId = setTimeout(() => {
     timerId = null;
     fireAlert(next);
-    // Remove fired entry and schedule next
     queue.shift();
     firedKeys.add(next.instanceKey);
     scheduleNext();
@@ -130,71 +129,17 @@ function formatDateKey(d: Date): string {
   return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}T${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}${String(d.getSeconds()).padStart(2, '0')}`;
 }
 
-/** Expand recurring event into concrete instances within [startMs, endMs]. */
+/** Concrete instances of a recurring event whose alert falls after `startMs` and that start by `endMs`. */
 function expandRecurringInstances(event: CalendarEvent, startMs: number, endMs: number): { start: Date; end: Date }[] {
-  const rec = event.recurrence;
-  if (!rec) return [];
-
-  const base = event.start;
-  const baseDate = new Date(base.getFullYear(), base.getMonth(), base.getDate());
   const duration = event.end.getTime() - event.start.getTime();
-  const results: { start: Date; end: Date }[] = [];
-
-  // Determine the end boundary
-  let recEnd = endMs;
-  if (rec.endDate) {
-    const [ey, em, ed] = rec.endDate.split('-').map(Number);
-    const endDateMs = new Date(ey, em - 1, ed, 23, 59, 59).getTime();
-    if (endDateMs < recEnd) recEnd = endDateMs;
-  }
-
-  // Include alert lead time in the scan window
   const alertLead = (event.alertMinutes ?? 0) * 60000;
-  const scanStart = new Date(startMs - alertLead);
-  const scanEnd = new Date(recEnd);
-
-  // Iterate through potential dates
-  const cursor = new Date(baseDate);
-  const maxIterations = 400; // safety limit
-  let iterations = 0;
-
-  while (cursor.getTime() <= scanEnd.getTime() && iterations < maxIterations) {
-    iterations++;
-    const curDate = new Date(cursor);
-
-    if (curDate.getTime() >= baseDate.getTime()) {
-      // Check exception dates
-      const dateStr = `${curDate.getFullYear()}-${String(curDate.getMonth() + 1).padStart(2, '0')}-${String(curDate.getDate()).padStart(2, '0')}`;
-      const excluded = rec.exdates?.includes(dateStr);
-
-      if (!excluded) {
-        const local = new Date(curDate);
-        local.setHours(base.getHours(), base.getMinutes(), base.getSeconds(), 0);
-        const instStart = event.isAllDay ? local : occurrenceInZone(local, base, event.sourceTzid);
-        const alertTime = instStart.getTime() - alertLead;
-
-        if (alertTime > startMs && instStart.getTime() <= recEnd) {
-          results.push({ start: instStart, end: new Date(instStart.getTime() + duration) });
-        }
-      }
-    }
-
-    // Advance cursor
-    switch (rec.freq) {
-      case 'daily':
-        cursor.setDate(cursor.getDate() + rec.interval);
-        break;
-      case 'weekly':
-        cursor.setDate(cursor.getDate() + rec.interval * 7);
-        break;
-      case 'monthly':
-        cursor.setMonth(cursor.getMonth() + rec.interval);
-        break;
-      case 'yearly':
-        cursor.setFullYear(cursor.getFullYear() + rec.interval);
-        break;
+  const results: { start: Date; end: Date }[] = [];
+  const first = new Date(startMs - alertLead);
+  for (let day = new Date(first.getFullYear(), first.getMonth(), first.getDate()); day.getTime() <= endMs; day.setDate(day.getDate() + 1)) {
+    const instStart = occurrenceOn(event, day);
+    if (instStart && instStart.getTime() - alertLead > startMs && instStart.getTime() <= endMs) {
+      results.push({ start: instStart, end: new Date(instStart.getTime() + duration) });
     }
   }
-
   return results;
 }

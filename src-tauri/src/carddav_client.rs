@@ -12,6 +12,7 @@ use quick_xml::events::Event as XmlEvent;
 use quick_xml::reader::Reader;
 use reqwest::Client;
 use serde::Serialize;
+use crate::caldav_client::{build_client, local_name, parse_etag_report, parse_single_href_prop, resolve_url, same_origin};
 
 // ── Public types ────────────────────────────────────────
 
@@ -48,9 +49,7 @@ pub struct ParsedContact {
     /// NOTE, unescaped.
     pub notes: Option<String>,
     /// Every property this app does not model (X-*, CATEGORIES, custom fields from
-    /// other clients), kept verbatim as unfolded lines and written back on save.
-    /// Without this a save from here silently stripped them from the server copy;
-    /// observed 2026-09-05 with the agent cards' X-SMS-ADDRESS/X-AGENT-* fields.
+    /// other clients), kept verbatim as unfolded lines and written back on save, so a save never strips them.
     pub extra_props: Vec<String>,
     pub resource_url: String,
     pub etag: String,
@@ -99,14 +98,6 @@ pub struct ContactAddress {
 
 // ── HTTP helpers ────────────────────────────────────────
 
-fn build_client() -> Result<Client> {
-    Client::builder()
-        .danger_accept_invalid_certs(false)
-        .user_agent(crate::identity::http_user_agent())
-        .build()
-        .context("Failed to build HTTP client")
-}
-
 /// A contact's PHOTO given as a URL, fetched only over https from the address book's own host,
 /// with the address book's login; never from anywhere else. The bytes are decoded by the caller.
 pub async fn download_photo(url: &str, book_url: &str, username: &str, password: &str) -> Option<Vec<u8>> {
@@ -133,7 +124,7 @@ pub async fn download_photo(url: &str, book_url: &str, username: &str, password:
 }
 // ── Address book discovery ──────────────────────────────
 
-/// Discover CardDAV address books using the RFC 6764 / RFC 6352 three-step flow:
+/// Discover CardDAV address books using the RFC 6764 / RFC 6352 four-step flow:
 /// 1. HEAD /.well-known/carddav → follow redirect to context path
 /// 2. PROPFIND Depth:0          → current-user-principal
 /// 3. PROPFIND Depth:0          → addressbook-home-set
@@ -213,8 +204,8 @@ async fn find_carddav_principal(base_url: &str, username: &str, password: &str) 
 
     let well_known = format!("{}/.well-known/carddav", base_url.trim_end_matches('/'));
     let context_url = match client.head(&well_known).header("Authorization", &auth).send().await {
-        Ok(r) => r.url().to_string(),
-        Err(_) => base_url.to_string(),
+        Ok(r) if same_origin(r.url().as_str(), base_url) => r.url().to_string(),
+        _ => base_url.to_string(),
     };
 
     let body = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -309,37 +300,6 @@ async fn list_addressbook_collections(home_url: &str, username: &str, password: 
     parse_addressbook_propfind(&body, home_url)
 }
 
-fn parse_single_href_prop(xml: &str, prop_name: &str) -> Option<String> {
-    let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
-    let mut in_target = false;
-    let mut in_href = false;
-    let mut buf = Vec::new();
-
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(XmlEvent::Start(ref e)) | Ok(XmlEvent::Empty(ref e)) => {
-                let local = local_name(e.name().as_ref());
-                if local == prop_name { in_target = true; }
-                else if in_target && local == "href" { in_href = true; }
-            }
-            Ok(XmlEvent::Text(ref e)) if in_href => {
-                let text = e.unescape().unwrap_or_default().to_string();
-                if !text.trim().is_empty() { return Some(text.trim().to_string()); }
-            }
-            Ok(XmlEvent::End(ref e)) => {
-                let local = local_name(e.name().as_ref());
-                if local == prop_name { in_target = false; }
-                else if local == "href" { in_href = false; }
-            }
-            Ok(XmlEvent::Eof) | Err(_) => break,
-            _ => {}
-        }
-        buf.clear();
-    }
-    None
-}
-
 /// Parse PROPFIND multistatus to extract address book collections.
 fn parse_addressbook_propfind(xml: &str, base_url: &str) -> Result<Vec<AddressBookInfo>> {
     let mut books = Vec::new();
@@ -383,12 +343,7 @@ fn parse_addressbook_propfind(xml: &str, base_url: &str) -> Result<Vec<AddressBo
                         in_privilege_set = true;
                         saw_privilege_set = true;
                     }
-                    // RFC 3744 privileges. `all` aggregates everything and `write`
-                    // aggregates write-content + write-properties + bind + unbind, so a
-                    // server may grant `write` without ever spelling out `bind` --
-                    // Radicale does exactly that, and requiring a literal `bind` made
-                    // every Radicale address book read-only (2026-08-30). privateemail
-                    // lists `bind` explicitly, which is why this passed there.
+                    // RFC 3744: `all` and `write` include `bind`, and Radicale grants `write` without spelling `bind` out.
                     "all" if in_privilege_set => { has_write_privilege = true; has_bind_privilege = true; }
                     "write" if in_privilege_set => { has_write_privilege = true; has_bind_privilege = true; }
                     "write-content" if in_privilege_set => has_write_privilege = true,
@@ -489,7 +444,6 @@ pub async fn sync_address_book(
     let body = response.text().await?;
     let server_etags = parse_etag_report(&body, book_url)?;
 
-    // Build known map from provided etags
     let known_map: std::collections::HashMap<String, (String, String)> = known_etags
         .iter()
         .map(|(url, etag, cid)| (url.clone(), (etag.clone(), cid.clone())))
@@ -520,7 +474,6 @@ pub async fn sync_address_book(
         .cloned()
         .collect();
 
-    // Fetch changed/new
     let mut new_contacts = Vec::new();
     let mut updated_contacts = Vec::new();
 
@@ -611,8 +564,7 @@ fn parse_vcard(vcard_data: &str, resource_url: &str, etag: &str) -> Option<Parse
     let mut notes_raw: Option<String> = None;
     let mut extra_props: Vec<String> = Vec::new();
 
-    // Simple line-by-line vCard parser since vcard_parser may fail on
-    // non-standard cards. We handle the most common properties.
+    // Line by line, so a non-standard card still yields its common properties.
     for line in unfold_vcard_lines(vcard_data) {
         let line = line.trim();
         if line.is_empty() { continue; }
@@ -983,11 +935,7 @@ pub async fn delete_contact(
     Ok(())
 }
 
-/// Build a vCard 3.0 string from our contact model.
-/// RFC 6350 §3.4 text escaping. Every free-text value goes through this: an
-/// unescaped comma in `ORG:Values Based Psychiatry, LLC` made Radicale reject
-/// the whole card (400, "'list' object has no attribute 'replace'") on
-/// 2026-08-30 -- vobject reads a bare comma as a list separator.
+/// RFC 6350 §3.4 text escaping for every free-text value: Radicale rejects a whole card with a bare comma.
 fn esc(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace(';', "\\;")
@@ -996,6 +944,7 @@ fn esc(s: &str) -> String {
         .replace('\n', "\\n")
 }
 
+/// Build a vCard 3.0 string from the contact model.
 fn build_vcard(contact: &ParsedContact) -> String {
     let mut vcard = String::from("BEGIN:VCARD\r\nVERSION:3.0\r\n");
     vcard.push_str(&format!("UID:{}\r\n", contact.uid));
@@ -1085,55 +1034,6 @@ fn build_vcard(contact: &ParsedContact) -> String {
 
 // ── XML response parsers ────────────────────────────────
 
-fn parse_etag_report(xml: &str, base_url: &str) -> Result<Vec<(String, String)>> {
-    let mut results = Vec::new();
-    let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
-
-    let mut in_response = false;
-    let mut current_href = String::new();
-    let mut current_etag = String::new();
-    let mut current_tag = String::new();
-    let mut buf = Vec::new();
-
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(XmlEvent::Start(ref e)) => {
-                let local = local_name(e.name().as_ref());
-                current_tag = local.clone();
-                if local == "response" {
-                    in_response = true;
-                    current_href.clear();
-                    current_etag.clear();
-                }
-            }
-            Ok(XmlEvent::Text(ref e)) if in_response => {
-                let text = e.unescape().unwrap_or_default().to_string();
-                match current_tag.as_str() {
-                    "href" => current_href = text,
-                    "getetag" => current_etag = text.trim_matches('"').to_string(),
-                    _ => {}
-                }
-            }
-            Ok(XmlEvent::End(ref e)) => {
-                if local_name(e.name().as_ref()) == "response" && in_response {
-                    if !current_href.is_empty() && !current_etag.is_empty() {
-                        let url = resolve_url(base_url, &current_href);
-                        results.push((url, current_etag.clone()));
-                    }
-                    in_response = false;
-                }
-            }
-            Ok(XmlEvent::Eof) => break,
-            Err(_) => break,
-            _ => {}
-        }
-        buf.clear();
-    }
-
-    Ok(results)
-}
-
 fn parse_contact_multiget_response(xml: &str, base_url: &str) -> Result<Vec<ParsedContact>> {
     let mut contacts = Vec::new();
     let mut reader = Reader::from_str(xml);
@@ -1219,23 +1119,6 @@ fn slugify(name: &str) -> String {
 
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
-
-fn local_name(name: &[u8]) -> String {
-    let s = String::from_utf8_lossy(name).to_string();
-    s.rsplit(':').next().unwrap_or(&s).to_string()
-}
-
-fn resolve_url(base_url: &str, href: &str) -> String {
-    if href.starts_with("http://") || href.starts_with("https://") {
-        return href.to_string();
-    }
-    if let Ok(base) = url::Url::parse(base_url) {
-        if let Ok(resolved) = base.join(href) {
-            return resolved.to_string();
-        }
-    }
-    format!("{}{}", base_url.trim_end_matches('/'), href)
 }
 
 /// Test CardDAV connection.

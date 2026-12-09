@@ -19,7 +19,8 @@ const PER_PC_SETTINGS: &[&str] = &[
     "schema_version", "storage_quota_bytes", "passwords_encrypted", "cid_bodies_cleared",
     "calendar_refetched_for_organiser", "attachment_rows_relisted", "contacts_multivalue_migrated",
     "gmail_all_mail_repaired", "spacer_previews_cleared", "labels_unescape_normalized", "preview_line_breaks_spaced",
-    "logins_extracted", "placeholder_calendars_dropped", "winmail_bodies_cleared", "lastAccountId", "lastFolder",
+    "logins_extracted", "placeholder_calendars_dropped", "winmail_bodies_cleared", "auth_results_receiving_side",
+    "lastAccountId", "lastFolder",
     "tasks.selectedList", "tasks.showCompleted",
     // Whole-window zoom depends on this PC's screen; message-text zoom travels.
     "windowZoom",
@@ -753,9 +754,13 @@ async fn run_profile(db: &Arc<Mutex<Connection>>, profile: &str) -> Result<bool,
     let (_, _, blobs) = read_folder(&mut session, true).await?;
     let mine: Vec<&Blob> = blobs.iter().filter(|b| doc::profile_of(&b.bytes).ok().as_deref() == Some(profile)).collect();
     let mut remote = Vec::new();
+    let mut read: Vec<u32> = Vec::new();
     for b in &mine {
         match doc::open(&b.bytes, &key) {
-            Ok(d) => remote.push(d.records),
+            Ok(d) => {
+                remote.push(d.records);
+                read.push(b.uid);
+            }
             Err(e) => log::warn!("settings sync: copy {} of profile {} unreadable: {}", b.uid, profile, e),
         }
     }
@@ -772,15 +777,8 @@ async fn run_profile(db: &Arc<Mutex<Connection>>, profile: &str) -> Result<bool,
         imap_client::append_to_mailbox(&mut session, FOLDER, &message(&address, profile, &file), "(\\Seen)")
             .await
             .map_err(|e| format!("{e:#}"))?;
-        let read: Vec<String> = mine.iter().map(|b| b.uid.to_string()).collect();
-        if !read.is_empty() {
-            let set = read.join(",");
-            session.select(FOLDER).await.map_err(s)?;
-            session.uid_store(&set, "+FLAGS (\\Deleted)").await.map_err(s)?.try_collect::<Vec<_>>().await.map_err(s)?;
-            if session.uid_expunge(&set).await.map(|st| drop(st)).is_err() {
-                session.expunge().await.map_err(s)?.try_collect::<Vec<_>>().await.map_err(s)?;
-            }
-        }
+        // Only the copies that opened are deleted; an unreadable one stays for a build that can read it.
+        imap_client::delete_messages(&mut session, FOLDER, &read).await.map_err(|e| format!("{e:#}"))?;
     }
     let after = session.status(FOLDER, "(UIDNEXT UIDVALIDITY)").await.map_err(s)?;
     let _ = session.logout().await;
@@ -910,6 +908,7 @@ pub async fn settings_sync_import(
             }
         }
     }
+    crate::reload_dav_server_users(&state);
     let conn = state.db.lock().map_err(s)?;
     conn.query_row("SELECT name FROM sync_profiles WHERE id = ?1", [&profile], |r| r.get(0)).map_err(s)
 }
@@ -964,6 +963,7 @@ pub async fn settings_sync_discover(
         conn.execute("UPDATE sync_profiles SET carrier_account_id = ?2 WHERE id = ?1", params![profile, carrier]).map_err(s)?;
         opened.push(conn.query_row("SELECT name FROM sync_profiles WHERE id = ?1", [&profile], |r| r.get(0)).map_err(s)?);
     }
+    crate::reload_dav_server_users(&state);
     Ok(opened)
 }
 
@@ -1024,6 +1024,9 @@ pub async fn settings_sync_run(state: tauri::State<'_, AppState>) -> Result<bool
                 }
             }
         }
+    }
+    if any {
+        crate::reload_dav_server_users(&state);
     }
     Ok(any)
 }

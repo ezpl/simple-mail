@@ -87,11 +87,20 @@ fn password_matches(stored: &str, presented: &str) -> bool {
 pub struct DavServerHandle {
     shutdown_tx: watch::Sender<bool>,
     local_addr: SocketAddr,
+    users: Arc<Mutex<HashMap<String, (String, String)>>>,
 }
 
 impl DavServerHandle {
     pub fn addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    /// Re-reads the users after the table changed, so a removed user or old password stops working at once.
+    pub fn reload_users(&self, db: &Arc<Mutex<Connection>>) {
+        let fresh = load_dav_users(db);
+        if let Ok(mut users) = self.users.lock() {
+            *users = fresh;
+        }
     }
 
     pub fn stop(&self) {
@@ -107,12 +116,10 @@ pub async fn start_server(
     db: Arc<Mutex<Connection>>,
     bind_addr: SocketAddr,
 ) -> Result<DavServerHandle, String> {
-    // Load configured users from DB
-    let users = load_dav_users(&db);
-
+    let users = Arc::new(Mutex::new(load_dav_users(&db)));
     let state = DavState {
         db,
-        users: Arc::new(Mutex::new(users)),
+        users: users.clone(),
         auth_limiter: Arc::new(Mutex::new(AuthLimiter::default())),
     };
 
@@ -162,6 +169,7 @@ pub async fn start_server(
     Ok(DavServerHandle {
         shutdown_tx,
         local_addr,
+        users,
     })
 }
 
@@ -174,17 +182,6 @@ fn load_dav_users(db: &Arc<Mutex<Connection>>) -> HashMap<String, (String, Strin
         Ok(c) => c,
         Err(_) => return HashMap::new(),
     };
-
-    // Ensure the table exists
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS dav_server_users (
-            email      TEXT PRIMARY KEY,
-            password   TEXT NOT NULL,
-            account_id TEXT NOT NULL,
-            FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
-        );"
-    ).ok();
-
     let mut map = HashMap::new();
     if let Ok(mut stmt) = conn.prepare("SELECT email, password, account_id FROM dav_server_users") {
         let rows = stmt.query_map([], |row| {
@@ -551,23 +548,20 @@ fn carddav_get(contact_id: &str, account_id: &str, state: &DavState) -> Response
 }
 
 fn carddav_put(contact_id: &str, account_id: &str, state: &DavState, vcard_body: &str) -> Response {
-    // Parse the incoming vCard
     let parsed = match carddav_client::parse_vcard_public(vcard_body, "", "") {
         Some(c) => c,
         None => return StatusCode::BAD_REQUEST.into_response(),
     };
 
     let conn = state.db.lock().unwrap();
+    let login = login_id(&conn, account_id);
+    let account_id = login.as_str();
 
-    // Check if contact already exists
-    let exists: bool = conn
-        .query_row(
-            "SELECT COUNT(*) FROM contacts WHERE id = ?1 AND account_id = ?2",
-            rusqlite::params![contact_id, account_id],
-            |row| row.get::<_, i32>(0),
-        )
-        .unwrap_or(0)
-        > 0;
+    // An id held by another login is refused before any row, children included, is written.
+    let exists = match owner_of(&conn, "contacts", contact_id) {
+        Some(owner) if owner != account_id => return StatusCode::CONFLICT.into_response(),
+        owner => owner.is_some(),
+    };
 
     let email = parsed.emails.first().map(|e| e.email.as_str()).unwrap_or("");
     let phone = parsed.phones.iter().find(|p| p.label == "work" || p.label == "other")
@@ -621,6 +615,7 @@ fn carddav_put(contact_id: &str, account_id: &str, state: &DavState, vcard_body:
 
 fn carddav_delete(contact_id: &str, account_id: &str, state: &DavState) -> Response {
     let conn = state.db.lock().unwrap();
+    let account_id = &login_id(&conn, account_id);
     let deleted = conn
         .execute(
             "DELETE FROM contacts WHERE id = ?1 AND account_id = ?2",
@@ -833,32 +828,28 @@ fn caldav_put(event_id: &str, account_id: &str, state: &DavState, ical_body: &st
     };
 
     let conn = state.db.lock().unwrap();
+    let login = login_id(&conn, account_id);
+    let account_id = login.as_str();
 
-    let exists: bool = conn
-        .query_row(
-            "SELECT COUNT(*) FROM calendar_events WHERE id = ?1 AND account_id = ?2",
-            rusqlite::params![event_id, account_id],
-            |row| row.get::<_, i32>(0),
-        )
-        .unwrap_or(0)
-        > 0;
+    // An id held by another login is refused before any row, attendees included, is written.
+    let exists = match owner_of(&conn, "calendar_events", event_id) {
+        Some(owner) if owner != account_id => return StatusCode::CONFLICT.into_response(),
+        owner => owner.is_some(),
+    };
 
-    // Get first calendar for color and id, or default
-    let color: String = conn
+    // A new event goes to the default calendar; without any calendar there is nowhere to put it.
+    let calendar: Option<(String, String)> = conn
         .query_row(
-            "SELECT color FROM caldav_collection_state WHERE account_id = ?1 LIMIT 1",
+            "SELECT collection_url, color FROM caldav_collection_state WHERE account_id = ?1 ORDER BY is_default DESC, rowid LIMIT 1",
             rusqlite::params![account_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get::<_, Option<String>>(1)?.unwrap_or_else(|| "#0078d4".to_string()))),
         )
-        .unwrap_or_else(|_| "#0078d4".to_string());
-
-    let calendar_id: String = conn
-        .query_row(
-            "SELECT collection_url FROM caldav_collection_state WHERE account_id = ?1 LIMIT 1",
-            rusqlite::params![account_id],
-            |row| row.get(0),
-        )
-        .unwrap_or_else(|_| "personal".to_string());
+        .ok();
+    let (calendar_id, color) = match calendar {
+        Some(c) => c,
+        None if !exists => return StatusCode::CONFLICT.into_response(),
+        None => (String::new(), String::new()),
+    };
 
     let new_etag = generate_etag();
     // The organiser decides whether a later delete or save mails the attendees.
@@ -874,7 +865,6 @@ fn caldav_put(event_id: &str, account_id: &str, state: &DavState, ical_body: &st
             ],
         ).ok();
 
-        // Update attendees
         conn.execute("DELETE FROM event_attendees WHERE event_id = ?1", rusqlite::params![event_id]).ok();
     } else {
         conn.execute(
@@ -888,7 +878,6 @@ fn caldav_put(event_id: &str, account_id: &str, state: &DavState, ical_body: &st
         ).ok();
     }
 
-    // Insert attendees
     for (name, email, role, partstat) in &parsed.attendees {
         let initials = make_initials(name, email);
         let acolor = make_avatar_color(email);
@@ -909,10 +898,7 @@ fn caldav_put(event_id: &str, account_id: &str, state: &DavState, ical_body: &st
 
 fn caldav_delete(event_id: &str, account_id: &str, state: &DavState) -> Response {
     let conn = state.db.lock().unwrap();
-
-    // Delete attendees first
-    conn.execute("DELETE FROM event_attendees WHERE event_id = ?1", rusqlite::params![event_id]).ok();
-
+    let account_id = &login_id(&conn, account_id);
     let deleted = conn
         .execute(
             "DELETE FROM calendar_events WHERE id = ?1 AND account_id = ?2",
@@ -921,6 +907,7 @@ fn caldav_delete(event_id: &str, account_id: &str, state: &DavState) -> Response
         .unwrap_or(0);
 
     if deleted > 0 {
+        conn.execute("DELETE FROM event_attendees WHERE event_id = ?1", rusqlite::params![event_id]).ok();
         StatusCode::NO_CONTENT.into_response()
     } else {
         StatusCode::NOT_FOUND.into_response()
@@ -929,9 +916,20 @@ fn caldav_delete(event_id: &str, account_id: &str, state: &DavState) -> Response
 
 // ── DB helpers ──────────────────────────────────────────
 
+/// The login an account's DAV resources read and write; synced tables key on it.
+fn login_id(conn: &Connection, account_id: &str) -> String {
+    crate::login::resolve(conn, account_id).map(|l| l.as_str().to_string()).unwrap_or_else(|_| account_id.to_string())
+}
+
+/// The login holding the row with this id; `table` is one of two fixed names, never request input.
+fn owner_of(conn: &Connection, table: &str, id: &str) -> Option<String> {
+    conn.query_row(&format!("SELECT account_id FROM {table} WHERE id = ?1"), [id], |row| row.get(0)).ok()
+}
+
 /// Compute a ctag for the contacts collection (hash of all etags / updated-at timestamps).
 fn compute_contacts_ctag(conn: &Connection, account_id: &str) -> String {
     use std::hash::{Hash, Hasher};
+    let account_id = &login_id(conn, account_id);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
 
     // Hash total count + name+email of all contacts for change detection
@@ -977,6 +975,7 @@ fn compute_contacts_ctag(conn: &Connection, account_id: &str) -> String {
 /// Compute a ctag for the calendar collection.
 fn compute_events_ctag(conn: &Connection, account_id: &str) -> String {
     use std::hash::{Hash, Hasher};
+    let account_id = &login_id(conn, account_id);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
 
     let count: i64 = conn
@@ -1020,6 +1019,7 @@ fn compute_events_ctag(conn: &Connection, account_id: &str) -> String {
 
 /// List all contact IDs + etag for a collection PROPFIND.
 fn list_contact_resources(conn: &Connection, account_id: &str) -> Vec<(String, String)> {
+    let account_id = &login_id(conn, account_id);
     let mut stmt = conn
         .prepare("SELECT id, name, email FROM contacts WHERE account_id = ?1 ORDER BY id")
         .unwrap();
@@ -1038,6 +1038,7 @@ fn list_contact_resources(conn: &Connection, account_id: &str) -> Vec<(String, S
 
 /// List all event IDs + etag for a collection PROPFIND.
 fn list_event_resources(conn: &Connection, account_id: &str) -> Vec<(String, String)> {
+    let account_id = &login_id(conn, account_id);
     let mut stmt = conn
         .prepare("SELECT id, title, start, end FROM calendar_events WHERE account_id = ?1 ORDER BY id")
         .unwrap();

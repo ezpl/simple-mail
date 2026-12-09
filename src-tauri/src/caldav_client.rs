@@ -66,7 +66,15 @@ pub struct ParsedEvent {
 
 // ── HTTP helpers ────────────────────────────────────────
 
-fn build_client() -> Result<Client> {
+/// Whether two URLs share scheme, host and port; credentials are only sent where they do.
+pub(crate) fn same_origin(a: &str, b: &str) -> bool {
+    match (reqwest::Url::parse(a), reqwest::Url::parse(b)) {
+        (Ok(a), Ok(b)) => a.scheme() == b.scheme() && a.host_str() == b.host_str() && a.port_or_known_default() == b.port_or_known_default(),
+        _ => false,
+    }
+}
+
+pub(crate) fn build_client() -> Result<Client> {
     Client::builder()
         .danger_accept_invalid_certs(false)
         .user_agent(crate::identity::http_user_agent())
@@ -127,7 +135,7 @@ fn ctag_activity_score(ctag: &str) -> u8 {
     2
 }
 
-/// Discover CalDAV calendars using the RFC 6764 / RFC 4791 three-step flow:
+/// Discover CalDAV calendars using the RFC 6764 / RFC 4791 four-step flow:
 /// 1. HEAD /.well-known/caldav  → follow redirect to find the context path
 /// 2. PROPFIND Depth:0          → current-user-principal
 /// 3. PROPFIND Depth:0          → calendar-home-set
@@ -177,8 +185,8 @@ async fn find_caldav_principal(base_url: &str, username: &str, password: &str) -
     // HEAD /.well-known/caldav — reqwest follows 301/302 redirects and returns the final URL.
     let well_known = format!("{}/.well-known/caldav", base_url.trim_end_matches('/'));
     let context_url = match client.head(&well_known).header("Authorization", &auth).send().await {
-        Ok(r) => r.url().to_string(),
-        Err(_) => base_url.to_string(),
+        Ok(r) if same_origin(r.url().as_str(), base_url) => r.url().to_string(),
+        _ => base_url.to_string(),
     };
 
     // PROPFIND Depth:0 for current-user-principal
@@ -535,7 +543,6 @@ async fn fetch_events_multiget(
     let client = build_client()?;
     let auth = crate::google_oauth::dav_authorisation(calendar_url, username, password).await?;
 
-    // Build href list for multiget
     let hrefs: String = resource_urls
         .iter()
         .map(|u| format!("<d:href>{}</d:href>", u))
@@ -616,7 +623,6 @@ pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec
             let mut duration: Option<i32> = None;
             let mut malformed: Option<String> = None;
 
-            // Parse VALARM from alarms sub-components
             for alarm in &event.alarms {
                 for prop in &alarm.properties {
                     if prop.name == "TRIGGER" {
@@ -1051,7 +1057,7 @@ fn normalize_ical_date(val: &str) -> Option<String> {
 
 // ── XML response parsers ────────────────────────────────
 
-fn parse_etag_report(xml: &str, base_url: &str) -> Result<Vec<(String, String)>> {
+pub(crate) fn parse_etag_report(xml: &str, base_url: &str) -> Result<Vec<(String, String)>> {
     let mut results = Vec::new();
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
@@ -1198,7 +1204,6 @@ pub async fn put_ical(resource_url: &str, username: &str, password: &str, ical: 
         bail!("CalDAV PUT returned {}", response.status());
     }
 
-    // Return the new etag from the response
     let new_etag = response
         .headers()
         .get("etag")
@@ -1499,7 +1504,7 @@ fn compact_ical_datetime(s: &str) -> String {
 // ── Utilities ───────────────────────────────────────────
 
 /// Get the local name from a potentially namespaced XML tag.
-fn local_name(name: &[u8]) -> String {
+pub(crate) fn local_name(name: &[u8]) -> String {
     let s = String::from_utf8_lossy(name).to_string();
     s.rsplit(':').next().unwrap_or(&s).to_string()
 }
@@ -1557,7 +1562,7 @@ fn normalize_color(color: &str) -> String {
         return "#0078d4".to_string();
     }
     // Strip alpha channel if present (#RRGGBBAA → #RRGGBB)
-    if c.len() == 9 && c.starts_with('#') {
+    if c.len() == 9 && c.starts_with('#') && c.is_ascii() {
         return c[..7].to_string();
     }
     c.to_string()

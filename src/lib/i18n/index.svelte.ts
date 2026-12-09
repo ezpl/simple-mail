@@ -65,6 +65,8 @@ export function locale(): string {
 export function setLocale(code: string) {
   if (LOCALES[code]) {
     currentLocale = code;
+    // The English texts are British English.
+    if (typeof document !== 'undefined') document.documentElement.lang = code === 'en' ? 'en-GB' : code;
   }
 }
 

@@ -367,6 +367,8 @@ pub struct AppState {
     pub syncing_logins: Mutex<std::collections::HashSet<String>>,
     /// Cancellation tokens for the per-login Inbox IDLE watchers (see inbox_idle).
     pub inbox_watchers: Mutex<std::collections::HashMap<String, tokio_util::sync::CancellationToken>>,
+    /// Accounts whose stuck 'sending' rows were reconciled in this process; only the first flush may do it.
+    pub reconciled_outboxes: Mutex<std::collections::HashSet<String>>,
 }
 
 impl AppState {
@@ -615,9 +617,8 @@ fn remove_decision_key(app: tauri::AppHandle, state: tauri::State<'_, AppState>)
     Ok(())
 }
 
-/// Send a tiny prompt to verify the configured endpoint is reachable and
-/// returns a completion. If the supplied config omits the API key (masked in
-/// the UI), the stored key is used.
+/// Send a tiny prompt to verify the configured endpoint is reachable and returns a completion. A masked (empty)
+/// key falls back to the stored one only while the host is unchanged.
 #[tauri::command]
 async fn test_ai_config(
     state: tauri::State<'_, AppState>,
@@ -626,7 +627,7 @@ async fn test_ai_config(
     let mut cfg = config;
     if cfg.api_key.is_empty() {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-        cfg.api_key = ai_config::load_ai_config(&conn).map_err(|e| e.to_string())?.api_key;
+        cfg.api_key = ai_config::stored_keys_for(&conn, &cfg).map_err(|e| e.to_string())?.0;
     }
     let client = llm_client::HttpLlmClient::new(&cfg.base_url, &cfg.api_key)?;
     let messages = [
@@ -654,7 +655,7 @@ async fn test_decision_config(
     let mut cfg = config;
     if cfg.decision_api_key.is_empty() {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-        cfg.decision_api_key = ai_config::load_ai_config(&conn).map_err(|e| e.to_string())?.decision_api_key;
+        cfg.decision_api_key = ai_config::stored_keys_for(&conn, &cfg).map_err(|e| e.to_string())?.1;
     }
     let client = decision_client::DecisionClient::new(cfg.decision_url(), &cfg.decision_api_key, &cfg.decision_model)?;
     let questions = std::collections::HashMap::from([(
@@ -697,24 +698,8 @@ fn set_account_ai_features(
     Ok(())
 }
 
-/// Manually classify an account's unclassified inbox mail (backfill). Respects
-/// the same `ai_config.enabled` + per-account `junk_filter`/`priority_detect`
-/// gates as the post-sync hook. Returns the number of verdicts applied. Also
-/// reused by the MCP `mail.classify` tool (Phase 4).
-#[tauri::command]
-async fn classify_inbox(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    account_id: String,
-) -> Result<usize, String> {
-    let db = state.db.clone();
-    ai_service::classify_new_mail(&db, &app, &account_id).await
-}
-
-/// Generate an AI reply draft for an email. Runs reference retrieval + drafting,
-/// then emits `mail:draft-generated`, which the frontend turns into an open
-/// composer. Awaits the generation so the caller can surface errors / a loading
-/// state. Reused by the MCP `mail.draft` tool (Phase 4).
+/// Generate an AI reply draft for an email and emit `mail:draft-generated`, which opens a composer.
+/// Awaited, so the caller can show errors and a loading state.
 #[tauri::command]
 async fn ai_draft_reply(
     app: tauri::AppHandle,
@@ -1210,14 +1195,6 @@ fn load_account(conn: &Connection, id: &str) -> Option<Account> {
 }
 
 fn load_dav_users(conn: &Connection) -> Vec<(String, String)> {
-    let _ = conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS dav_server_users (
-            email      TEXT PRIMARY KEY,
-            password   TEXT NOT NULL,
-            account_id TEXT NOT NULL,
-            FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
-        );"
-    );
     let Ok(mut stmt) = conn.prepare("SELECT email, account_id FROM dav_server_users ORDER BY email") else {
         return Vec::new();
     };
@@ -1579,69 +1556,7 @@ fn update_email_read(
     email_id: String,
     is_read: bool,
 ) -> Result<(), String> {
-    {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        conn.execute(
-            "UPDATE emails SET is_read = ?2 WHERE id = ?1",
-            rusqlite::params![email_id, is_read as i32],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-
-    let (uid, folder, settings) = {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        let uid_folder: Option<(u32, String)> = conn.query_row(
-            "SELECT m.uid, m.folder FROM imap_uid_map m WHERE m.email_id = ?1",
-            rusqlite::params![email_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).ok();
-        let settings = sync_state::load_mail_settings(&conn, &login::resolve(&conn, &account_id).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-        (uid_folder.as_ref().map(|(u, _)| *u), uid_folder.map(|(_, f)| f), settings)
-    };
-
-    let seq = state.next_seq();
-    let db_arc = state.db.clone();
-
-    tauri::async_runtime::spawn(async move {
-        let mut applied = is_read;
-        if let (Some(uid), Some(folder), Some(settings)) = (uid, folder, settings) {
-            let outcome = async {
-                let mut session = imap_client::connect(&settings).await?;
-                let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
-                let imap_folder = remote_folders.iter()
-                    .find(|(_, mapped)| *mapped == folder)
-                    .map(|(name, _)| name.clone());
-                if let Some(imap_folder) = imap_folder {
-                    let flags = &[async_imap::types::Flag::Seen];
-                    let res = if is_read {
-                        imap_client::set_flags(&mut session, &imap_folder, &[uid], flags).await
-                    } else {
-                        imap_client::remove_flags(&mut session, &imap_folder, &[uid], flags).await
-                    };
-                    let _ = session.logout().await;
-                    res
-                } else {
-                    let _ = session.logout().await;
-                    Ok(())
-                }
-            }.await;
-
-            if let Err(e) = outcome {
-                log::error!("IMAP \\Seen sync failed for UID {}: {}", uid, e);
-                applied = !is_read;
-                if let Ok(conn) = db_arc.lock() {
-                    let _ = conn.execute(
-                        "UPDATE emails SET is_read = ?2 WHERE id = ?1",
-                        rusqlite::params![email_id, applied as i32],
-                    );
-                }
-            }
-        }
-        events::emit_email_flag_changed(&app, &account_id, &email_id, "read", applied, seq);
-    });
-
-    Ok(())
+    update_email_flag(app, &state, account_id, email_id, is_read, async_imap::types::Flag::Seen, "is_read", "read", None)
 }
 
 #[tauri::command]
@@ -1652,76 +1567,7 @@ fn update_email_starred(
     email_id: String,
     is_starred: bool,
 ) -> Result<(), String> {
-    // 1. Apply to local DB synchronously so any concurrent read sees the new
-    //    value before this command returns.
-    {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        conn.execute(
-            "UPDATE emails SET is_starred = ?2 WHERE id = ?1",
-            rusqlite::params![email_id, is_starred as i32],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-
-    // 2. Snapshot the IMAP coordinates before releasing the lock.
-    let (uid, folder, settings) = {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        let uid_folder: Option<(u32, String)> = conn.query_row(
-            "SELECT m.uid, m.folder FROM imap_uid_map m WHERE m.email_id = ?1",
-            rusqlite::params![email_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).ok();
-        let settings = sync_state::load_mail_settings(&conn, &login::resolve(&conn, &account_id).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-        (uid_folder.as_ref().map(|(u, _)| *u), uid_folder.map(|(_, f)| f), settings)
-    };
-
-    // 3. Stamp the success-case seq up front so the echo carries the same
-    //    sequence regardless of how long the IMAP call takes.
-    let seq = state.next_seq();
-    let db_arc = state.db.clone();
-
-    // 4. Background the IMAP round trip + echo emit. The command returns now.
-    tauri::async_runtime::spawn(async move {
-        let mut applied = is_starred;
-        if let (Some(uid), Some(folder), Some(settings)) = (uid, folder, settings) {
-            let outcome = async {
-                let mut session = imap_client::connect(&settings).await?;
-                let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
-                let imap_folder = remote_folders.iter()
-                    .find(|(_, mapped)| *mapped == folder)
-                    .map(|(name, _)| name.clone());
-                if let Some(imap_folder) = imap_folder {
-                    let flags = &[async_imap::types::Flag::Flagged];
-                    let res = if is_starred {
-                        imap_client::set_flags(&mut session, &imap_folder, &[uid], flags).await
-                    } else {
-                        imap_client::remove_flags(&mut session, &imap_folder, &[uid], flags).await
-                    };
-                    let _ = session.logout().await;
-                    res
-                } else {
-                    let _ = session.logout().await;
-                    Ok(())
-                }
-            }.await;
-
-            if let Err(e) = outcome {
-                log::error!("IMAP \\Flagged sync failed for UID {}: {}", uid, e);
-                applied = !is_starred;
-                // Roll back the local DB so it matches authoritative server state.
-                if let Ok(conn) = db_arc.lock() {
-                    let _ = conn.execute(
-                        "UPDATE emails SET is_starred = ?2 WHERE id = ?1",
-                        rusqlite::params![email_id, applied as i32],
-                    );
-                }
-            }
-        }
-        events::emit_email_flag_changed(&app, &account_id, &email_id, "starred", applied, seq);
-    });
-
-    Ok(())
+    update_email_flag(app, &state, account_id, email_id, is_starred, async_imap::types::Flag::Flagged, "is_starred", "starred", None)
 }
 
 #[tauri::command]
@@ -1732,29 +1578,42 @@ fn update_email_replied(
     email_id: String,
     is_replied: bool,
 ) -> Result<(), String> {
-    // Snapshot the prior replied_at so a rollback can restore it without
-    // losing the original "Replied 3 days ago" timestamp.
+    // A rollback restores the earlier replied_at, so "Replied 3 days ago" survives a refused flag.
     let prev_replied_at: Option<String> = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-        conn.query_row(
-            "SELECT replied_at FROM emails WHERE id = ?1",
-            rusqlite::params![email_id],
-            |row| row.get(0),
-        ).ok().flatten()
+        conn.query_row("SELECT replied_at FROM emails WHERE id = ?1", rusqlite::params![email_id], |row| row.get(0))
+            .ok()
+            .flatten()
     };
+    let now = is_replied.then(|| chrono::Utc::now().to_rfc3339());
+    let replied_at = Some((now, prev_replied_at));
+    update_email_flag(app, &state, account_id, email_id, is_replied, async_imap::types::Flag::Answered, "is_replied", "replied", replied_at)
+}
 
-    {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        let now = chrono::Utc::now().to_rfc3339();
-        conn.execute(
-            "UPDATE emails SET is_replied = ?2, replied_at = ?3 WHERE id = ?1",
-            rusqlite::params![email_id, is_replied as i32, if is_replied { Some(now) } else { None }],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-
+/// One flag of one message: the local row at once, then the server in the background. A refusal on the server puts
+/// the row back and the echo carries the value that holds. `replied_at` is (value now, value on rollback).
+#[allow(clippy::too_many_arguments)]
+fn update_email_flag(
+    app: tauri::AppHandle,
+    state: &AppState,
+    account_id: String,
+    email_id: String,
+    on: bool,
+    flag: async_imap::types::Flag<'static>,
+    column: &'static str,
+    field: &'static str,
+    replied_at: Option<(Option<String>, Option<String>)>,
+) -> Result<(), String> {
+    let write = move |conn: &Connection, id: &str, value: bool, at: Option<&Option<String>>| match at {
+        Some(at) => conn.execute(
+            &format!("UPDATE emails SET {column} = ?2, replied_at = ?3 WHERE id = ?1"),
+            rusqlite::params![id, value as i32, at],
+        ),
+        None => conn.execute(&format!("UPDATE emails SET {column} = ?2 WHERE id = ?1"), rusqlite::params![id, value as i32]),
+    };
     let (uid, folder, settings) = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
+        write(&conn, &email_id, on, replied_at.as_ref().map(|(now, _)| now)).map_err(|e| e.to_string())?;
         let uid_folder: Option<(u32, String)> = conn.query_row(
             "SELECT m.uid, m.folder FROM imap_uid_map m WHERE m.email_id = ?1",
             rusqlite::params![email_id],
@@ -1765,47 +1624,22 @@ fn update_email_replied(
         (uid_folder.as_ref().map(|(u, _)| *u), uid_folder.map(|(_, f)| f), settings)
     };
 
+    // The seq is stamped now so the echo carries it however long the server takes.
     let seq = state.next_seq();
     let db_arc = state.db.clone();
-
     tauri::async_runtime::spawn(async move {
-        let mut applied = is_replied;
+        let mut applied = on;
         if let (Some(uid), Some(folder), Some(settings)) = (uid, folder, settings) {
-            let outcome = async {
-                let mut session = imap_client::connect(&settings).await?;
-                let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
-                let imap_folder = remote_folders.iter()
-                    .find(|(_, mapped)| *mapped == folder)
-                    .map(|(name, _)| name.clone());
-                if let Some(imap_folder) = imap_folder {
-                    let flags = &[async_imap::types::Flag::Answered];
-                    let res = if is_replied {
-                        imap_client::set_flags(&mut session, &imap_folder, &[uid], flags).await
-                    } else {
-                        imap_client::remove_flags(&mut session, &imap_folder, &[uid], flags).await
-                    };
-                    let _ = session.logout().await;
-                    res
-                } else {
-                    let _ = session.logout().await;
-                    Ok(())
-                }
-            }.await;
-
-            if let Err(e) = outcome {
-                log::error!("IMAP \\Answered sync failed for UID {}: {}", uid, e);
-                applied = !is_replied;
+            if let Err(e) = imap_client::store_flag(&settings, &folder, uid, flag, on).await {
+                log::error!("IMAP {} sync failed for UID {}: {}", field, uid, e);
+                applied = !on;
                 if let Ok(conn) = db_arc.lock() {
-                    let _ = conn.execute(
-                        "UPDATE emails SET is_replied = ?2, replied_at = ?3 WHERE id = ?1",
-                        rusqlite::params![email_id, applied as i32, prev_replied_at],
-                    );
+                    let _ = write(&conn, &email_id, applied, replied_at.as_ref().map(|(_, prev)| prev));
                 }
             }
         }
-        events::emit_email_flag_changed(&app, &account_id, &email_id, "replied", applied, seq);
+        events::emit_email_flag_changed(&app, &account_id, &email_id, field, applied, seq);
     });
-
     Ok(())
 }
 
@@ -2167,7 +2001,6 @@ async fn sync_mail(
     // Sync each folder
     for (done, (local_id, _local_name)) in folders_to_sync.iter().enumerate() {
         if done > 0 { report(done, 0, 0); }
-        // Find matching IMAP folder
         let imap_name = remote_folders.iter()
             .find(|(_, mapped)| mapped == local_id)
             .map(|(name, _)| name.clone());
@@ -2237,7 +2070,6 @@ async fn sync_mail(
             let mut conn = state.db.lock().map_err(|e| e.to_string())?;
             let tx = conn.transaction().map_err(|e| e.to_string())?;
 
-            // Insert new emails
             for env in &sync_result.new_emails {
 
                 // Skip UIDs we already track and whose row still exists —
@@ -2325,7 +2157,6 @@ async fn sync_mail(
                     ],
                 ).ok();
 
-                // Store To recipients
                 for (name, email) in &env.to_list {
                     let ri = make_initials(name, email);
                     let rc = make_avatar_color(email);
@@ -2336,7 +2167,6 @@ async fn sync_mail(
                     ).ok();
                 }
 
-                // Store CC recipients
                 for (name, email) in &env.cc_list {
                     let ri = make_initials(name, email);
                     let rc = make_avatar_color(email);
@@ -2347,7 +2177,6 @@ async fn sync_mail(
                     ).ok();
                 }
 
-                // Store attachment metadata
                 for (idx, meta) in env.attachments.iter().enumerate() {
                     tx.execute(
                         "INSERT OR IGNORE INTO email_attachments (email_id, idx, filename, mime_type, size) VALUES (?1,?2,?3,?4,?5)",
@@ -2433,7 +2262,6 @@ async fn sync_mail(
                 }
             }
 
-            // Save updated sync state
             sync_state::save_imap_folder_state(&tx, &account_id, local_id, &imap_name, &sync_result.new_state).ok();
 
             tx.commit().map_err(|e| e.to_string())?;
@@ -2569,9 +2397,10 @@ fn delete_email(
     state: tauri::State<'_, AppState>,
     account_id: String,
     email_id: String,
+    confirmed: bool,
 ) -> Result<(), String> {
     let seq = state.next_seq();
-    mail_service::delete_email(&state.db, &app, seq, &account_id, &email_id)
+    mail_service::delete_email(&state.db, &app, seq, &account_id, &email_id, confirmed)
 }
 
 // ── Create folder ────────
@@ -2631,6 +2460,18 @@ fn own_folder_path(folder_id: &str) -> Result<&str, String> {
         .ok_or_else(|| "standard folders cannot be moved, renamed or deleted".to_string())
 }
 
+/// Refuses when a mailbox below `path` is a standard folder or the settings folder; it would move or vanish with it.
+fn refuse_standard_in_subtree(mapping: &[(String, String)], subtree: &[String], path: &str) -> anyhow::Result<()> {
+    let standard = |name: &String| {
+        name == settings_sync_local::FOLDER
+            || mapping.iter().any(|(n, l)| n == name && !l.is_empty() && !l.starts_with(imap_client::OWN_FOLDER_PREFIX))
+    };
+    match subtree.iter().find(|n| *n != path && standard(n)) {
+        Some(n) => Err(anyhow::anyhow!("\"{n}\" is a standard folder; choose another standard folder first")),
+        None => Ok(()),
+    }
+}
+
 /// Move a folder under `parent` (a local folder id, "" for the top level) and/or give it a new name; its subfolders
 /// follow. Stored mail and sync positions move with the folder. Returns the folders and the folder's new id.
 #[tauri::command]
@@ -2651,6 +2492,7 @@ async fn relocate_folder(
         let parent_server = server_name_of(&mapping, &parent).ok_or_else(|| anyhow::anyhow!("the destination is not on the server"))?;
         let target = imap_client::relocated_name(&path, &parent_server, &name, &delim)?;
         let subtree: Vec<String> = boxes.iter().map(|b| b.name.clone()).filter(|n| imap_client::in_subtree(n, &path, &delim)).collect();
+        refuse_standard_in_subtree(&mapping, &subtree, &path)?;
         if target != path {
             imap_client::rename_mailbox(&mut session, &path, &target, &subtree).await?;
         }
@@ -2677,6 +2519,8 @@ async fn delete_folder(state: tauri::State<'_, AppState>, account_id: String, fo
         let boxes = imap_client::list_mailboxes(&mut session).await?;
         let delim = imap_client::delimiter_of(&boxes, &path);
         let subtree: Vec<String> = boxes.iter().map(|b| b.name.clone()).filter(|n| imap_client::in_subtree(n, &path, &delim)).collect();
+        let (mapping, _) = imap_client::folder_tree(&boxes, &settings.folder_roles);
+        refuse_standard_in_subtree(&mapping, &subtree, &path)?;
         imap_client::delete_mailboxes(&mut session, &subtree).await
     }.await.map_err(|e| format!("{e:#}"));
     let listed = imap_client::list_mailboxes(&mut session).await.map_err(|e| format!("{e:#}"));
@@ -2763,48 +2607,58 @@ fn empty_folder(
 ) -> Result<u64, String> {
     // Snapshot email ids + IMAP UIDs in the doomed folder, then delete locally
     // in one transaction so the UI sees the folder empty as soon as it re-reads.
-    let (email_ids, uids, settings) = {
+    let (email_ids, uids, settings, reminder_keys) = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let view = login::view_of(&conn, &account_id).map_err(|e| e.to_string())?;
+        let login_id = view.login.as_str().to_string();
 
-        let mut stmt = conn.prepare(
-            "SELECT e.id, m.uid
-             FROM emails e
-             LEFT JOIN imap_uid_map m ON m.email_id = e.id
-             WHERE e.account_id = ?1 AND e.folder = ?2",
-        ).map_err(|e| e.to_string())?;
-
+        let sql = format!(
+            "SELECT emails.id, m.uid
+             FROM emails
+             LEFT JOIN imap_uid_map m ON m.email_id = emails.id AND m.folder = emails.folder
+             WHERE emails.account_id = ?1 AND emails.folder = ?2{}",
+            login::mailbox_clause(view.mailbox.as_deref(), 3),
+        );
+        let mut params: Vec<&dyn rusqlite::ToSql> = vec![&login_id, &folder];
+        if let Some(addr) = view.mailbox.as_ref() {
+            params.push(addr);
+        }
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
         let rows: Vec<(String, Option<u32>)> = stmt
-            .query_map(rusqlite::params![account_id, folder], |row| {
+            .query_map(params.as_slice(), |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, Option<u32>>(1)?))
             })
             .map_err(|e| e.to_string())?
             .filter_map(|r| r.ok())
             .collect();
 
-        let email_ids: Vec<String> = rows.iter().map(|(id, _)| id.clone()).collect();
+        let mut email_ids: Vec<String> = rows.iter().map(|(id, _)| id.clone()).collect();
+        email_ids.sort();
+        email_ids.dedup();
         let uids: Vec<u32> = rows.iter().filter_map(|(_, uid)| *uid).collect();
+        let reminder_keys = star_reminders::keys_of(&conn, &email_ids);
 
-        let settings = sync_state::load_mail_settings(&conn, &login::resolve(&conn, &account_id).map_err(|e| e.to_string())?)
+        let settings = sync_state::load_mail_settings(&conn, &view.login)
             .map_err(|e| e.to_string())?;
 
-        (email_ids, uids, settings)
+        (email_ids, uids, settings, reminder_keys)
     };
 
-    // Local DB delete up front.
+    // Local delete up front, by the ids read above, in one transaction.
     let deleted = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-        conn.execute(
-            "DELETE FROM imap_uid_map WHERE email_id IN (SELECT id FROM emails WHERE account_id = ?1 AND folder = ?2)",
-            rusqlite::params![account_id, folder],
-        ).ok();
-        conn.execute(
-            "DELETE FROM email_recipients WHERE email_id IN (SELECT id FROM emails WHERE account_id = ?1 AND folder = ?2)",
-            rusqlite::params![account_id, folder],
-        ).ok();
-        conn.execute(
-            "DELETE FROM emails WHERE account_id = ?1 AND folder = ?2",
-            rusqlite::params![account_id, folder],
-        ).map_err(|e| e.to_string())? as u64
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let mut deleted = 0u64;
+        for id in &email_ids {
+            tx.execute("DELETE FROM imap_uid_map WHERE email_id = ?1", [id]).ok();
+            tx.execute("DELETE FROM email_recipients WHERE email_id = ?1", [id]).ok();
+            deleted += tx.execute("DELETE FROM emails WHERE id = ?1", [id]).map_err(|e| e.to_string())? as u64;
+        }
+        for k in &reminder_keys {
+            star_reminders::set(&tx, k, None).map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        deleted
     };
 
     log::info!("empty_folder: deleted {} emails from {} for account {}", deleted, folder, account_id);
@@ -2824,20 +2678,14 @@ fn empty_folder(
                         .map(|(name, _)| name.clone());
 
                     if let Some(imap_name) = imap_folder {
-                        use futures::TryStreamExt;
-                        session.select(&imap_name).await?;
-                        let uid_set = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
-                        session.uid_store(&uid_set, "+FLAGS (\\Deleted)").await?
-                            .try_collect::<Vec<_>>().await?;
-                        session.expunge().await?.try_collect::<Vec<_>>().await?;
+                        imap_client::delete_messages(&mut session, &imap_name, &uids).await?;
                     }
                     let _ = session.logout().await;
                     anyhow::Ok(())
                 }.await;
                 if let Err(e) = outcome {
+                    // The local rows stay deleted; the next sync fetches what the server still has.
                     log::error!("IMAP empty folder failed for {}: {}", folder_for_task, e);
-                    // We don't resurrect the local rows; the next sync re-fetches
-                    // any messages the server still has.
                 }
             }
         }
@@ -3002,16 +2850,11 @@ fn delete_draft(
 
     if let (Some(settings), false) = (settings, uids.is_empty()) {
         tauri::async_runtime::spawn(async move {
-            use futures::TryStreamExt;
             let outcome = async {
                 let mut session = imap_client::connect(&settings).await?;
                 let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
                 if let Some((name, _)) = remote_folders.iter().find(|(_, mapped)| mapped == "drafts") {
-                    session.select(name).await?;
-                    let uid_set = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
-                    session.uid_store(&uid_set, "+FLAGS (\\Deleted)").await?
-                        .try_collect::<Vec<_>>().await?;
-                    session.expunge().await?.try_collect::<Vec<_>>().await?;
+                    imap_client::delete_messages(&mut session, name, &uids).await?;
                 }
                 let _ = session.logout().await;
                 anyhow::Ok(())
@@ -3104,7 +2947,6 @@ async fn fetch_email_body(
                         |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i32>(2)? != 0)),
                     )
                     .unwrap_or_default();
-                // Load cached attachment metadata
                 let attachments: Vec<serde_json::Value> = {
                     let mut stmt = conn.prepare(
                         "SELECT idx, filename, mime_type, size FROM email_attachments WHERE email_id = ?1 ORDER BY idx"
@@ -3168,7 +3010,6 @@ async fn fetch_email_body(
             format!("IMAP connect failed: {:#}", e)
         })?;
 
-    // Map folder ID back to IMAP name
     let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles)
         .await
         .map_err(|e| {
@@ -3711,9 +3552,8 @@ async fn save_attachment(
 ) -> Result<(), String> {
     let (_filename, bytes) = load_attachment_bytes(&state, &account_id, &email_id, attachment_index).await?;
 
-    // Write to the user-specified path
     std::fs::write(&save_path, &bytes).map_err(|e| e.to_string())?;
-
+    mark_from_internet(std::path::Path::new(&save_path));
     Ok(())
 }
 
@@ -3746,7 +3586,8 @@ async fn save_all_attachments(
     let raw = String::from_utf8_lossy(&raw).into_owned();
     let dir = std::path::Path::new(&dir);
     let mut saved = 0;
-    for (name, bytes) in (0..).map_while(|i| imap_client::extract_attachment_bytes(&raw, i)) {
+    let count = imap_client::extract_attachment_meta(&raw).len();
+    for (name, bytes) in (0..count).filter_map(|i| imap_client::extract_attachment_bytes(&raw, i)) {
         let safe = sanitize_attachment_filename(&name);
         if is_blocked_for_open(&safe, &blocked) {
             continue;
@@ -4460,9 +4301,12 @@ async fn flush_outbox(
         (settings, email_addr, name)
     };
 
-    // First, reconcile any rows stuck in 'sending' (e.g. app was killed mid-send).
-    if let Err(e) = smtp_client::reconcile_sending(state.db.clone(), &account_id, &settings).await {
-        log::warn!("reconcile_sending error for {}: {}", account_id, e);
+    // Rows stuck in 'sending' are crash debris only before any send of this process has started.
+    let first_flush = state.reconciled_outboxes.lock().map_err(|e| e.to_string())?.insert(account_id.clone());
+    if first_flush {
+        if let Err(e) = smtp_client::reconcile_sending(state.db.clone(), &account_id, &settings).await {
+            log::warn!("reconcile_sending error for {}: {}", account_id, e);
+        }
     }
 
     // Read pending queue entries (after reconcile, these include anything we
@@ -4500,8 +4344,7 @@ async fn flush_outbox(
             references: String::new(),
         };
 
-        // Mark as sending before the SMTP call so a crash here is recoverable
-        // via reconcile_sending on the next flush.
+        // Marked as sending before the SMTP call so reconcile_sending recovers a crash at the next start.
         // Claiming only a row still pending keeps two overlapping flushes from sending it twice.
         let email = {
             let conn = state.db.lock().map_err(|e| e.to_string())?;
@@ -4844,7 +4687,6 @@ async fn sync_calendars(
 
     for cal in &calendars {
         let calendar_group = cal_groups.get(&cal.url).copied().unwrap_or("my");
-        // Get known ctag
         let known_ctag = {
             let conn = state.db.lock().map_err(|e| e.to_string())?;
             conn.query_row(
@@ -4885,7 +4727,6 @@ async fn sync_calendars(
             format!("CalDAV sync failed for {}: {:#}", cal.display_name, e)
         })?;
 
-        // Apply to local DB
         {
             let conn = state.db.lock().map_err(|e| e.to_string())?;
 
@@ -4900,7 +4741,6 @@ async fn sync_calendars(
                 rusqlite::params![account_id, cal.url, cal.display_name, cal.color, calendar_group],
             ).ok();
 
-            // Insert new events
             for evt in &new_events {
                 let event_id = uuid::Uuid::new_v4().to_string();
                 let exdates_csv = evt.exdates.as_ref().map(|v| v.join(","));
@@ -4925,12 +4765,10 @@ async fn sync_calendars(
                     rusqlite::params![account_id, cal.url, evt.resource_url, evt.etag, event_id, evt.uid],
                 ).ok();
 
-                // Store attendees
                 insert_attendees(&conn, &event_id, &evt.attendees);
                 total_new += 1;
             }
 
-            // Update existing events
             for evt in &updated_events {
                 let event_id: Option<String> = conn.query_row(
                     "SELECT event_id FROM caldav_resource_state WHERE account_id = ?1 AND resource_url = ?2",
@@ -4958,7 +4796,6 @@ async fn sync_calendars(
                 }
             }
 
-            // Delete removed events
             for url in &deleted_urls {
                 let event_id: Option<String> = conn.query_row(
                     "SELECT event_id FROM caldav_resource_state WHERE account_id = ?1 AND resource_url = ?2",
@@ -5411,7 +5248,6 @@ async fn sync_contacts(
                 }
             }
 
-            // Delete removed contacts
             for url in &deleted_urls {
                 let contact_id: Option<String> = conn.query_row(
                     "SELECT contact_id FROM carddav_resource_state WHERE account_id = ?1 AND resource_url = ?2",
@@ -5428,7 +5264,6 @@ async fn sync_contacts(
                 total_deleted += 1;
             }
 
-            // Update collection ctag and read_only flag
             conn.execute(
                 "INSERT INTO carddav_collection_state (account_id, collection_url, ctag, display_name, read_only, last_sync)
                  VALUES (?1,?2,?3,?4,?5,datetime('now'))
@@ -6157,11 +5992,8 @@ async fn save_contact_entry(
         other => other,
     };
     let result: Result<String, String> = async {
-    // Per-login, like sync_contacts: `contacts` and `carddav_resource_state` rows
-    // are keyed by the LOGIN id, so `account_id` is rebound to it for the whole
-    // body. Looking them up by the account id (2026-08-30) found nothing for an
-    // identity sharing a login, so every edit became a "new" contact with a
-    // fresh UID -- a duplicate on the server, had the PUT not failed.
+    // `contacts` and `carddav_resource_state` key on the login id, so `account_id` is rebound to it here;
+    // by the account id an identity sharing a login finds nothing and every edit becomes a new contact.
     let (account_id, dav_settings) = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         let login = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
@@ -6193,11 +6025,8 @@ async fn save_contact_entry(
     };
     let local = dav_settings.is_none();
     let is_new = if local { !row_exists } else { existing.is_none() };
-    // The UID written into the card must be the one the server already holds:
-    // Radicale answers 409 to a PUT whose UID differs from the file's, and the
-    // local contact id never was that UID (2026-08-30). Rows synced before the
-    // vcard_uid column existed fall back to the href basename, which is the
-    // UID for Radicale/DAVx5-written files.
+    // The card keeps the UID the server holds (Radicale answers 409 to another); without a stored
+    // vcard_uid the href basename is that UID for Radicale- and DAVx5-written files.
     let uid = match &existing {
         None => uuid::Uuid::new_v4().to_string(),
         Some((res, _, _, vuid)) if !vuid.is_empty() => vuid.clone(),
@@ -6553,9 +6382,7 @@ async fn delete_contact_entry(
 // ── Frontend log sink ─────────────────────────────────────
 
 /// Uncaught JS errors, unhandled rejections and console.error from the webview,
-/// written to the same log file as the backend. Added 2026-08-30 after a modal
-/// that would not close could only be diagnosed by guesswork: a release build
-/// has no devtools, so this is the only window into the renderer.
+/// written to the same log file as the backend; a release build has no devtools.
 #[tauri::command]
 fn frontend_log(level: String, message: String) {
     match level.as_str() {
@@ -7075,8 +6902,6 @@ fn query_attachments_for(
     by_email
 }
 
-/// User-visible labels for every message matching `in_view`, sorted per id.
-/// Internal IMAP / Gmail markers are dropped and the leading `\\` stripped for display.
 /// Stored model replyability verdicts (`no_reply`) for every message matching
 /// `in_view`. A message absent here has no model verdict.
 fn query_reply_verdicts_for(
@@ -7092,6 +6917,8 @@ fn query_reply_verdicts_for(
     rows.filter_map(|r| r.ok()).collect()
 }
 
+/// User-visible labels for every message matching `in_view`, sorted per id.
+/// Internal IMAP / Gmail markers are dropped and the leading `\\` stripped for display.
 fn query_user_labels_for(
     conn: &Connection,
     in_view: &str,
@@ -7857,7 +7684,6 @@ async fn start_dav_server(
     let addr: std::net::SocketAddr = bind_addr.parse().map_err(|e| format!("Invalid address: {}", e))?;
     let db = state.db.clone();
 
-    // Stop existing server if running
     {
         let mut handle = state.dav_handle.lock().map_err(|e| e.to_string())?;
         if let Some(h) = handle.take() {
@@ -7978,16 +7804,6 @@ fn add_dav_user(
 ) -> Result<(), String> {
     let users = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS dav_server_users (
-                email      TEXT PRIMARY KEY,
-                password   TEXT NOT NULL,
-                account_id TEXT NOT NULL,
-                FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
-            );"
-        ).map_err(|e| e.to_string())?;
-
         let enc_pw = crypto::encrypt_password(&password).map_err(|e| e.to_string())?;
         conn.execute(
             "INSERT OR REPLACE INTO dav_server_users (email, password, account_id) VALUES (?1, ?2, ?3)",
@@ -7995,6 +7811,7 @@ fn add_dav_user(
         ).map_err(|e| e.to_string())?;
         load_dav_users(&conn)
     };
+    reload_dav_server_users(&state);
     let seq = state.next_seq();
     events::emit_settings_dav_users_changed(&app, users, seq);
     Ok(())
@@ -8014,32 +7831,25 @@ fn remove_dav_user(
         ).map_err(|e| e.to_string())?;
         load_dav_users(&conn)
     };
+    reload_dav_server_users(&state);
     let seq = state.next_seq();
     events::emit_settings_dav_users_changed(&app, users, seq);
     Ok(())
 }
 
+/// Hands the running DAV server the current users; the caller must not hold the database lock.
+pub(crate) fn reload_dav_server_users(state: &AppState) {
+    if let Ok(handle) = state.dav_handle.lock() {
+        if let Some(h) = handle.as_ref() {
+            h.reload_users(&state.db);
+        }
+    }
+}
+
 #[tauri::command]
 fn list_dav_users(state: tauri::State<'_, AppState>) -> Result<Vec<(String, String)>, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS dav_server_users (
-            email      TEXT PRIMARY KEY,
-            password   TEXT NOT NULL,
-            account_id TEXT NOT NULL,
-            FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
-        );"
-    ).map_err(|e| e.to_string())?;
-
-    let mut stmt = conn
-        .prepare("SELECT email, account_id FROM dav_server_users ORDER BY email")
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
-        .map_err(|e| e.to_string())?;
-
-    Ok(rows.filter_map(|r| r.ok()).collect())
+    Ok(load_dav_users(&conn))
 }
 
 // ── Entry point ─────────────────────────────────────────
@@ -8110,6 +7920,7 @@ pub fn run() {
                 event_seq: AtomicU64::new(0),
                 syncing_logins: Mutex::new(std::collections::HashSet::new()),
                 inbox_watchers: Mutex::new(std::collections::HashMap::new()),
+                reconciled_outboxes: Mutex::new(std::collections::HashSet::new()),
             });
 
             // Resume offline-download workers for any accounts that had the
@@ -8250,7 +8061,6 @@ pub fn run() {
             test_decision_config,
             get_account_ai_features,
             set_account_ai_features,
-            classify_inbox,
             ai_draft_reply,
             settings_sync_local::settings_sync_profiles,
             settings_sync_local::settings_sync_create_profile,

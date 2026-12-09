@@ -80,7 +80,6 @@
     fireTogglePinned,
     fireToggleFocused,
     fireMoveEmail,
-    fireDeleteEmail,
     fireEmptyFolder,
     fireSendEmail,
     fireSaveDraft,
@@ -177,12 +176,13 @@
   import { parseSearchQuery, emailMatchesQuery, buildSearchText } from '$lib/searchQuery';
   import { retainBody, releaseBody } from '$lib/bodyRetention';
   import { groupThreads } from '$lib/threading';
+  import { initialsOf } from '$lib/initials';
   import { mailView, loadMailView, setConversationOrder, setConversationView, FLAT_FOLDERS } from '$lib/mailView.svelte';
   import { sendDelay, loadSendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
   import { loadBlockedTypes } from '$lib/blockedTypes.svelte';
   import { loadRemoteImages, applyRemoteImagesSetting } from '$lib/remoteImages.svelte';
   import { openMailWindow, openMailArg, launchMailArg } from '$lib/mailWindow';
-  import { folderColour, loadFolderColours, setFolderColour, type FolderColour } from '$lib/folderColours.svelte';
+  import { folderColour, loadFolderColours, setFolderColour, moveFolderColours, type FolderColour } from '$lib/folderColours.svelte';
   import { createFolder, relocateFolder, deleteFolder, moveEmails, deleteEmails, setReadMany, markFolderRead, watchInbox, unsubscribe as leaveMailingList } from '$lib/data/dataService';
   import type { PendingActivity } from '$lib/networkActivity.svelte';
   import { startBenchIfConfigured, installBenchConsole } from '$lib/bench';
@@ -197,7 +197,7 @@
   type MailSingleUndo =
     | { view: 'mail'; action: 'markRead';      emailId: string; prevIsRead: boolean }
     | { view: 'mail'; action: 'markUnread';     emailId: string; prevIsRead: boolean }
-    | { view: 'mail'; action: 'delete';         email: Email; prevFolder: string }
+    | { view: 'mail'; action: 'delete';         email: Email; prevFolder: string; due: Date | null }
     | { view: 'mail'; action: 'move';           emailId: string; prevFolder: string }
     | { view: 'mail'; action: 'archive';        emailId: string; prevFolder: string }
     | { view: 'mail'; action: 'junk';           emailId: string; prevFolder: string }
@@ -569,6 +569,7 @@
         // applyFolderEcho reconciles, restoring prevFolder on IMAP failure.
         patchEmail(entry.email.id, { folder: entry.prevFolder });
         fireMoveEmail(activeAccountId, entry.email.id, entry.prevFolder);
+        if (entry.due) setReminder(reminderKey(entry.email), entry.due);
         break;
       case 'move':
       case 'archive':
@@ -599,6 +600,8 @@
     if (activeNav === 'contacts') { entry = undoContacts;  undoContacts = null; }
     if (!entry) return;
     dismissToast();
+    // The undo's move must reach the server after the batched call, or it finds the old folder and does nothing.
+    if (entry.view === 'mail') await lastMailOp;
 
     switch (entry.action) {
       // ── Mail ──
@@ -714,9 +717,10 @@
       const { accountId, updates } = event.payload;
       // Always refresh the search-coverage indicator — even for inactive
       // accounts, in case the user switches back while downloads continue.
-      if (accountId === activeAccountId) scheduleOfflineStatusRefresh();
+      const loginId = activeAccount?.loginId || activeAccountId;
+      if (accountId === loginId) scheduleOfflineStatusRefresh();
 
-      if (accountId !== activeAccountId) return;
+      if (accountId !== loginId) return;
       const byId = new Map(updates.map((u) => [u.id, u]));
       emails = emails.map((e) => {
         const u = byId.get(e.id);
@@ -1108,11 +1112,11 @@
         }
       }
 
-      // ── Mail shortcuts (only when in mail view with a selected email) ──
-      if (activeNav !== 'mail' || !selectedEmail) return;
+      // ── Mail shortcuts (mail view, with an open or a ticked message) ──
+      if (activeNav !== 'mail' || (!selectedEmail && checkedEmailIds.size === 0)) return;
 
       // Message list: Space checks the current row, Enter opens it in the reading pane.
-      if (focusedPane === 'messages' && !isEditing && !mod && selectedEmail.folder !== 'drafts') {
+      if (selectedEmail && focusedPane === 'messages' && !isEditing && !mod && selectedEmail.folder !== 'drafts') {
         if (e.key === ' ') {
           e.preventDefault(); e.stopPropagation();
           const next = new Set(checkedEmailIds);
@@ -1131,7 +1135,7 @@
 
       // Enter on a selected draft focuses its composer (the drafts auto-open
       // effect has already put it on screen)
-      if (e.key === 'Enter' && !mod && selectedEmail.folder === 'drafts' && !isEditing) {
+      if (selectedEmail && e.key === 'Enter' && !mod && selectedEmail.folder === 'drafts' && !isEditing) {
         e.preventDefault();
         if (activeDraftId === selectedEmail.id) {
           focusedPane = 'compose';
@@ -1140,8 +1144,8 @@
         return;
       }
 
-      // Skip non-modifier keys when user is typing in an input
-      if (isEditing && !mod) return;
+      // Keys typed in a field stay in the field; Ctrl+R is cancelled so the webview does not reload.
+      if (isEditing) { if (mod && e.key === 'r') e.preventDefault(); return; }
 
       // Delete: Delete or Ctrl+D
       if (e.key === 'Delete' || (mod && e.key === 'd')) { e.preventDefault(); handleDeleteSelectedEmail(e.key === 'Delete' && e.shiftKey); return; }
@@ -1156,7 +1160,7 @@
       // Reply: Ctrl+R / Reply All: Ctrl+Shift+R
       if (mod && e.key === 'r') { e.preventDefault(); if (!selectedEmail?.noReply) handleCompose(e.shiftKey ? 'replyAll' : 'reply'); return; }
       // Forward: Ctrl+Shift+F
-      if (mod && e.shiftKey && e.key === 'F') { e.preventDefault(); handleCompose('forward'); return; }
+      if (selectedEmail && mod && e.shiftKey && e.key === 'F') { e.preventDefault(); handleCompose('forward'); return; }
       // Junk: Ctrl+J
       if (mod && e.key === 'j') { e.preventDefault(); handleJunkSelectedEmail(); return; }
       // Mark as read: Ctrl+Q
@@ -1371,7 +1375,7 @@
   }
   let outboxEmails = $derived(outboxEntries.map((o): Email => {
     const acct = activeAccount;
-    const contact = (a: string) => ({ name: a, email: a, initials: a.slice(0, 2).toUpperCase(), color: '#666' });
+    const contact = (a: string) => ({ name: a, email: a, initials: initialsOf('', a), color: '#666' });
     return {
       id: `outbox:${o.id}`,
       from: { name: acct?.alias || acct?.name || '', email: acct?.email ?? '', initials: acct?.initials ?? '', color: acct?.color ?? '#666' },
@@ -1503,8 +1507,8 @@
     if (quick) {
       pendingQuickReplies = pendingQuickReplies.filter((p) => p.id !== quick.pendingId);
       const replyToId = d.restore.replyTo?.id ?? '';
-      // Back into the reply box while its conversation is open; otherwise into the composer.
-      if (activeNav === 'mail' && selectedConversation.some((m) => m.id === replyToId)) {
+      // Back into the reply box while its conversation is open and the box is empty; otherwise into the composer.
+      if (activeNav === 'mail' && selectedConversation.some((m) => m.id === replyToId) && (readingPaneRef?.replyIsEmpty() ?? true)) {
         restoreQuickReply = { replyToId, text: quick.text, options: quick.options };
         return;
       }
@@ -1609,6 +1613,7 @@
 
   function applyAccountState(accountId: string, nextAccounts = accounts) {
     const acct = nextAccounts.find((a) => a.id === accountId);
+    checkedEmailIds = new Set();
     if (!acct) {
       activeAccountId = '';
       emails = [];
@@ -2068,7 +2073,7 @@
     }
 
     // A conversation shown as a chat is read card by card, so opening it marks nothing.
-    if (!email.isRead && !readingPaneRef?.opensAsChat(email, threadedList ? conversationOf(email) : [])) {
+    if (!email.isRead && !readingPaneRef?.opensAsChat(email, threadedList ? conversationOf(email) : [], threadKeys.get(email.id) ?? '')) {
       patchEmail(email.id, { isRead: true });
       fireMarkRead(activeAccountId, email.id, true);
     }
@@ -2252,12 +2257,12 @@
     const subject = ev.subject || '(no subject)';
     if (ev.transient) {
       console.warn(`Send delayed for ${ev.accountId}:`, ev.error);
-      showToast(`Sending "${subject}" — delayed, will keep trying.`);
+      showToast(t('toast.sendRetrying', { subject }));
       void refreshOutbox();
       return;
     }
     console.error(`Send failed for ${ev.accountId}:`, ev.error);
-    showToast(`Couldn't send "${subject}" — kept in the Outbox.`);
+    showToast(t('toast.sendFailed', { subject }));
     void refreshOutbox();
   }
 
@@ -2317,8 +2322,8 @@
       });
       if (ev.op === 'delete' && pending.prev) selectedContactId = pending.prev.id;
     }
-    const what = pending?.prev?.name ?? 'contact';
-    showToast(`${ev.op === 'delete' ? 'Delete' : 'Save'} of ${what} failed — ${ev.error}`);
+    const name = pending?.prev?.name ?? t('toast.contactFallback');
+    showToast(t(ev.op === 'delete' ? 'toast.contactDeleteFailed' : 'toast.contactSaveFailed', { name, error: ev.error }));
   }
 
   function applyContactUpsertedEcho(ev: ContactUpsertedEvent) {
@@ -2873,6 +2878,7 @@
 
   function handleSelectFolder(folderId: string) {
     activeFolder = folderId;
+    checkedEmailIds = new Set();
     const fe = emails.filter((e) => inFolder(e, folderId));
 
     // When switching folders, close any open compose (draft stays saved in emails array)
@@ -2917,9 +2923,9 @@
     targets.forEach((e) => patchEmail(e.id, { isRead: true }));
     sendReadState(targets, true);
     if (entries.length === 1) {
-      pushUndo(entries[0], 'Marked as read — Ctrl+Z to undo');
+      pushUndo(entries[0], t('toast.markedRead'));
     } else {
-      pushUndo({ view: 'mail', action: 'batch', entries }, `Marked ${entries.length} as read — Ctrl+Z to undo`);
+      pushUndo({ view: 'mail', action: 'batch', entries }, t('toast.markedReadMany', { count: entries.length }));
     }
     clearBatchSelection();
   }
@@ -2934,9 +2940,9 @@
     targets.forEach((e) => patchEmail(e.id, { isRead: false }));
     sendReadState(targets, false);
     if (entries.length === 1) {
-      pushUndo(entries[0], 'Marked as unread — Ctrl+Z to undo');
+      pushUndo(entries[0], t('toast.markedUnread'));
     } else {
-      pushUndo({ view: 'mail', action: 'batch', entries }, `Marked ${entries.length} as unread — Ctrl+Z to undo`);
+      pushUndo({ view: 'mail', action: 'batch', entries }, t('toast.markedUnreadMany', { count: entries.length }));
     }
     clearBatchSelection();
   }
@@ -2953,7 +2959,6 @@
     deleteMany(targets, forever);
   }
 
-  /** Read state to the server in one batched call; a refusal puts the old state back. */
   /** Every message in a folder read: shown at once, sent as one server command, put back if refused. */
   function handleMarkFolderRead(folder: string) {
     const accountId = activeAccountId;
@@ -2965,6 +2970,7 @@
     });
   }
 
+  /** Read state to the server in one batched call; a refusal puts the old state back. */
   function sendReadState(targets: Email[], read: boolean) {
     const accountId = activeAccountId;
     setReadMany(accountId, targets.map((e) => e.id), read).catch((err) => {
@@ -2983,6 +2989,9 @@
     selectedEmailId = next?.id ?? '';
   }
 
+  /** The last batched delete or move; an undo waits for it to settle. */
+  let lastMailOp: Promise<unknown> = Promise.resolve();
+
   function deleteMany(targets: Email[], forever = false) {
     // Mail already in Deleted only ever goes for good, and that is asked first.
     if (forever || targets.some((e) => e.folder === 'deleted')) {
@@ -2992,14 +3001,14 @@
     const accountId = activeAccountId;
     selectAfter(targets);
     targets.forEach((e) => applyOptimisticDelete(e));
-    deleteEmails(accountId, targets.map((e) => e.id), false, false).then(() => forgetReminders(targets.map(reminderKey))).catch((err) => {
+    const entries: MailSingleUndo[] = targets.map((e) => ({
+      view: 'mail', action: 'delete', email: { ...e }, prevFolder: e.folder, due: dueOf(e),
+    }));
+    lastMailOp = deleteEmails(accountId, targets.map((e) => e.id), false, false).then(() => forgetReminders(targets.map(reminderKey))).catch((err) => {
       targets.forEach((e) => patchEmail(e.id, { folder: e.folder }));
       syncErrors = [t('messageList.changeFailed', { error: String(err) })];
     });
-    const entries: MailSingleUndo[] = targets.map((e) => ({
-      view: 'mail', action: 'delete', email: { ...e }, prevFolder: e.folder,
-    }));
-    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, `Deleted ${targets.length} — Ctrl+Z to undo`);
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, t('toast.deleted', { count: targets.length }));
     clearBatchSelection();
   }
 
@@ -3021,17 +3030,17 @@
   }
 
   /** Move messages at once in the list with one batched server call; a refusal puts them back and says why. */
-  function moveMany(targets: Email[], targetFolder: string, action: 'move' | 'archive' | 'junk', label: string) {
+  function moveMany(targets: Email[], targetFolder: string, action: 'move' | 'archive' | 'junk', toastKey: 'moved' | 'archived' | 'movedToJunk' | 'movedToInbox') {
     if (!activeAccountId || targets.length === 0) return;
     const accountId = activeAccountId;
     const entries: MailSingleUndo[] = targets.map((e) => ({ view: 'mail', action, emailId: e.id, prevFolder: e.folder }));
     selectAfter(targets);
     targets.forEach((e) => patchEmail(e.id, { folder: targetFolder }));
-    moveEmails(accountId, targets.map((e) => e.id), targetFolder).catch((err) => {
+    lastMailOp = moveEmails(accountId, targets.map((e) => e.id), targetFolder).catch((err) => {
       targets.forEach((e) => patchEmail(e.id, { folder: e.folder }));
       syncErrors = [t('messageList.changeFailed', { error: String(err) })];
     });
-    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, entries.length === 1 ? `${label} — Ctrl+Z to undo` : `${label} ${entries.length} — Ctrl+Z to undo`);
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, entries.length === 1 ? t(`toast.${toastKey}`) : t(`toast.${toastKey}Many`, { count: entries.length }));
     clearBatchSelection();
   }
 
@@ -3044,7 +3053,7 @@
   function handleDropMessages(folderId: string) {
     const targets = emails.filter((e) => dragIds.includes(e.id) && e.folder !== folderId);
     dragIds = [];
-    moveMany(targets, folderId, 'move', 'Moved');
+    moveMany(targets, folderId, 'move', 'moved');
   }
 
   /** Optimistically mirror the backend's up-front local change so the list
@@ -3118,12 +3127,12 @@
     if (!activeAccountId) return;
     recentMoveFolders = rememberFolder(recentMoveFolders, targetFolder);
     fireSetSetting(recentFoldersKey, JSON.stringify(recentMoveFolders));
-    moveMany(getActionTargets().filter((e) => e.folder !== targetFolder), targetFolder, 'move', 'Moved');
+    moveMany(getActionTargets().filter((e) => e.folder !== targetFolder), targetFolder, 'move', 'moved');
   }
 
   function handleArchiveSelectedEmail() {
     if (!activeAccountId) return;
-    moveMany(getActionTargets('removing').filter((e) => e.folder !== 'archive'), 'archive', 'archive', 'Archived');
+    moveMany(getActionTargets('removing').filter((e) => e.folder !== 'archive'), 'archive', 'archive', 'archived');
   }
 
   function handleJunkSelectedEmail() {
@@ -3137,7 +3146,6 @@
     const target: string = anyNonJunk ? 'junk' : 'inbox';
     const toMove = targets.filter((e) => e.folder !== target);
     if (toMove.length === 0) return;
-    // Update sender blocklist per-email
     toMove.forEach((e) => {
       if (target === 'junk') {
         addToSenderBlocklist(activeAccountId, e.from.email, 'block');
@@ -3145,7 +3153,7 @@
         removeFromSenderBlocklist(activeAccountId, e.from.email);
       }
     });
-    moveMany(toMove, target, 'junk', target === 'junk' ? 'Moved to Junk' : 'Moved to Inbox');
+    moveMany(toMove, target, 'junk', target === 'junk' ? 'movedToJunk' : 'movedToInbox');
   }
 
   /** Apply a backend-pushed echo to every view holding the message.
@@ -3215,10 +3223,10 @@
       const newVal = !conversation.some((e) => e.isStarred);
       const entries: MailSingleUndo[] = conversation.map((e) => ({ view: 'mail', action: 'toggleStar', emailId: e.id, prevIsStarred: e.isStarred }));
       conversation.forEach((e) => { patchEmail(e.id, { isStarred: newVal }); fireToggleStar(activeAccountId, e.id, newVal); });
-      pushUndo({ view: 'mail', action: 'batch', entries }, `${newVal ? 'Starred' : 'Unstarred'} ${entries.length} — Ctrl+Z to undo`);
+      pushUndo({ view: 'mail', action: 'batch', entries }, t(newVal ? 'toast.starredMany' : 'toast.unstarredMany', { count: entries.length }));
       return;
     }
-    pushUndo({ view: 'mail', action: 'toggleStar', emailId: email.id, prevIsStarred: email.isStarred }, `${email.isStarred ? 'Unstarred' : 'Starred'} — Ctrl+Z to undo`);
+    pushUndo({ view: 'mail', action: 'toggleStar', emailId: email.id, prevIsStarred: email.isStarred }, t(email.isStarred ? 'toast.unstarred' : 'toast.starred'));
     const newVal = !email.isStarred;
     patchEmail(email.id, { isStarred: newVal });
     fireToggleStar(activeAccountId, email.id, newVal);
@@ -3241,7 +3249,7 @@
   function remindAt(email: Email, at: Date) {
     starMenu = null;
     if (!email.isStarred) {
-      pushUndo({ view: 'mail', action: 'toggleStar', emailId: email.id, prevIsStarred: false }, 'Starred — Ctrl+Z to undo');
+      pushUndo({ view: 'mail', action: 'toggleStar', emailId: email.id, prevIsStarred: false }, t('toast.starred'));
       patchEmail(email.id, { isStarred: true });
       fireToggleStar(activeAccountId, email.id, true);
     }
@@ -3270,7 +3278,7 @@
     if (!newVal) changed.forEach((e) => { if (dueOf(e)) setReminder(reminderKey(e), null); });
     const entries: MailSingleUndo[] = changed.map((e) => ({ view: 'mail', action: 'toggleStar', emailId: e.id, prevIsStarred: e.isStarred }));
     changed.forEach((e) => { patchEmail(e.id, { isStarred: newVal }); fireToggleStar(activeAccountId, e.id, newVal); });
-    pushUndo({ view: 'mail', action: 'batch', entries }, `${newVal ? 'Starred' : 'Unstarred'} ${entries.length} — Ctrl+Z to undo`);
+    pushUndo({ view: 'mail', action: 'batch', entries }, t(newVal ? 'toast.starredMany' : 'toast.unstarredMany', { count: entries.length }));
   }
 
   /** A reminder notification was clicked: the message opens in the Starred view of its account. */
@@ -3295,7 +3303,7 @@
     const members = expandThreads([email]);
     const newVal = !members.some((e) => e.isPinned);
     const entries: MailSingleUndo[] = members.map((e) => ({ view: 'mail', action: 'togglePin', emailId: e.id, prevIsPinned: e.isPinned }));
-    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, `${newVal ? 'Pinned' : 'Unpinned'} — Ctrl+Z to undo`);
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, t(newVal ? 'toast.pinned' : 'toast.unpinned'));
     // Local-only: optimistic update is appropriate; the echo will redundantly confirm.
     const ids = new Set(members.map((e) => e.id));
     emails = emails.map((e) => (ids.has(e.id) ? { ...e, isPinned: newVal } : e));
@@ -3306,20 +3314,25 @@
     const members = expandThreads([email]);
     const newVal = !(email.isFocused ?? true);
     const entries: MailSingleUndo[] = members.map((e) => ({ view: 'mail', action: 'toggleFocused', emailId: e.id, prevIsFocused: e.isFocused ?? true }));
-    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, 'Focus toggled — Ctrl+Z to undo');
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, t('toast.focusToggled'));
     const ids = new Set(members.map((e) => e.id));
     emails = emails.map((e) => (ids.has(e.id) ? { ...e, isFocused: newVal } : e));
     members.forEach((e) => fireToggleFocused(e.id, newVal));
   }
 
-  /** Strip HTML tags to produce a plain-text preview. Parsed into an inert
+  /** The whole text of HTML, whitespace collapsed. Parsed into an inert
    *  document: an element of the live one loads its images and runs handlers
    *  even while detached. */
-  function stripHtmlPreview(html: string): string {
+  function htmlText(html: string): string {
     // A line break or block boundary separates words: "Hei<br>Da" reads "Hei Da".
     const spaced = html.replace(/<\/?(br|p|div|li|tr|td|th|h[1-6]|blockquote)\b[^>]*>/gi, '$& ');
     const doc = new DOMParser().parseFromString(spaced, 'text/html');
-    return (doc.body.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 150);
+    return (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+
+  /** A plain-text preview of HTML for the message list. */
+  function stripHtmlPreview(html: string): string {
+    return htmlText(html).slice(0, 150);
   }
 
   /** Build a ComposeDraft from an Email (for drafts without draftData) */
@@ -3499,7 +3512,7 @@
     const draftEmail: Email = {
       id: draftId,
       from: { name: acct.alias || acct.name, email: acct.email, initials: acct.initials, color: acct.color },
-      to: ev.to.map((e) => ({ name: e, email: e, initials: (e[0] ?? '?').toUpperCase(), color: '#666' })),
+      to: ev.to.map((e) => ({ name: e, email: e, initials: initialsOf('', e), color: '#666' })),
       subject: ev.subject || '(No subject)',
       preview: stripHtmlPreview(body),
       body,
@@ -3535,8 +3548,8 @@
    * (a fresh compose seeds `<br>` + signature). */
   function isDraftEmpty(d: ComposeDraft, signature: string): boolean {
     if (d.to.trim() || d.cc.trim() || d.bcc.trim() || d.subject.trim() || d.attachments.length > 0) return false;
-    const bodyText = stripHtmlPreview(d.body).trim();
-    return !bodyText || bodyText === stripHtmlPreview(signature).trim();
+    const bodyText = htmlText(d.body);
+    return !bodyText || bodyText === htmlText(signature);
   }
 
   /** Mirror draft `id` into the DB — upsert when it has content, delete when
@@ -3637,8 +3650,7 @@
         const match = s.match(/^(.*?)\s*<(.+)>$/);
         const name = match ? match[1].trim() : s;
         const email = match ? match[2] : s;
-        const initials = name.split(' ').map((w) => w[0]?.toUpperCase() || '').join('').slice(0, 2) || '??';
-        return { name, email, initials, color: '#666' };
+        return { name, email, initials: initialsOf(name, email), color: '#666' };
       });
     };
 
@@ -3706,9 +3718,7 @@
 
 
   function triggerComposeSend() {
-    if (composeDraft) {
-      handleComposeSend(composeDraft);
-    }
+    composePaneRef?.handleSend();
   }
 
   async function handleComposeSend(draft: { to: string; cc: string; bcc: string; subject: string; body: string; attachments: { name: string; path: string; size: number }[] }) {
@@ -3927,6 +3937,10 @@
     const firstServers = !before?.incomingServer?.trim()
       && updated.serverSettings?.protocol === 'imap' && !!updated.serverSettings.incomingServer.trim();
     fireUpdateAccount(updated);
+    // The signature is a synced setting per account; the local entry carries it so the account echo keeps it.
+    const signature = updated.signature ?? '';
+    accounts = accounts.map((a) => (a.id === updated.id ? { ...a, signature } : a));
+    fireSetSetting(`signature:${updated.id}`, signature);
     const writes: Promise<void>[] = [];
     if (updated.serverSettings) {
       writes.push(fireSaveMailSettings(updated.id, updated.serverSettings));
@@ -4016,6 +4030,7 @@
   function applyFolderChange(accountId: string, folders: Folder[], oldId?: string, newId?: string) {
     const moved = oldId && newId && oldId !== newId ? folderSubtree(oldId) : [];
     accounts = accounts.map((a) => (a.id === accountId ? { ...a, folders } : a));
+    if (moved.length) moveFolderColours(accountId, moved, oldId!, newId!);
     if (moved.includes(activeFolder)) {
       activeFolder = newId + activeFolder.slice(oldId!.length);
       void handleSyncAccount(accountId, activeFolder);
@@ -4133,9 +4148,9 @@
     if (opts.undo === false) {
       // Filed by the app, not by a person: nothing to undo.
     } else if (existing >= 0) {
-      pushUndo({ view: 'calendar', action: 'editEvent', prevEvent: { ...acct.calendarEvents[existing] } }, 'Event updated — Ctrl+Z to undo');
+      pushUndo({ view: 'calendar', action: 'editEvent', prevEvent: { ...acct.calendarEvents[existing] } }, t('toast.eventUpdated'));
     } else {
-      pushUndo({ view: 'calendar', action: 'createEvent', eventId: event.id }, 'Event created — Ctrl+Z to undo');
+      pushUndo({ view: 'calendar', action: 'createEvent', eventId: event.id }, t('toast.eventCreated'));
     }
 
     fireSaveCalendarEvent({
@@ -4161,7 +4176,7 @@
     if (deleteMode === 'single' && instanceDate && event.recurrence) {
       // Add exception date — this is an edit, not a delete.
       const prevEvent = { ...event, recurrence: event.recurrence ? { ...event.recurrence } : undefined };
-      pushUndo({ view: 'calendar', action: 'editEvent', prevEvent }, 'Occurrence removed — Ctrl+Z to undo');
+      pushUndo({ view: 'calendar', action: 'editEvent', prevEvent }, t('toast.occurrenceRemoved'));
       const exdates = [...(event.recurrence.exdates ?? []), instanceDate];
       fireSaveCalendarEvent({
         accountId: acct.id, eventId: event.id, title: event.title,
@@ -4181,7 +4196,7 @@
       d.setDate(d.getDate() - 1);
       const endDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       const prevEvent = { ...event, recurrence: event.recurrence ? { ...event.recurrence } : undefined };
-      pushUndo({ view: 'calendar', action: 'editEvent', prevEvent }, 'Future occurrences removed — Ctrl+Z to undo');
+      pushUndo({ view: 'calendar', action: 'editEvent', prevEvent }, t('toast.futureOccurrencesRemoved'));
       fireSaveCalendarEvent({
         accountId: acct.id, eventId: event.id, title: event.title,
         start: event.start.toISOString(), end: event.end.toISOString(),
@@ -4196,7 +4211,7 @@
     }
 
     // Mode "all" or non-recurring: delete entire event.
-    pushUndo({ view: 'calendar', action: 'deleteEvent', prevEvent: { ...event } }, 'Event deleted — Ctrl+Z to undo');
+    pushUndo({ view: 'calendar', action: 'deleteEvent', prevEvent: { ...event } }, t('toast.eventDeleted'));
     fireDeleteCalendarEvent(acct.id, eventId, event);
   }
 
@@ -4207,15 +4222,13 @@
 
     const existing = acct.contacts.findIndex((c) => c.id === contact.id);
     if (existing >= 0) {
-      pushUndo({ view: 'contacts', action: 'editContact', prevContact: { ...acct.contacts[existing] } }, 'Contact updated — Ctrl+Z to undo');
+      pushUndo({ view: 'contacts', action: 'editContact', prevContact: { ...acct.contacts[existing] } }, t('toast.contactUpdated'));
     } else {
-      pushUndo({ view: 'contacts', action: 'createContact', contactId: contact.id }, 'Contact created — Ctrl+Z to undo');
+      pushUndo({ view: 'contacts', action: 'createContact', contactId: contact.id }, t('toast.contactCreated'));
     }
 
-    // Optimistic, like mail (operator ruling 2026-08-30): show the edit now,
-    // let the CardDAV PUT confirm it through the upserted echo, and roll back
-    // on contacts:contact-save-failed. Waiting for the echo left the old
-    // name on screen until the next sync.
+    // Optimistic, like mail: the edit shows at once, the upserted echo confirms it
+    // and contacts:contact-save-failed rolls it back.
     pendingContactOps.set(contact.id, { accountId: acct.id, prev: existing >= 0 ? { ...acct.contacts[existing] } : null });
     accounts = accounts.map((a) => {
       if (a.id !== acct.id) return a;
@@ -4245,7 +4258,7 @@
     const name = sender.name || sender.email;
     handleSaveContact({
       id: crypto.randomUUID(), name, email: sender.email,
-      initials: name.split(/s+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 2).toUpperCase(),
+      initials: initialsOf(sender.name, sender.email),
       color: contactColour(sender.email), photoUrl,
       emails: [{ email: sender.email, label: 'work', isDefault: true }], phones: [], addresses: [], isFavorite: false,
     }, true);
@@ -4257,7 +4270,7 @@
 
     const contactToDelete = acct.contacts.find((c) => c.id === contactId);
     if (contactToDelete) {
-      pushUndo({ view: 'contacts', action: 'deleteContact', prevContact: { ...contactToDelete } }, 'Contact deleted — Ctrl+Z to undo');
+      pushUndo({ view: 'contacts', action: 'deleteContact', prevContact: { ...contactToDelete } }, t('toast.contactDeleted'));
       // Optimistic removal; restored by the save-failed echo if the DELETE fails.
       pendingContactOps.set(contactId, { accountId: acct.id, prev: { ...contactToDelete } });
       accounts = accounts.map((a) => (a.id === acct.id ? { ...a, contacts: a.contacts.filter((c) => c.id !== contactId) } : a));
@@ -4306,8 +4319,8 @@
     const f = folders?.find((x) => x.id === id);
     return f ? folderDisplayName(f) : id;
   }
-  let readingPaneRef = $state<{ focus: () => void; scroll: (delta: number) => void; toggleHeaders: () => void; opensAsChat: (m: Email, conv: Email[]) => boolean; insertAiDraft: (replyToId: string, html: string) => void } | null>(null);
-  let composePaneRef = $state<{ focus: () => void; insertAiDraft: (html: string) => void } | null>(null);
+  let readingPaneRef = $state<{ focus: () => void; scroll: (delta: number) => void; opensAsChat: (m: Email, conv: Email[], key: string) => boolean; replyIsEmpty: () => boolean; insertAiDraft: (replyToId: string, html: string) => void } | null>(null);
+  let composePaneRef = $state<{ focus: () => void; insertAiDraft: (html: string) => void; handleSend: () => void } | null>(null);
   let titleBarRef = $state<{ focusSearch: () => void } | null>(null);
 
   let prevSearchFocus = $state<{ focusedPane: typeof focusedPane; calInnerPane: typeof calInnerPane; selectedEmailId: string; selectedContactId: string; activeNav: typeof activeNav } | null>(null);
@@ -4535,7 +4548,7 @@
                 {ownAddresses}
                 folderLabel={(id) => folderTitle(activeAccount?.folders, id)}
                 bind:threadRowIds
-                onClearSelection={() => (selectedEmailId = '')}
+                onClearSelection={() => { checkedEmailIds = new Set(); selectedEmailId = ''; }}
                 onContextMenu={handleRowContextMenu}
                 onPreviewMissing={handlePreviewMissing}
                 bind:visibleList={messageVisibleList}
@@ -4585,7 +4598,7 @@
                   {/if}
                 </div>
               {/if}
-              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} onSetSenderPicture={setSenderPicture} onToggleStar={handleToggleStar} onStarMenu={openStarMenu} onReminderDone={removeStar} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} aiDraftEnabled={aiDraftAvailable} aiDraftBusy={aiDraftLoading} onAiDraft={handleReplyBoxAiDraft} /></div>
+              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} threadKey={selectedEmail ? threadKeys.get(selectedEmail.id) ?? '' : ''} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} onSetSenderPicture={setSenderPicture} onToggleStar={handleToggleStar} onStarMenu={openStarMenu} onReminderDone={removeStar} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} aiDraftEnabled={aiDraftAvailable} aiDraftBusy={aiDraftLoading} onAiDraft={handleReplyBoxAiDraft} /></div>
             </div>
           {/if}
         {:else if activeNav === 'calendar'}
@@ -4605,7 +4618,6 @@
             {prefillMeeting}
             onResetPrefillMeeting={() => (prefillMeeting = null)}
             {searchQuery}
-            onClearSearch={() => (searchQuery = '')}
             calFocusedPane={focusedPane === 'cal-sidebar' || focusedPane === 'cal-main' ? focusedPane : 'none'}
             {calInnerPane}
             onFocusPaneRequest={(pane) => {
@@ -4876,8 +4888,8 @@
 {#if toastMessage}
   <div class="undo-toast" role="status">
     <span>{toastMessage}</span>
-    <button class="undo-toast-btn" onclick={() => { performUndo(); }}>Undo</button>
-    <button class="undo-toast-dismiss" onclick={dismissToast} aria-label="Dismiss">
+    <button class="undo-toast-btn" onclick={() => { performUndo(); }}>{t('common.undo')}</button>
+    <button class="undo-toast-dismiss" onclick={dismissToast} aria-label={t('toast.dismiss')}>
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
       </svg>

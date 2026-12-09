@@ -157,13 +157,6 @@
     refreshBlocks();
   }
 
-  function restoreSelection() {
-    if (!savedSelection) return;
-    const sel = window.getSelection();
-    sel?.removeAllRanges();
-    sel?.addRange(savedSelection);
-  }
-
   /** Focus the body with the last selection back in place. */
   function focusWithSelection() {
     const range = savedSelection?.cloneRange() ?? null;

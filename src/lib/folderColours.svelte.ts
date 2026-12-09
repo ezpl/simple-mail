@@ -39,3 +39,19 @@ export function setFolderColour(accountId: string, folderId: string, colour: Fol
   folderColours.byKey = next;
   fireSetSetting(SETTING, JSON.stringify(next));
 }
+
+/** After a rename or move, the colours of `ids` (the folder at `oldId` and its subfolders) follow them to `newId`. */
+export function moveFolderColours(accountId: string, ids: string[], oldId: string, newId: string): void {
+  const next = { ...folderColours.byKey };
+  let changed = false;
+  for (const id of ids) {
+    const colour = next[key(accountId, id)];
+    if (!colour) continue;
+    delete next[key(accountId, id)];
+    next[key(accountId, newId + id.slice(oldId.length))] = colour;
+    changed = true;
+  }
+  if (!changed) return;
+  folderColours.byKey = next;
+  fireSetSetting(SETTING, JSON.stringify(next));
+}

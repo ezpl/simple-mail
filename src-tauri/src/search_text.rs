@@ -224,9 +224,8 @@ mod tests {
         assert_eq!(build("  a\n\n\tb\u{A0}\u{FEFF}c  "), "a b c");
     }
 
-    /// Byte-for-byte agreement with the JS implementation over a real corpus.
-    /// Run `node scripts/dump-search-text.mjs > corpus.json` first and point
-    /// `SIMPLE_MAIL_SEARCH_TEXT_CORPUS` at the file.
+    /// Byte-for-byte agreement with the JS implementation over a real corpus: point
+    /// `SIMPLE_MAIL_SEARCH_TEXT_CORPUS` at a JSON dump of the JS output (no script in the repository writes one).
     #[test]
     #[ignore]
     fn matches_the_js_implementation_over_the_corpus() {

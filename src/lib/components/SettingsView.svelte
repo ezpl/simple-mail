@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { initialsOf } from '$lib/initials';
 
   // ── Blocked file types ──
   let newBlockedType = $state('');
@@ -773,7 +774,7 @@
       try {
         account = await onAddAccount({
           name: fields.name, email: fields.email, color: fields.color, avatarUrl: fields.avatarUrl,
-          initials: fields.initials.trim() || autoInitials(fields.name),
+          initials: fields.initials.trim() || initialsOf(fields.name),
         });
       } catch (e) {
         accountFormError = t('settings.saveFailed', { error: e instanceof Error ? e.message : String(e) });
@@ -831,7 +832,7 @@
     userDisplayName().then((full) => {
       if (!full || !showAddForm || accountForm.firstName || accountForm.lastName) return;
       [accountForm.firstName, accountForm.lastName] = splitDisplayName(full);
-      accountForm.initials = autoInitials(buildAccountName(accountForm));
+      accountForm.initials = initialsOf(buildAccountName(accountForm));
     }).catch(() => {});
   }
 
@@ -850,10 +851,6 @@
       return;
     }
     if (accounts.length > 0) selectAccount(accounts[0]);
-  }
-
-  function autoInitials(name: string): string {
-    return name.split(' ').filter(Boolean).map(w => w[0]).join('').toUpperCase().slice(0, 2);
   }
 
   async function takeAccountPicture(file: File | null | undefined) {
@@ -1565,9 +1562,11 @@
     aiSaving = true; aiSaveError = null;
     try {
       await fireSetAiConfig(aiConfigInput());
-      if (aiKeyDirty && aiForm.apiKey) aiHasKey = true;
+      // A save that changes a base URL's host drops its stored key, so the stored state is read back.
+      const cfg = await getAiConfig();
+      aiHasKey = cfg?.hasKey ?? (aiHasKey || (aiKeyDirty && !!aiForm.apiKey));
+      decisionHasKey = cfg?.hasDecisionKey ?? (decisionHasKey || (decisionKeyDirty && !!aiForm.decisionApiKey));
       aiForm.apiKey = ''; aiKeyDirty = false;
-      if (decisionKeyDirty && aiForm.decisionApiKey) decisionHasKey = true;
       aiForm.decisionApiKey = ''; decisionKeyDirty = false;
       flashSaveSuccess();
     } catch (e) {
@@ -2876,11 +2875,11 @@
               <div class="form-row-inline">
                 <label class="form-row" style="flex:1">
                   <span class="form-label">{t('settings.firstName')}</span>
-                  <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.firstName} oninput={() => accountForm.initials = autoInitials(buildAccountName(accountForm))} />
+                  <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.firstName} oninput={() => accountForm.initials = initialsOf(buildAccountName(accountForm))} />
                 </label>
                 <label class="form-row" style="flex:1">
                   <span class="form-label">{t('settings.lastName')}</span>
-                  <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.lastName} oninput={() => accountForm.initials = autoInitials(buildAccountName(accountForm))} />
+                  <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.lastName} oninput={() => accountForm.initials = initialsOf(buildAccountName(accountForm))} />
                 </label>
               </div>
               <label class="form-row">

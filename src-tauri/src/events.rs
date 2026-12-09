@@ -373,8 +373,7 @@ pub struct ContactUpsertedEvent {
 }
 
 /// A contact save or delete did not reach the CardDAV server (or the local DB).
-/// Contacts are applied optimistically in the UI, so this is the rollback
-/// signal; without it the earlier 400/409 failures were invisible (2026-08-30).
+/// Contacts are applied optimistically in the UI, so this is the rollback signal.
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ContactSaveFailedEvent {

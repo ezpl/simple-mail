@@ -1,31 +1,5 @@
-/**
- * emailBody.ts — unwrap a received mail's HTML so it can be re-wrapped inside
- * the reading pane's own controlled document.
- *
- * The rule is subtractive: remove document scaffolding, keep everything else in
- * document order. Earlier versions extracted the span *between* `<body>` and
- * `</body>` instead, which silently deleted mail whenever a message wasn't the
- * single well-formed document that shape assumes — and real mail routinely
- * isn't:
- *
- *   - Drag-and-drop builders (Medium, 3DEXPERIENCE) drop entire
- *     `<!DOCTYPE html>…</html>` documents into an "HTML block" cell, so the
- *     first `</body>` arrives a fifth of the way in and a lazy match threw away
- *     the rest — ~90% of a Medium newsletter, leaving a pane with no text.
- *   - Forwarding clients wrap the original message in a `<div>`, putting the
- *     "---------- Forwarded message ----------  From:/Date:/Subject:/To:"
- *     attribution *before* the only `<body>` tag, where extraction never
- *     reached it.
- *
- * Both failures render a well-formed, correctly-sized document that is simply
- * missing the mail, so nothing downstream can notice. `scripts/check-body-unwrap.mjs`
- * asserts the invariant directly — run it after changing this file.
- *
- * Lives outside ReadingPane.svelte so that script can exercise the real
- * transform. The regexes were previously built with `new RegExp('<' + '/body>')`
- * concatenation to keep literal closing tags away from the Svelte parser; in a
- * plain .ts module that constraint is gone and they can be ordinary literals.
- */
+// Removes document scaffolding from a received mail's HTML and keeps everything else in order;
+// scripts/check-body-unwrap.mjs checks that no visible text is lost.
 
 /** Does this body look like a whole document rather than a fragment?
  *  Only documents go through {@link unwrapHtmlDocument}. */
@@ -166,38 +140,8 @@ export function buildMailDocument(body: string, opts: MailDocumentOptions = {}):
   // white rendering), so drop inline text colors unreadable on white —
   // e.g. dark-theme-editor pastes. Native-dark mail manages its own colors.
   const content = deferImageLoading(ensureReadableTextColors(unwrapped));
-  // Dark theme renders the white document through an invert, then inverts
-  // pictorial content back — but only the *counter*-filter lives here. The
-  // document-wide invert is applied by the reading pane, to the scroller that
-  // holds this iframe (`.email-scroll.inverted`).
-  //
-  // It has to be applied out there, to a viewport-sized box. A filter on an
-  // element *inside* this document makes WebKitGTK render the filtered result
-  // into a single surface covering the whole mail, and the pane sizes this
-  // iframe to the full message — a Medium digest is ~4700px tall, which on a 2x display is a
-  // ~9400px surface. Past a size threshold WebKit stops painting most of it and
-  // nothing invalidates it afterwards: the mail shows blank or half-blank,
-  // stays that way, and returns the moment something forces a real repaint —
-  // dragging a selection over it, resizing the window, or moving it between
-  // sway workspaces, which unmaps and remaps the surface. Light theme never
-  // sees it, having no filter.
-  //
-  // Confirmed on WebKitGTK 2.52 / 2x display, in this order: `html{filter}`
-  // fails; `body{filter}` fails the same way, so it is not about the frame
-  // root; on the iframe element from the parent it paints correctly but is
-  // re-rasterized by every unrelated repaint in the app, so hovering the
-  // message list blinks the mail. Only a filter on a box clipped to the
-  // viewport is both correct and cheap. The threshold tracks the pane's area,
-  // not the mail's: halving the window's width cures it, and so does halving
-  // its height. Do not move this back inside the document.
-  //
-  // The two filters must stay in step: this one and the pane's are inverses of
-  // each other, so an image comes out of the pair as authored.
-  //
-  // Cost, measured on a 4631px, 79-image digest in Chromium: +2ms on initial
-  // render and +1.2ms per resize versus light, essentially all of it from this
-  // per-image counter-filter rather than the document-wide one. Small, but it
-  // is why the resize path is worth keeping quiet (see makeResizeScheduler).
+  // Counter-filter only; the document-wide invert sits on the pane's viewport-sized scroller, because
+  // WebKitGTK stops painting a filtered surface larger than the pane. The two filters are inverses.
   const darkCss = darkMode ? `
       img,video,picture,svg,canvas,[style*="background-image"]{filter:invert(0.9) hue-rotate(170deg);}
     ` : '';
