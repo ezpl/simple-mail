@@ -71,7 +71,8 @@
     "colourBlue": "Azul",
     "colourPurple": "Morado",
     "colourPink": "Rosa",
-    "outbox": "Bandeja de salida"
+    "outbox": "Bandeja de salida",
+    "starred": "Destacados"
   },
   "messageList": {
     "priority": "Prioridad",
@@ -926,5 +927,21 @@
     "markNotComplete": "Marcar como no completada",
     "saveFailed": "No se pudo guardar la tarea: {error}",
     "syncFailed": "No se pudieron sincronizar las tareas: {error}"
+  },
+  "star": {
+    "remindMe": "Recordarme",
+    "laterToday": "Más tarde hoy",
+    "tonight": "Esta tarde",
+    "tomorrow": "Mañana",
+    "weekend": "Este fin de semana",
+    "nextWeek": "La próxima semana",
+    "month": "En un mes",
+    "pick": "Elegir fecha y hora…",
+    "set": "Establecer",
+    "noReminder": "Sin recordatorio",
+    "removeStar": "Quitar destacado",
+    "due": "Recordatorio pendiente",
+    "done": "Hecho",
+    "postpone": "Posponer"
   }
 }

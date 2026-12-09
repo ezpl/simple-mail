@@ -5,6 +5,7 @@
   import { contactColour } from '$lib/contactColour';
   import { t } from '$lib/i18n/index.svelte';
   import { beginFolderDrag } from '$lib/folderDrag.svelte';
+  import { dueOf, formatReminder } from '$lib/starReminders.svelte';
   import { mailView, setThreadPreview, type ThreadPreview } from '$lib/mailView.svelte';
 
   interface Props {
@@ -42,9 +43,13 @@
     onFocusList?: () => void;
     /** Rows with these ids started a drag; returns how many messages the drag carries. */
     onDragMessages?: (ids: string[]) => number;
+    /** Sort the rows with this instead of pinned first, newest first. */
+    order?: (a: Email, b: Email) => number;
+    /** The reminder menu for a message: arrow or right-click on its star. */
+    onStarMenu?: (email: Email, ev: MouseEvent) => void;
   }
 
-  let { emails, selectedEmail, currentFolder, folderName, onSelectEmail, onOpenDraft, onOpenWindow, onToggleStar, onTogglePin, onToggleFocused, onDeleteEmail, onClearSelection, onContextMenu, onPreviewMissing, visibleList = $bindable([]), active = false, checkedIds = $bindable(new Set<string>()), threaded = false, conversationOf = (e: Email) => [e], ownAddresses = [], folderLabel = (id: string) => id, threadRowIds = $bindable(new Set<string>()), onFocusList, onDragMessages }: Props = $props();
+  let { emails, selectedEmail, currentFolder, folderName, onSelectEmail, onOpenDraft, onOpenWindow, onToggleStar, onTogglePin, onToggleFocused, onDeleteEmail, onClearSelection, onContextMenu, onPreviewMissing, visibleList = $bindable([]), active = false, checkedIds = $bindable(new Set<string>()), threaded = false, conversationOf = (e: Email) => [e], ownAddresses = [], folderLabel = (id: string) => id, threadRowIds = $bindable(new Set<string>()), onFocusList, onDragMessages, order, onStarMenu }: Props = $props();
 
   let activeTab = $state<'focused' | 'other'>('focused');
   let filterSort = $state<'date' | 'starred' | 'unread'>('date');
@@ -88,10 +93,10 @@
     } else if (filterSort === 'unread') {
       list = list.filter(e => !e.isRead);
     }
-    list = [...list].sort((a, b) => {
+    list = [...list].sort(order ?? ((a, b) => {
       if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
       return new Date(b.date).getTime() - new Date(a.date).getTime();
-    });
+    }));
     return list;
   });
 
@@ -536,7 +541,7 @@
             {/if}
             <div class="cell-r1">
             <div class="hover-actions">
-                <button class="hover-btn" tabindex="-1" class:active={email.isStarred} aria-label="Star" data-tooltip={email.isStarred ? t('messageList.unstar') : t('messageList.star')} data-tooltip-position="bottom" onclick={(e) => handleAction(e, () => onToggleStar?.(email))}>
+                <button class="hover-btn" tabindex="-1" class:active={email.isStarred} aria-label="Star" data-tooltip={email.isStarred ? t('messageList.unstar') : t('messageList.star')} data-tooltip-position="bottom" onclick={(e) => handleAction(e, () => onToggleStar?.(email))} oncontextmenu={(e) => onStarMenu?.(email, e)}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill={email.isStarred ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.5">
                     <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
                   </svg>
@@ -568,6 +573,17 @@
               {#if email.hasAttachment}
                 <svg class="indicator-icon" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
                   <path fill="currentColor" d="M2.283 7.975a.5.5 0 0 0 .854.354l4.595-4.597a2.5 2.5 0 1 1 3.536 3.536l-5.303 5.303a1 1 0 0 1-1.414-1.414l5.303-5.303a.5.5 0 0 0-.708-.708L3.843 10.45a2 2 0 1 0 2.828 2.828l5.303-5.303a3.5 3.5 0 1 0-4.95-4.95L2.43 7.621a.5.5 0 0 0-.146.354"/>
+                </svg>
+              {/if}
+              {#if email.isStarred}
+                {@const due = dueOf(email)}
+                {#if due}
+                  <span class="reminder-mark" class:due={due.getTime() <= clockNow().getTime()} data-tooltip={formatReminder(due, clockNow())}>
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
+                  </span>
+                {/if}
+                <svg class="indicator-icon star-mark" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-label={t('messageList.star')}>
+                  <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
                 </svg>
               {/if}
               {@render kindIcon(kind)}
@@ -1164,6 +1180,19 @@
 
   .indicator-icon {
     color: var(--text-tertiary);
+  }
+
+  .star-mark {
+    color: var(--accent-text-active);
+  }
+
+  .reminder-mark {
+    display: inline-flex;
+    color: var(--text-secondary);
+  }
+
+  .reminder-mark.due {
+    color: #d13438;
   }
 
   /* ── Empty State ── */

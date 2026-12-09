@@ -28,6 +28,8 @@
     onDropMessages?: (folderId: string) => void;
     /** Mark every message in the folder read. */
     onMarkFolderRead?: (id: string) => void;
+    /** Starred messages whose reminder is due, shown beside Starred. */
+    dueCount?: number;
   }
 
   let {
@@ -46,6 +48,7 @@
     onDeleteFolder,
     onDropMessages,
     onMarkFolderRead,
+    dueCount = 0,
   }: Props = $props();
 
   // ── Inline name field: a new folder under `parent`, or a new name for `id` ──
@@ -476,6 +479,17 @@
         </svg>
       </button>
     </div>
+    <!-- Starred messages of every folder of the account, due reminders first. -->
+    <button class="folder-item" class:selected={selectedFolder === 'starred'} onclick={() => onSelectFolder('starred')}>
+      <span class="folder-chevron-space"></span>
+      <span class="folder-icon">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+        </svg>
+      </span>
+      <span class="folder-name">{t('folders.starred')}</span>
+      {#if dueCount > 0}<span class="unread-badge">{dueCount}</span>{/if}
+    </button>
     {#if editing?.mode === 'create' && editing.parent === ''}
       {@render nameField(0, t('folders.newFolder'))}
     {/if}

@@ -71,7 +71,8 @@
     "colourBlue": "Blau",
     "colourPurple": "Lila",
     "colourPink": "Rosa",
-    "outbox": "Postausgang"
+    "outbox": "Postausgang",
+    "starred": "Markiert"
   },
   "messageList": {
     "priority": "Priorität",
@@ -926,5 +927,21 @@
     "markNotComplete": "Als nicht erledigt markieren",
     "saveFailed": "Die Aufgabe konnte nicht gespeichert werden: {error}",
     "syncFailed": "Die Aufgaben konnten nicht synchronisiert werden: {error}"
+  },
+  "star": {
+    "remindMe": "Erinnern",
+    "laterToday": "Später heute",
+    "tonight": "Heute Abend",
+    "tomorrow": "Morgen",
+    "weekend": "Dieses Wochenende",
+    "nextWeek": "Nächste Woche",
+    "month": "In einem Monat",
+    "pick": "Datum und Uhrzeit wählen…",
+    "set": "Festlegen",
+    "noReminder": "Keine Erinnerung",
+    "removeStar": "Markierung entfernen",
+    "due": "Erinnerung fällig",
+    "done": "Erledigt",
+    "postpone": "Verschieben"
   }
 }

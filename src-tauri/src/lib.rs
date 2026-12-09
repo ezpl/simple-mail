@@ -35,6 +35,7 @@ mod mail_window;
 mod settings_sync;
 mod settings_sync_local;
 mod tasks;
+mod star_reminders;
 
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -3009,9 +3010,16 @@ async fn move_emails(state: tauri::State<'_, AppState>, account_id: String, emai
 }
 
 /// Delete many messages: to Deleted, or for good when `permanent` or already in Deleted, which needs `confirmed`.
+/// Their star reminders go with them.
 #[tauri::command]
 async fn delete_emails(state: tauri::State<'_, AppState>, account_id: String, email_ids: Vec<String>, permanent: bool, confirmed: bool) -> Result<(), String> {
-    mail_service::delete_emails(&state.db, &account_id, &email_ids, permanent, confirmed).await
+    let keys = star_reminders::keys_of(&*state.db.lock().map_err(|e| e.to_string())?, &email_ids);
+    mail_service::delete_emails(&state.db, &account_id, &email_ids, permanent, confirmed).await?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    for k in keys {
+        star_reminders::set(&conn, &k, None).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// Mark every message in a folder read: local rows at once, the server's unseen set in one command.
@@ -8059,6 +8067,7 @@ pub fn run() {
             db::run_migrations(&conn).expect("failed to run database migrations");
             settings_sync_local::init_tables(&conn).expect("failed to initialize settings sync tables");
             tasks::init_tables(&conn).expect("failed to initialize task tables");
+            star_reminders::init_tables(&conn).expect("failed to initialize star reminder table");
 
             // Only seed mock data in debug builds (tauri dev).
             // Release builds (tauri build) start with an empty database.
@@ -8116,6 +8125,8 @@ pub fn run() {
             set_account_positions,
             update_email_read,
             update_email_starred,
+            star_reminders::star_reminders_list,
+            star_reminders::star_reminder_set,
             update_email_replied,
             update_email_pinned,
             update_email_focused,

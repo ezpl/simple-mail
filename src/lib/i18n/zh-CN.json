@@ -71,7 +71,8 @@
     "colourBlue": "蓝色",
     "colourPurple": "紫色",
     "colourPink": "粉色",
-    "outbox": "发件箱"
+    "outbox": "发件箱",
+    "starred": "星标"
   },
   "messageList": {
     "priority": "优先",
@@ -926,5 +927,21 @@
     "markNotComplete": "标记为未完成",
     "saveFailed": "无法保存任务：{error}",
     "syncFailed": "无法同步任务：{error}"
+  },
+  "star": {
+    "remindMe": "提醒我",
+    "laterToday": "今天稍后",
+    "tonight": "今晚",
+    "tomorrow": "明天",
+    "weekend": "本周末",
+    "nextWeek": "下周",
+    "month": "一个月后",
+    "pick": "选择日期和时间…",
+    "set": "设置",
+    "noReminder": "不提醒",
+    "removeStar": "取消星标",
+    "due": "提醒已到期",
+    "done": "完成",
+    "postpone": "推迟"
   }
 }

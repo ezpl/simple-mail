@@ -210,6 +210,10 @@ fn gather(conn: &Connection, profile: &str) -> Result<BTreeMap<String, Value>, S
     if let Some(ai) = gather_ai(conn)? {
         out.insert("ai".to_string(), ai);
     }
+    // Star reminders follow the user, one record each so two PCs setting different ones both keep theirs.
+    for (mid, due) in rows(conn, "SELECT message_id, due_at FROM star_reminders", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        out.insert(format!("reminder:{mid}"), Value::String(due));
+    }
     let ignored: Vec<String> = rows(conn, "SELECT email FROM ignored_addresses ORDER BY email", [], |r| r.get(0))?;
     if !ignored.is_empty() {
         out.insert("ignoredAddresses".to_string(), json!(ignored));
@@ -442,6 +446,12 @@ fn apply(conn: &mut Connection, profile: &str, changed: &[(String, Record)]) -> 
         if !is_per_pc_setting(&k) {
             conn.execute("DELETE FROM settings WHERE key = ?1", [k]).map_err(s)?;
         }
+    }
+    for (mid, v) in of("reminder:", false) {
+        crate::star_reminders::set(conn, &mid, Some(v.as_str().unwrap_or(""))).map_err(s)?;
+    }
+    for (mid, _) in of("reminder:", true) {
+        crate::star_reminders::set(conn, &mid, None).map_err(s)?;
     }
     if let Some((_, v)) = changed.iter().find(|(k, r)| k == "ai" && !r.deleted) {
         apply_ai(conn, &v.value)?;
@@ -1030,6 +1040,7 @@ mod tests {
         crate::ai_config::init_ai_tables(&conn).unwrap();
         init_tables(&conn).unwrap();
         crate::tasks::init_tables(&conn).unwrap();
+        crate::star_reminders::init_tables(&conn).unwrap();
         conn.execute("INSERT INTO sync_profiles (id, name) VALUES ('p', 'Personal')", []).unwrap();
         conn
     }
@@ -1040,6 +1051,7 @@ mod tests {
         "account_collections.*", "dav_server_users.*", "mail_server_settings.*", "caldav_settings.*", "carddav_settings.*",
         "accounts.*", "logins.id", "caldav_collection_state.account_id", "caldav_collection_state.collection_url",
         "caldav_collection_state.visible", "task_lists.account_id", "task_lists.url", "task_lists.visible",
+        "star_reminders.*",
     ];
 
     /// Columns that stay on this PC, each with the reason.
@@ -1085,6 +1097,7 @@ mod tests {
         crate::db::run_migrations(&conn).unwrap();
         init_tables(&conn).unwrap();
         crate::tasks::init_tables(&conn).unwrap();
+        crate::star_reminders::init_tables(&conn).unwrap();
 
         let tables: Vec<String> = rows(&conn, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'", [], |r| r.get(0)).unwrap();
         let mut unclassified = Vec::new();

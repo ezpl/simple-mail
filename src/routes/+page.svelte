@@ -16,8 +16,10 @@
   import FolderModal from '$lib/components/FolderModal.svelte';
   import InvitePreview from '$lib/components/InvitePreview.svelte';
   import MoveMenu from '$lib/components/MoveMenu.svelte';
+  import StarMenu from '$lib/components/StarMenu.svelte';
+  import { reminderKey, dueOf, isDue, setReminder, forgetReminders, starredOrder, startReminders, type ReminderTarget } from '$lib/starReminders.svelte';
   import { rememberFolder, parseRecentFolders } from '$lib/recentFolders';
-  import { clockToday } from '$lib/clock.svelte';
+  import { clockToday, clockNow } from '$lib/clock.svelte';
   import IcsImportDialog from '$lib/components/IcsImportDialog.svelte';
   import { isCalendarAttachment } from '$lib/utils/attachments';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -696,6 +698,7 @@
 
   onMount(async () => {
     requestNotificationPermission();
+    void startReminders(openFromReminder);
     refreshMutedAddresses();
 
     // Background offline-download worker emits batches of newly-downloaded
@@ -736,7 +739,7 @@
       const isEditing = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.isContentEditable;
 
       // ── Don't intercept shortcuts when a modal/overlay/dialog is open ──
-      if (showSettings || requireAccountSetup || folderModal || movePicker) return;
+      if (showSettings || requireAccountSetup || folderModal || movePicker || starMenu) return;
       if (target instanceof Element && target.closest('[role="alertdialog"]')) return;
       if (target instanceof Element && target.closest('.ev-modal')) return;
       if (document.querySelector('.ev-delete-recur-dialog')) return;
@@ -1140,6 +1143,8 @@
 
       // Delete: Delete or Ctrl+D
       if (e.key === 'Delete' || (mod && e.key === 'd')) { e.preventDefault(); handleDeleteSelectedEmail(e.key === 'Delete' && e.shiftKey); return; }
+      // Star: Insert, as in Outlook
+      if (e.key === 'Insert' && !mod && !e.shiftKey && !e.altKey && (focusedPane === 'messages' || focusedPane === 'reading')) { e.preventDefault(); toggleStarSelection(); return; }
       // Archive: Backspace
       if (e.key === 'Backspace' && !mod && !e.shiftKey) { e.preventDefault(); handleArchiveSelectedEmail(); return; }
       // Move: Ctrl+Shift+V — toggle move menu in CommandBar
@@ -1179,7 +1184,7 @@
       if (accounts.length > 0) {
         const startAccount = accounts.find((a) => a.id === lastAccountId) ?? accounts[0];
         applyAccountState(startAccount.id, accounts);
-        if (lastFolder && (lastFolder === 'outbox' || startAccount.folders.some((f) => f.id === lastFolder))) handleSelectFolder(lastFolder);
+        if (lastFolder && (lastFolder === 'outbox' || lastFolder === 'starred' || startAccount.folders.some((f) => f.id === lastFolder))) handleSelectFolder(lastFolder);
         contactLists = await getContactLists(startAccount.id);
         startupStatus = 'ready';
         launchMailArg().then((arg) => { if (arg) openMailArg(arg, startAccount.id, startAccount.signature ?? ''); }).catch(() => {});
@@ -1954,7 +1959,9 @@
   }
 
   /** A message is listed in its own folder and in every user folder (Gmail label) holding a copy. */
-  const inFolder = (e: Email, id: string) => e.folder === id || !!e.labelFolders?.includes(id);
+  const inFolder = (e: Email, id: string) => id === 'starred'
+    ? e.isStarred && e.folder !== 'deleted' && e.folder !== 'junk'
+    : e.folder === id || !!e.labelFolders?.includes(id);
 
   // Ignored senders are hidden from the message list (drafts/sent stay
   // visible even if you've muted yourself — the filter only applies to the
@@ -2864,7 +2871,7 @@
 
   function handleSelectFolder(folderId: string) {
     activeFolder = folderId;
-    const fe = emails.filter((e) => e.folder === folderId);
+    const fe = emails.filter((e) => inFolder(e, folderId));
 
     // When switching folders, close any open compose (draft stays saved in emails array)
     if (composeMode && activeDraftId) {
@@ -2983,7 +2990,7 @@
     const accountId = activeAccountId;
     selectAfter(targets);
     targets.forEach((e) => applyOptimisticDelete(e));
-    deleteEmails(accountId, targets.map((e) => e.id), false, false).catch((err) => {
+    deleteEmails(accountId, targets.map((e) => e.id), false, false).then(() => forgetReminders(targets.map(reminderKey))).catch((err) => {
       targets.forEach((e) => patchEmail(e.id, { folder: e.folder }));
       syncErrors = [t('messageList.changeFailed', { error: String(err) })];
     });
@@ -3004,6 +3011,7 @@
     clearBatchSelection();
     try {
       await deleteEmails(accountId, ids, true, true);
+      forgetReminders(gone.map(reminderKey));
     } catch (err) {
       emails = [...emails, ...gone];
       syncErrors = [t('messageList.changeFailed', { error: String(err) })];
@@ -3199,6 +3207,8 @@
 
   function handleToggleStar(email: Email) {
     const conversation = expandThreads([email]);
+    // Removing the star removes the reminder with it.
+    if (conversation.some((e) => e.isStarred)) conversation.forEach((e) => { if (dueOf(e)) setReminder(reminderKey(e), null); });
     if (conversation.length > 1) {
       const newVal = !conversation.some((e) => e.isStarred);
       const entries: MailSingleUndo[] = conversation.map((e) => ({ view: 'mail', action: 'toggleStar', emailId: e.id, prevIsStarred: e.isStarred }));
@@ -3211,6 +3221,72 @@
     patchEmail(email.id, { isStarred: newVal });
     fireToggleStar(activeAccountId, email.id, newVal);
   }
+
+  // ── Star reminders ──
+  let starMenu = $state<{ emailId: string; x: number; y: number } | null>(null);
+  let starMenuEmail = $derived(starMenu ? emails.find((e) => e.id === starMenu!.emailId) ?? null : null);
+
+  /** The reminder menu, under the control clicked or at the pointer for a right-click. */
+  function openStarMenu(email: Email, ev: MouseEvent) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const r = ev.type === 'contextmenu' ? null : (ev.currentTarget as HTMLElement | null)?.getBoundingClientRect();
+    rowMenu = null;
+    starMenu = { emailId: email.id, x: r ? r.left : ev.clientX, y: r ? r.bottom + 4 : ev.clientY };
+  }
+
+  /** Star the message if it is not, and remind at `at`. */
+  function remindAt(email: Email, at: Date) {
+    starMenu = null;
+    if (!email.isStarred) {
+      pushUndo({ view: 'mail', action: 'toggleStar', emailId: email.id, prevIsStarred: false }, 'Starred — Ctrl+Z to undo');
+      patchEmail(email.id, { isStarred: true });
+      fireToggleStar(activeAccountId, email.id, true);
+    }
+    setReminder(reminderKey(email), at);
+  }
+
+  function removeReminder(email: Email) {
+    starMenu = null;
+    setReminder(reminderKey(email), null);
+  }
+
+  /** Done with a reminder, or Remove star: the star and its reminder go. */
+  function removeStar(email: Email) {
+    starMenu = null;
+    if (email.isStarred) handleToggleStar(email);
+    else if (dueOf(email)) setReminder(reminderKey(email), null);
+  }
+
+  /** Insert: star or unstar the checked messages, else the selected one. */
+  function toggleStarSelection() {
+    if (checkedEmailIds.size === 0) { if (selectedEmail) handleToggleStar(selectedEmail); return; }
+    const targets = emails.filter((e) => checkedEmailIds.has(e.id));
+    const newVal = !targets.every((e) => e.isStarred);
+    const changed = targets.filter((e) => e.isStarred !== newVal);
+    if (changed.length === 0) return;
+    if (!newVal) changed.forEach((e) => { if (dueOf(e)) setReminder(reminderKey(e), null); });
+    const entries: MailSingleUndo[] = changed.map((e) => ({ view: 'mail', action: 'toggleStar', emailId: e.id, prevIsStarred: e.isStarred }));
+    changed.forEach((e) => { patchEmail(e.id, { isStarred: newVal }); fireToggleStar(activeAccountId, e.id, newVal); });
+    pushUndo({ view: 'mail', action: 'batch', entries }, `${newVal ? 'Starred' : 'Unstarred'} ${entries.length} — Ctrl+Z to undo`);
+  }
+
+  /** A reminder notification was clicked: the message opens in the Starred view of its account. */
+  async function openFromReminder(target: ReminderTarget) {
+    void getCurrentWindow().setFocus();
+    activeNav = 'mail';
+    const loginOf = (a: Account) => a.loginId || a.id;
+    const acct = accounts.find((a) => a.id === activeAccountId && loginOf(a) === target.loginId) ?? accounts.find((a) => loginOf(a) === target.loginId);
+    if (acct && acct.id !== activeAccountId) await handleSelectAccount(acct.id);
+    handleSelectFolder('starred');
+    selectedEmailId = target.emailId;
+  }
+
+  /** Starred messages whose reminder is due, for the count beside Starred. */
+  let dueCount = $derived.by(() => {
+    const now = clockNow().getTime();
+    return emails.filter((e) => isDue(e, now) && e.folder !== 'deleted').length;
+  });
 
   // Pin and focus set one value on every message of a conversation row, as star does.
   function handleTogglePin(email: Email) {
@@ -4210,6 +4286,7 @@
 
   /** A folder's name in the interface language, or its id when the account has no such folder. */
   function folderTitle(folders: Account['folders'] | undefined, id: string): string {
+    if (id === 'starred') return t('folders.starred');
     const f = folders?.find((x) => x.id === id);
     return f ? folderDisplayName(f) : id;
   }
@@ -4342,6 +4419,15 @@
               <span>{t('readingPane.openInNewWindow')}</span>
             </button>
           {/if}
+          {#if selectedEmail && selectedEmail.folder !== 'drafts' && selectedEmail.folder !== 'outbox'}
+            {@const target = selectedEmail}
+            <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = false)} onclick={() => { rowMenu = null; toggleStarSelection(); }}>
+              <span>{target.isStarred ? t('star.removeStar') : t('messageList.star')}</span><span class="row-menu-shortcut">Insert</span>
+            </button>
+            <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = false)} onclick={() => { if (rowMenu) starMenu = { emailId: target.id, x: rowMenu.x, y: rowMenu.y }; rowMenu = null; }}>
+              <span>{t('star.remindMe')}…</span>
+            </button>
+          {/if}
           <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = true)} onclick={() => rowMenu && (rowMenu.open = true)}>
             <span>{t('folders.moveTo')}</span><span class="row-menu-shortcut">Ctrl+Shift+M ›</span>
           </button>
@@ -4352,6 +4438,12 @@
             </div>
           {/if}
         </div>
+      {/if}
+
+      {#if starMenu && starMenuEmail}
+        {@const target = starMenuEmail}
+        <StarMenu x={starMenu.x} y={starMenu.y} starred={target.isStarred} hasReminder={!!dueOf(target)}
+          onPick={(at) => remindAt(target, at)} onRemoveReminder={() => removeReminder(target)} onRemoveStar={() => removeStar(target)} onClose={() => (starMenu = null)} />
       {/if}
 
       {#if movePicker}
@@ -4390,6 +4482,7 @@
                 onMoveFolder={handleMoveFolder}
                 onDeleteFolder={handleDeleteFolder}
                 onDropMessages={handleDropMessages}
+                {dueCount}
                 onToggleFolderFavorite={handleToggleFolderFavorite}
                 onEmptyFolder={handleEmptyFolder}
                 onMarkFolderRead={handleMarkFolderRead}
@@ -4434,6 +4527,8 @@
                 onFocusList={() => (focusedPane = 'messages')}
                 bind:checkedIds={checkedEmailIds}
                 onDragMessages={handleDragMessages}
+                order={activeFolder === 'starred' ? starredOrder : undefined}
+                onStarMenu={openStarMenu}
             />
             </div>
           </div>
@@ -4474,7 +4569,7 @@
                   {/if}
                 </div>
               {/if}
-              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} onSetSenderPicture={setSenderPicture} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} /></div>
+              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} onSetSenderPicture={setSenderPicture} onToggleStar={handleToggleStar} onStarMenu={openStarMenu} onReminderDone={removeStar} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} /></div>
             </div>
           {/if}
         {:else if activeNav === 'calendar'}

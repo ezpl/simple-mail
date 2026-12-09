@@ -71,7 +71,8 @@
     "colourBlue": "Blue",
     "colourPurple": "Purple",
     "colourPink": "Pink",
-    "outbox": "Outbox"
+    "outbox": "Outbox",
+    "starred": "Starred"
   },
   "messageList": {
     "priority": "Priority",
@@ -926,5 +927,21 @@
     "markNotComplete": "Mark as not completed",
     "saveFailed": "The task could not be saved: {error}",
     "syncFailed": "Tasks could not be synced: {error}"
+  },
+  "star": {
+    "remindMe": "Remind me",
+    "laterToday": "Later today",
+    "tonight": "Tonight",
+    "tomorrow": "Tomorrow",
+    "weekend": "This weekend",
+    "nextWeek": "Next week",
+    "month": "In a month",
+    "pick": "Pick date and time…",
+    "set": "Set",
+    "noReminder": "No reminder",
+    "removeStar": "Remove star",
+    "due": "Reminder due",
+    "done": "Done",
+    "postpone": "Postpone"
   }
 }

@@ -16,7 +16,7 @@ export const mailView = $state({
 });
 
 /** Folders always listed one message per row. */
-export const FLAT_FOLDERS = new Set(['deleted', 'archive', 'drafts']);
+export const FLAT_FOLDERS = new Set(['deleted', 'archive', 'drafts', 'starred']);
 
 export async function loadMailView(): Promise<void> {
   const [threaded, preview, order, view] = await Promise.all([

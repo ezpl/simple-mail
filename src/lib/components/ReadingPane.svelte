@@ -21,6 +21,8 @@
   import { escapeHtml, sanitizeMailHtml } from '$lib/sanitizeHtml';
   import { installRenderTraceConsole } from '$lib/renderTrace';
   import { t } from '$lib/i18n/index.svelte';
+  import { dueOf, formatReminder } from '$lib/starReminders.svelte';
+  import { clockNow } from '$lib/clock.svelte';
   import { contactColour } from '$lib/contactColour';
   import { pictureFile, PICTURE_ACCEPT } from '$lib/picture';
   import { splitBody, visibleBody, type ShowParts } from '$lib/quoteStrip';
@@ -94,9 +96,14 @@
     onReplyRestored?: () => void;
     /** A picture chosen or dropped on a sender's avatar: saved to that sender's contact, or a new local one. */
     onSetSenderPicture?: (sender: { name: string; email: string }, file: File) => void;
+    onToggleStar?: (email: Email) => void;
+    /** The reminder menu for a message, from the arrow beside its star or a right-click on the star. */
+    onStarMenu?: (email: Email, ev: MouseEvent) => void;
+    /** A due reminder was marked done: the star goes. */
+    onReminderDone?: (email: Email) => void;
   }
 
-  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored, onSetSenderPicture }: Props = $props();
+  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored, onSetSenderPicture, onToggleStar, onStarMenu, onReminderDone }: Props = $props();
 
   // The sender whose avatar was clicked, waiting for the file picker.
   let pictureInput = $state<HTMLInputElement>(undefined!);
@@ -734,9 +741,41 @@
       </div>
 {/snippet}
 
+{#snippet starControl(m: Email)}
+  {#if onToggleStar && m.folder !== 'drafts' && m.folder !== 'outbox'}
+    {@const due = dueOf(m)}
+    <span class="star-control">
+      <button type="button" class="star-btn" class:active={m.isStarred} aria-pressed={m.isStarred}
+        aria-label={m.isStarred ? t('messageList.unstar') : t('messageList.star')} title={`${m.isStarred ? t('messageList.unstar') : t('messageList.star')} (Insert)`}
+        onclick={(e) => { e.stopPropagation(); onToggleStar(m); }} oncontextmenu={(e) => onStarMenu?.(m, e)}>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill={m.isStarred ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+        </svg>
+      </button>
+      <button type="button" class="star-arrow" aria-label={t('star.remindMe')} title={t('star.remindMe')} aria-haspopup="menu" onclick={(e) => onStarMenu?.(m, e)}>
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9l6 6l6-6" /></svg>
+      </button>
+      {#if m.isStarred && due}<span class="star-due" class:due={due.getTime() <= clockNow().getTime()}>{formatReminder(due, clockNow())}</span>{/if}
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet dueBar(m: Email)}
+  {@const due = dueOf(m)}
+  {#if m.isStarred && due && due.getTime() <= clockNow().getTime()}
+    <div class="reminder-due" role="status">
+      <span>{t('star.due')}</span>
+      <button type="button" class="part-toggle" onclick={() => onReminderDone?.(m)}>{t('star.done')}</button>
+      <button type="button" class="part-toggle" aria-haspopup="menu" onclick={(e) => onStarMenu?.(m, e)}>{t('star.postpone')}</button>
+    </div>
+  {/if}
+{/snippet}
+
 {#snippet subjectRow(m: Email)}
+  {@render dueBar(m)}
   <div class="email-subject-row">
     <h1 class="email-subject">{m.subject}</h1>
+    {@render starControl(m)}
     <!-- The chat view shows the control on each card instead. -->
     {#if !inConversation && remoteBlockedOn(m)}{@render remoteControl(m)}{/if}
     {#if m.canUnsubscribe && onUnsubscribe && !unsubscribedIds.has(m.id)}
@@ -1130,6 +1169,7 @@
                 <span class="bubble-recipients">{t('readingPane.to')}: {recipientNames(m)}</span>
               </button>
               <span class="conversation-date">{formatFullDate(m.date)}</span>
+              {#if m.id !== email.id}{@render starControl(m)}{/if}
               {#if stripped}
                 <button
                   type="button"
@@ -1821,6 +1861,53 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
+  }
+
+  .star-control {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    gap: 2px;
+  }
+
+  .star-btn,
+  .star-arrow {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px;
+    border-radius: 4px;
+    color: var(--text-secondary);
+  }
+
+  .star-btn.active {
+    color: var(--accent-text-active);
+  }
+
+  .star-btn:hover,
+  .star-arrow:hover {
+    background: var(--bg-hover);
+  }
+
+  .star-due {
+    margin-left: 4px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .star-due.due,
+  .reminder-due {
+    color: #d13438;
+  }
+
+  .reminder-due {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
   }
 
   .email-subject {

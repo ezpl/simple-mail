@@ -71,7 +71,8 @@
     "colourBlue": "Blu",
     "colourPurple": "Viola",
     "colourPink": "Rosa",
-    "outbox": "Posta in uscita"
+    "outbox": "Posta in uscita",
+    "starred": "Speciali"
   },
   "messageList": {
     "priority": "Priorità",
@@ -926,5 +927,21 @@
     "markNotComplete": "Segna come non completata",
     "saveFailed": "Impossibile salvare l’attività: {error}",
     "syncFailed": "Impossibile sincronizzare le attività: {error}"
+  },
+  "star": {
+    "remindMe": "Ricordamelo",
+    "laterToday": "Più tardi oggi",
+    "tonight": "Stasera",
+    "tomorrow": "Domani",
+    "weekend": "Questo fine settimana",
+    "nextWeek": "La prossima settimana",
+    "month": "Tra un mese",
+    "pick": "Scegli data e ora…",
+    "set": "Imposta",
+    "noReminder": "Nessun promemoria",
+    "removeStar": "Rimuovi speciale",
+    "due": "Promemoria scaduto",
+    "done": "Fatto",
+    "postpone": "Rimanda"
   }
 }

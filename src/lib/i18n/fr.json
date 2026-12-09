@@ -71,7 +71,8 @@
     "colourBlue": "Bleu",
     "colourPurple": "Violet",
     "colourPink": "Rose",
-    "outbox": "Boîte d'envoi"
+    "outbox": "Boîte d'envoi",
+    "starred": "Suivis"
   },
   "messageList": {
     "priority": "Priorité",
@@ -926,5 +927,21 @@
     "markNotComplete": "Marquer comme non terminée",
     "saveFailed": "La tâche n’a pas pu être enregistrée : {error}",
     "syncFailed": "Les tâches n’ont pas pu être synchronisées : {error}"
+  },
+  "star": {
+    "remindMe": "Me rappeler",
+    "laterToday": "Plus tard aujourd’hui",
+    "tonight": "Ce soir",
+    "tomorrow": "Demain",
+    "weekend": "Ce week-end",
+    "nextWeek": "La semaine prochaine",
+    "month": "Dans un mois",
+    "pick": "Choisir la date et l’heure…",
+    "set": "Définir",
+    "noReminder": "Aucun rappel",
+    "removeStar": "Ne plus suivre",
+    "due": "Rappel échu",
+    "done": "Terminé",
+    "postpone": "Reporter"
   }
 }

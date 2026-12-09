@@ -71,7 +71,8 @@
     "colourBlue": "青",
     "colourPurple": "紫",
     "colourPink": "ピンク",
-    "outbox": "送信トレイ"
+    "outbox": "送信トレイ",
+    "starred": "スター付き"
   },
   "messageList": {
     "priority": "優先",
@@ -926,5 +927,21 @@
     "markNotComplete": "未完了に戻す",
     "saveFailed": "タスクを保存できませんでした: {error}",
     "syncFailed": "タスクを同期できませんでした: {error}"
+  },
+  "star": {
+    "remindMe": "リマインド",
+    "laterToday": "今日の後ほど",
+    "tonight": "今夜",
+    "tomorrow": "明日",
+    "weekend": "今週末",
+    "nextWeek": "来週",
+    "month": "1か月後",
+    "pick": "日時を指定…",
+    "set": "設定",
+    "noReminder": "リマインダーなし",
+    "removeStar": "スターを外す",
+    "due": "リマインダーの時刻です",
+    "done": "完了",
+    "postpone": "延期"
   }
 }

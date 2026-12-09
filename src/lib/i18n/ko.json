@@ -71,7 +71,8 @@
     "colourBlue": "파란색",
     "colourPurple": "보라색",
     "colourPink": "분홍색",
-    "outbox": "보낼 편지함"
+    "outbox": "보낼 편지함",
+    "starred": "별표"
   },
   "messageList": {
     "priority": "중요",
@@ -926,5 +927,21 @@
     "markNotComplete": "완료 안 됨으로 표시",
     "saveFailed": "할 일을 저장할 수 없습니다: {error}",
     "syncFailed": "할 일을 동기화할 수 없습니다: {error}"
+  },
+  "star": {
+    "remindMe": "알림",
+    "laterToday": "오늘 나중에",
+    "tonight": "오늘 저녁",
+    "tomorrow": "내일",
+    "weekend": "이번 주말",
+    "nextWeek": "다음 주",
+    "month": "한 달 후",
+    "pick": "날짜 및 시간 선택…",
+    "set": "설정",
+    "noReminder": "알림 없음",
+    "removeStar": "별표 제거",
+    "due": "알림 시간",
+    "done": "완료",
+    "postpone": "다시 알림"
   }
 }
