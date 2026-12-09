@@ -4677,7 +4677,7 @@
   /* ── Undo Toast ── */
   .undo-toast {
     position: fixed;
-    bottom: 24px;
+    bottom: calc(24px + var(--toast-lift, 0px));
     left: 50%;
     transform: translateX(-50%);
     background: var(--bg-tertiary, #333);
@@ -4726,7 +4726,7 @@
   }
   /* Sits above the undo toast when both are up. */
   .activity-toast.stacked {
-    bottom: 76px;
+    bottom: calc(76px + var(--toast-lift, 0px));
   }
   .activity-lines {
     display: flex;
@@ -4753,7 +4753,7 @@
   .outbox-state { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--text-secondary); }
   .outbox-action { padding: 4px 12px; border: 1px solid var(--border-light); border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
   .outbox-action:hover { background: var(--bg-hover, rgba(127, 127, 127, 0.12)); }
-  .send-toast.stacked { bottom: 76px; }
+  .send-toast.stacked { bottom: calc(76px + var(--toast-lift, 0px)); }
   .send-toast-delay { background: transparent; color: inherit; border: 1px solid var(--border-light); border-radius: 4px; padding: 2px 4px; font-size: 13px; }
   .send-toast-delay option { background: var(--bg-tertiary, #333); }
   .send-delay-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); z-index: 10000; }

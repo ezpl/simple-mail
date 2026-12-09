@@ -42,7 +42,7 @@
 <style>
   .invitation-notice {
     position: fixed;
-    bottom: 24px;
+    bottom: calc(24px + var(--toast-lift, 0px));
     left: 50%;
     transform: translateX(-50%);
     max-width: min(640px, calc(100vw - 32px));
@@ -58,7 +58,7 @@
     font-size: 13px;
   }
   .invitation-notice.failed { border-left: 4px solid var(--danger, #c42b1c); }
-  .invitation-notice.stacked { bottom: 76px; }
+  .invitation-notice.stacked { bottom: calc(76px + var(--toast-lift, 0px)); }
   .notice-btn {
     flex: none;
     color: var(--accent-text);

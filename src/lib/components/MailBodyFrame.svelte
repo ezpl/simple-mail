@@ -236,6 +236,8 @@
       doc.open();
       doc.write(html);
       doc.close();
+      writtenDoc = doc;
+      writtenHtml = html;
       trace.mark('write');
 
       const { schedule, cancel } = makeResizeScheduler(iframe);
@@ -348,6 +350,17 @@
     } catch { /* ignore */ }
   }
 
+  // An iframe moved in the page (a conversation turned round) starts over with an empty document;
+  // the message is written into it again and the frame sized afresh.
+  let writtenDoc: Document | null = null;
+  let writtenHtml = '';
+  function rewriteIfReset() {
+    const iframe = iframeEl;
+    if (!iframe || !writtenHtml || !iframe.contentDocument || iframe.contentDocument === writtenDoc) return;
+    iframeInitialized = false;
+    writeIframeContent(iframe, writtenHtml);
+  }
+
   // Write content into the iframe whenever the document or the element changes.
   $effect(() => {
     if (iframeEl && html) {
@@ -368,6 +381,7 @@
      allow-popups, allow-forms, allow-modals. -->
 <iframe
   bind:this={iframeEl}
+  onload={rewriteIfReset}
   sandbox="allow-same-origin allow-scripts"
   scrolling="no"
   title={t('readingPane.emailBody')}

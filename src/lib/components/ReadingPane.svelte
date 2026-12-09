@@ -168,7 +168,8 @@
     }
     const observer = cardObserver;
     observer.observe(node);
-    return { destroy() { observer.unobserve(node); } };
+    cardSizes?.observe(node);
+    return { destroy() { observer.unobserve(node); cardSizes?.unobserve(node); } };
   }
   $effect(() => () => cardObserver?.disconnect());
 
@@ -179,13 +180,27 @@
     }
   });
 
-  // The open message is brought into view when another one is chosen.
+  // A conversation opens, and its order turns, with the newest message in full view beside the reply
+  // box; another message chosen within it is brought into view.
   let scrollEl: HTMLDivElement | undefined = $state();
+  let shownKey = '';
   $effect(() => {
     const id = email?.id;
-    if (!inConversation || !id || !scrollEl) return;
-    untrack(() => scrollEl?.querySelector<HTMLElement>(`[data-card-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' }));
+    const key = `${conversationKey}|${newestFirst}`;
+    if (!inConversation || !id || !scrollEl) { shownKey = ''; return; }
+    untrack(() => {
+      if (key !== shownKey) {
+        shownKey = key;
+        requestAnimationFrame(showNewest);
+      } else {
+        scrollEl?.querySelector<HTMLElement>(`[data-card-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
+      }
+    });
   });
+
+  // Cards grow as their bodies render; while the newest end is in view it stays there.
+  const cardSizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => { if (atNewest) showNewest(); });
+  $effect(() => () => cardSizes?.disconnect());
 
   // Each sender's signature is learned from their stored mail, again whenever a newer message shows up.
   $effect(() => {
@@ -266,6 +281,24 @@
       }
       onReplyRestored?.();
     });
+  });
+
+  // Toasts at the foot of the window rise above the reply box while it sits at the bottom.
+  let replyBoxEl: HTMLDivElement | undefined = $state();
+  $effect(() => {
+    const box = replyBoxEl;
+    if (!box || !inConversation || newestFirst) return;
+    const root = document.documentElement;
+    const lift = () => root.style.setProperty('--toast-lift', `${Math.max(0, Math.round(window.innerHeight - box.getBoundingClientRect().top - 16))}px`);
+    lift();
+    const observer = new ResizeObserver(lift);
+    observer.observe(box);
+    window.addEventListener('resize', lift);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', lift);
+      root.style.removeProperty('--toast-lift');
+    };
   });
 
   // The field starts at four lines and grows with the text up to half the pane, then scrolls.
@@ -695,7 +728,7 @@
     <!-- A conversation reads like a chat: every message one under the other, each as tall as its content. -->
     <div class="email-content" class:pane-focused={focused}>
       {#snippet quickReply()}
-        <div class="quick-reply" class:at-top={newestFirst}>
+        <div class="quick-reply" class:at-top={newestFirst} bind:this={replyBoxEl}>
           <div class="quick-reply-stats">
             <span>{thread.length - 1 === 1 ? t('readingPane.replyCountOne') : t('readingPane.replyCount', { count: thread.length - 1 })}</span>
             {#if lastReplyAt}<span>{t('readingPane.lastReply', { time: lastReplyAt })}</span>{/if}
