@@ -2,7 +2,11 @@
 // bundled strip cannot read newer ELF sections and fails AppImage builds;
 // the inline `NO_STRIP=true tauri` form only works in POSIX shells, so it
 // broke the Windows release build. A value already in the environment wins.
+// After a successful `build`, the installers are copied to Nextcloud.
 import { spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 const result = spawnSync("tauri", process.argv.slice(2), {
   stdio: "inherit",
@@ -13,4 +17,33 @@ if (result.error) {
   console.error(result.error);
   process.exit(1);
 }
+if (result.status === 0 && process.argv[2] === "build") {
+  collectInstallers(join("src-tauri", "target", "release", "bundle"));
+}
 process.exit(result.status ?? 1);
+
+// Copies this version's NSIS setup to Nextcloud\Projects\Installers and deletes
+// every other simple-mail installer there; other products' files are never touched.
+function collectInstallers(bundleDir, home = homedir(), platform = process.platform) {
+  const projects = join(home, "Nextcloud", "Projects");
+  if (platform !== "win32" || !existsSync(projects)) {
+    console.log("Installers not copied: not Windows, or Nextcloud\\Projects is absent.");
+    return;
+  }
+  const { version } = JSON.parse(readFileSync("package.json", "utf8"));
+  const target = join(projects, "Installers");
+  mkdirSync(target, { recursive: true });
+  const files = [join("nsis", `simple-mail_${version}_x64-setup.exe`)];
+  const names = files.map((f) => f.split(/[\\/]/).pop());
+  // Copy first: a missing bundle throws here and leaves the older installers in place.
+  files.forEach((file, i) => {
+    copyFileSync(join(bundleDir, file), join(target, names[i]));
+    console.log(`Copied ${names[i]} to ${target}`);
+  });
+  for (const old of readdirSync(target)) {
+    if (/^simple-mail_.+\.(exe|msi)$/i.test(old) && !names.includes(old)) {
+      rmSync(join(target, old));
+      console.log(`Removed ${old}`);
+    }
+  }
+}

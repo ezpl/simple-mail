@@ -16,8 +16,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{events, imap_client, smtp_client, sync_state};
 
-/// How long a message keeps retrying after its FIRST failure before it is given
-/// up on and returned to Drafts. Measured from the first failure, not from
+/// How long a message keeps retrying after its FIRST failure before it is
+/// marked failed in the Outbox. Measured from the first failure, not from
 /// queue time: a laptop closed with the mail still queued must get a genuine
 /// attempt on wake. One hour absorbs a Bridge restart, a wifi drop, or one of
 /// this box's silent resets, while still surfacing a real misconfiguration
@@ -28,9 +28,9 @@ const RETRY_WINDOW_SECS: i64 = 3600;
 pub enum FailureOutcome {
     /// Still within the retry window; row left 'pending' for the next flush.
     Retrying,
-    /// Retry window elapsed; message rendered back to the Drafts folder and the
-    /// outbox row removed. The user resends from Drafts once the cause is fixed.
-    MovedToDrafts,
+    /// Retry window elapsed; the row stays in the Outbox as 'failed' until it
+    /// is retried, edited or deleted.
+    Failed,
 }
 
 /// Set the \Answered flag on the message this send was replying to — locally and
@@ -69,7 +69,7 @@ pub async fn mark_original_replied(
 
     let outcome = async {
         let mut session = imap_client::connect(&settings).await?;
-        let remote = imap_client::list_folders(&mut session).await.unwrap_or_default();
+        let remote = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
         let imap_folder = remote.iter().find(|(_, m)| *m == folder).map(|(n, _)| n.clone());
         if let Some(imap_folder) = imap_folder {
             let flags = &[async_imap::types::Flag::Answered];
@@ -94,14 +94,9 @@ pub async fn mark_original_replied(
 }
 
 /// Record a failed attempt against an outbox row and decide its fate: keep
-/// retrying inside the window, or give up and hand the message back to Drafts.
-///
-/// Never loses the message. If returning to Drafts fails (e.g. IMAP is also
-/// down), the row is left 'pending' so a later flush tries again.
+/// retrying inside the window, or mark it failed. Either way it stays in the Outbox.
 pub async fn note_send_failure(
     db: &Arc<Mutex<Connection>>,
-    storage_dir: &std::path::Path,
-    account_id: &str,
     outbox_id: &str,
     err: &str,
 ) -> FailureOutcome {
@@ -133,84 +128,14 @@ pub async fn note_send_failure(
         return FailureOutcome::Retrying;
     }
 
-    // Window elapsed: render the message and APPEND it to Drafts, then drop the
-    // outbox row so it stops retrying. If any of this fails, leave the row as it
-    // was (pending) — the message is never dropped on the floor.
-    match move_outbox_row_to_drafts(db, account_id, outbox_id).await {
-        Ok(()) => {
-            if let Ok(conn) = db.lock() {
-                let _ = conn.execute("DELETE FROM outbox_queue WHERE id = ?1",
-                                     rusqlite::params![outbox_id]);
-            }
-            smtp_client::remove_spool(storage_dir, outbox_id);
-            FailureOutcome::MovedToDrafts
-        }
-        Err(e) => {
-            log::error!("outbox {}: give-up reached but Drafts move failed ({}); \
-                         keeping queued", outbox_id, e);
-            if let Ok(conn) = db.lock() {
-                let _ = conn.execute(
-                    "UPDATE outbox_queue SET status = 'pending', error = ?2 WHERE id = ?1",
-                    rusqlite::params![outbox_id, format!("{} (Drafts move failed: {})", err, e)],
-                );
-            }
-            FailureOutcome::Retrying
-        }
+    // Window elapsed: keep the message in the Outbox, marked failed with its reason.
+    if let Ok(conn) = db.lock() {
+        let _ = conn.execute(
+            "UPDATE outbox_queue SET status = 'failed', error = ?2 WHERE id = ?1",
+            rusqlite::params![outbox_id, err],
+        );
     }
-}
-
-/// Build the outbox row's message and APPEND it to the account's Drafts folder
-/// with the \Draft flag and its attachments embedded.
-async fn move_outbox_row_to_drafts(
-    db: &Arc<Mutex<Connection>>,
-    account_id: &str,
-    outbox_id: &str,
-) -> Result<(), String> {
-    let (settings, from_email, from_name, email, message_id) = {
-        let conn = db.lock().map_err(|e| e.to_string())?;
-        let login = crate::login::resolve(&conn, account_id).map_err(|e| e.to_string())?;
-        let settings = sync_state::load_mail_settings(&conn, &login)
-            .map_err(|e| e.to_string())?
-            .ok_or("No mail settings configured")?;
-        let (from_name, from_email): (String, String) = conn.query_row(
-            "SELECT name, email FROM accounts WHERE id = ?1",
-            rusqlite::params![account_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).map_err(|e| e.to_string())?;
-        let (to, cc, bcc, subject, body_html, atts, mid): (String, String, String, String, String, String, String) =
-            conn.query_row(
-                "SELECT to_addrs, cc_addrs, bcc_addrs, subject, body_html, attachments, message_id \
-                 FROM outbox_queue WHERE id = ?1",
-                rusqlite::params![outbox_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
-            ).map_err(|e| e.to_string())?;
-        let email = smtp_client::OutboundEmail {
-            to: serde_json::from_str(&to).unwrap_or_default(),
-            cc: serde_json::from_str(&cc).unwrap_or_default(),
-            bcc: serde_json::from_str(&bcc).unwrap_or_default(),
-            subject,
-            body_html,
-            attachments: serde_json::from_str(&atts).unwrap_or_default(),
-            reply_to_email_id: None,
-        };
-        (settings, from_email, from_name, email, mid)
-    };
-
-    let mid = if message_id.is_empty() { None } else { Some(message_id.as_str()) };
-    let raw = smtp_client::render_message(&from_email, &from_name, &email, mid)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let mut session = imap_client::connect(&settings).await.map_err(|e| e.to_string())?;
-    let result = async {
-        let remote = imap_client::list_folders(&mut session).await.unwrap_or_default();
-        let drafts = remote.iter().find(|(_, m)| m == "drafts").map(|(n, _)| n.clone())
-            .unwrap_or_else(|| "Drafts".to_string());
-        imap_client::append_to_mailbox(&mut session, &drafts, &raw, "(\\Seen \\Draft)")
-            .await.map_err(|e| e.to_string())
-    }.await;
-    let _ = session.logout().await;
-    result
+    FailureOutcome::Failed
 }
 
 /// Move an email to `target_folder`. Applies the local DB change up front, then
@@ -248,10 +173,11 @@ pub fn move_email(
             )
             .map_err(|_| "Email not found".to_string())?;
 
+        // A message can sit in several folders (Gmail labels); move the copy in this one.
         let uid: Option<u32> = conn
             .query_row(
-                "SELECT uid FROM imap_uid_map WHERE email_id = ?1",
-                rusqlite::params![email_id],
+                "SELECT uid FROM imap_uid_map WHERE email_id = ?1 AND folder = ?2",
+                rusqlite::params![email_id, current_folder],
                 |row| row.get(0),
             )
             .ok();
@@ -275,7 +201,7 @@ pub fn move_email(
         // Drop the stale source-folder UID mapping now; the IMAP task will
         // re-insert the destination mapping if the move succeeds. If IMAP
         // fails we leave the row mapping-less and the next sync rebuilds it.
-        conn.execute("DELETE FROM imap_uid_map WHERE email_id = ?1", rusqlite::params![email_id]).ok();
+        conn.execute("DELETE FROM imap_uid_map WHERE email_id = ?1 AND folder = ?2", rusqlite::params![email_id, current_folder]).ok();
     }
 
     let db_arc = db.clone();
@@ -286,7 +212,7 @@ pub fn move_email(
         if let (Some(uid), Some(settings)) = (uid, settings) {
             let outcome = async {
                 let mut session = imap_client::connect(&settings).await?;
-                let remote_folders = imap_client::list_folders(&mut session).await.unwrap_or_default();
+                let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
 
                 let source_imap = remote_folders.iter()
                     .find(|(_, mapped)| *mapped == current_folder)
@@ -362,10 +288,11 @@ pub fn delete_email(
             )
             .map_err(|_| "Email not found".to_string())?;
 
+        // The UID of the copy in the folder the delete acts on; a label's UID names another message here.
         let uid: Option<u32> = conn
             .query_row(
-                "SELECT uid FROM imap_uid_map WHERE email_id = ?1",
-                rusqlite::params![email_id],
+                "SELECT uid FROM imap_uid_map WHERE email_id = ?1 AND folder = ?2",
+                rusqlite::params![email_id, folder],
                 |row| row.get(0),
             )
             .ok();
@@ -403,7 +330,7 @@ pub fn delete_email(
         if let (Some(uid), Some(settings)) = (uid, settings) {
             let outcome = async {
                 let mut session = imap_client::connect(&settings).await?;
-                let remote_folders = imap_client::list_folders(&mut session).await.unwrap_or_default();
+                let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
                 let source_imap = remote_folders.iter()
                     .find(|(_, mapped)| *mapped == folder_clone)
                     .map(|(name, _)| name.clone());
@@ -491,7 +418,7 @@ pub async fn save_to_sent(
 ) {
     match imap_client::connect(settings).await {
         Ok(mut session) => {
-            let remote_folders = imap_client::list_folders(&mut session).await.unwrap_or_default();
+            let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
             let sent_imap_name = remote_folders.iter()
                 .find(|(_, mapped)| mapped == "sent")
                 .map(|(name, _)| name.clone());
@@ -519,6 +446,62 @@ pub async fn save_to_sent(
             log::error!("IMAP connect failed when saving to Sent for account {}: {}", account_id, e);
         }
     }
+}
+
+/// List a message the server has just accepted in Sent at once, from the local copy.
+/// The next sync finds the server copy by Message-ID and attaches its UID to this row,
+/// so no duplicate appears; a row with that Message-ID already there is left alone.
+pub fn list_sent_locally(
+    db: &Arc<Mutex<Connection>>,
+    account_id: &str,
+    from_name: &str,
+    from_email: &str,
+    message_id: &str,
+    email: &smtp_client::OutboundEmail,
+) {
+    if message_id.is_empty() {
+        return;
+    }
+    let Ok(mut conn) = db.lock() else { return };
+    let Ok(login) = crate::login::resolve(&conn, account_id) else { return };
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM emails WHERE account_id = ?1 AND message_id = ?2)",
+            rusqlite::params![login.as_str(), message_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(true);
+    if exists {
+        return;
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let preview: String = imap_client::strip_html_tags(&email.body_html).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+    let Ok(tx) = conn.transaction() else { return };
+    let inserted = tx.execute(
+        "INSERT INTO emails (id, account_id, from_name, from_email, from_initials, from_color,
+                             subject, preview, body, date, is_read, is_starred, is_pinned,
+                             is_focused, has_attachment, folder, message_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, 0, 0, 1, ?11, 'sent', ?12)",
+        rusqlite::params![
+            id, login.as_str(), from_name, from_email,
+            crate::make_initials(from_name, from_email), crate::make_avatar_color(from_email),
+            email.subject, preview, email.body_html, chrono::Utc::now().to_rfc3339(),
+            !email.attachments.is_empty() as i32, message_id,
+        ],
+    );
+    if inserted.is_err() {
+        return;
+    }
+    for (list, rtype) in [(&email.to, "to"), (&email.cc, "cc")] {
+        for address in list {
+            let _ = tx.execute(
+                "INSERT INTO email_recipients (email_id, name, email, initials, color, type)
+                 VALUES (?1, '', ?2, ?3, ?4, ?5)",
+                rusqlite::params![id, address, crate::make_initials("", address), crate::make_avatar_color(address), rtype],
+            );
+        }
+    }
+    let _ = tx.commit();
 }
 
 /// Send an email via SMTP, then APPEND it to the Sent folder over IMAP.
@@ -598,12 +581,12 @@ pub async fn send_email(
             // outer context, so the log and the toast name the real cause.
             let detail = format!("{:#}", e);
             log::error!("SMTP send failed for account {}: {}", account_id, detail);
-            let outcome = note_send_failure(db, &storage_dir, account_id, &outbox_id, &detail).await;
+            let outcome = note_send_failure(db, &outbox_id, &detail).await;
             let (transient, err_msg) = match outcome {
                 FailureOutcome::Retrying =>
                     (true, format!("Sending delayed, will keep trying: {}", detail)),
-                FailureOutcome::MovedToDrafts =>
-                    (false, format!("Couldn't send — moved to Drafts: {}", detail)),
+                FailureOutcome::Failed =>
+                    (false, format!("Couldn't send — kept in the Outbox: {}", detail)),
             };
             events::emit_mail_send_failed(app, account_id, &err_msg, transient, &email.subject, seq);
             return Err(err_msg);
@@ -620,6 +603,7 @@ pub async fn send_email(
     // Save to Sent folder via IMAP APPEND. Best-effort: the message has been
     // SUBMITTED — whatever happens below must not leave the send unresolved.
     save_to_sent(&settings, account_id, &raw_message).await;
+    list_sent_locally(db, account_id, &from_name, &from_email, &message_id, email);
 
     // Emitted unconditionally once SMTP has accepted the message. This event
     // is what stops the compose spinner and clears the optimistic Sent
@@ -709,6 +693,8 @@ pub async fn upload_draft(
         body_html: field("body"),
         attachments,
         reply_to_email_id: None,
+        in_reply_to: String::new(),
+        references: String::new(),
     };
 
     // Fresh Message-ID per save: the previous server copy is replaced, and
@@ -736,7 +722,7 @@ pub async fn upload_draft(
         .map_err(|e| format!("IMAP connect failed: {}", e))?;
 
     let result = async {
-        let remote_folders = imap_client::list_folders(&mut session).await.unwrap_or_default();
+        let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
         let drafts_folder = match remote_folders.iter().find(|(_, mapped)| mapped == "drafts") {
             Some((name, _)) => name.clone(),
             None => {
@@ -962,4 +948,254 @@ pub fn get(
             reply_to: row.get(10)?,
         }),
     ).optional().map_err(|e| e.to_string())
+}
+
+// ── Batched message operations ──────────────────────────
+
+/// One message a batch acts on: id, folder, UID of its copy in that folder, Message-ID.
+struct BatchRow {
+    id: String,
+    folder: String,
+    uid: Option<u32>,
+    message_id: String,
+}
+
+fn batch_rows(conn: &Connection, account_id: &str, ids: &[String]) -> Result<Vec<BatchRow>, String> {
+    let mut out = Vec::new();
+    for id in ids {
+        if !is_visible(conn, account_id, id)? {
+            continue;
+        }
+        let (folder, message_id): (String, String) = conn
+            .query_row("SELECT folder, COALESCE(message_id, '') FROM emails WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| e.to_string())?;
+        let uid = conn
+            .query_row("SELECT uid FROM imap_uid_map WHERE email_id = ?1 AND folder = ?2", rusqlite::params![id, folder], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        out.push(BatchRow { id: id.clone(), folder, uid, message_id });
+    }
+    Ok(out)
+}
+
+fn settings_of(conn: &Connection, account_id: &str) -> Result<(String, Option<sync_state::MailServerSettings>), String> {
+    let login = crate::login::resolve(conn, account_id).map_err(|e| e.to_string())?;
+    let settings = sync_state::load_mail_settings(conn, &login).map_err(|e| e.to_string())?;
+    Ok((login.to_string(), settings))
+}
+
+/// Rows grouped by their folder, in first-seen order.
+fn by_folder(rows: Vec<BatchRow>) -> Vec<(String, Vec<BatchRow>)> {
+    let mut groups: Vec<(String, Vec<BatchRow>)> = Vec::new();
+    for r in rows {
+        match groups.iter_mut().find(|(f, _)| *f == r.folder) {
+            Some((_, g)) => g.push(r),
+            None => groups.push((r.folder.clone(), vec![r])),
+        }
+    }
+    groups
+}
+
+/// Move messages to `target`: one IMAP move per source folder, then the local rows. Returns an error naming the
+/// refusal when the server refuses; folders moved before the refusal stay moved.
+pub async fn move_emails(db: &Arc<Mutex<Connection>>, account_id: &str, ids: &[String], target: &str) -> Result<(), String> {
+    let (login, settings, rows) = {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        let (login, settings) = settings_of(&conn, account_id)?;
+        let rows: Vec<BatchRow> = batch_rows(&conn, account_id, ids)?.into_iter().filter(|r| r.folder != target).collect();
+        (login, settings, rows)
+    };
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut session = None;
+    let mut remote: Vec<(String, String)> = Vec::new();
+    for (folder, group) in by_folder(rows) {
+        let uids: Vec<u32> = group.iter().filter_map(|r| r.uid).collect();
+        let mut landed = Vec::new();
+        if let (false, Some(settings)) = (uids.is_empty(), settings.as_ref()) {
+            if session.is_none() {
+                let mut s = imap_client::connect(settings).await.map_err(|e| format!("{e:#}"))?;
+                remote = imap_client::list_folders(&mut s, &settings.folder_roles).await.map_err(|e| format!("{e:#}"))?;
+                session = Some(s);
+            }
+            let name_of = |local: &str| remote.iter().find(|(_, l)| l == local).map(|(n, _)| n.clone());
+            let (Some(from), Some(to)) = (name_of(&folder), name_of(target)) else {
+                return Err(format!("no server folder for {folder} or {target}"));
+            };
+            let s = session.as_mut().expect("connected above");
+            landed = match imap_client::move_messages(s, &from, &to, &uids).await {
+                Ok(l) => l,
+                Err(e) => {
+                    let _ = s.logout().await;
+                    return Err(format!("{e:#}"));
+                }
+            };
+        }
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        for r in &group {
+            conn.execute("UPDATE emails SET folder = ?1 WHERE id = ?2", rusqlite::params![target, r.id]).map_err(|e| e.to_string())?;
+            conn.execute("DELETE FROM imap_uid_map WHERE email_id = ?1 AND folder = ?2", rusqlite::params![r.id, folder]).ok();
+            if r.uid.is_none() || r.message_id.is_empty() {
+                continue;
+            }
+            if let Some(i) = landed.iter().position(|(_, m)| *m == r.message_id) {
+                let (uid, _) = landed.remove(i);
+                sync_state::insert_imap_uid(&conn, &login, target, uid, &r.id).ok();
+            }
+        }
+    }
+    if let Some(mut s) = session {
+        let _ = s.logout().await;
+    }
+    Ok(())
+}
+
+/// Whether deleting from these folders needs the person's confirmation: anything already in Deleted goes for good.
+pub fn delete_needs_confirmation(folders: &[&str], permanent: bool) -> bool {
+    permanent || folders.contains(&"deleted")
+}
+
+/// Delete messages: to Deleted, or for good with `confirmed`. Mail already in Deleted is only ever deleted for good,
+/// so a request without `confirmed` that reaches such mail is refused whole.
+pub async fn delete_emails(db: &Arc<Mutex<Connection>>, account_id: &str, ids: &[String], permanent: bool, confirmed: bool) -> Result<(), String> {
+    let (login, settings, rows) = {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        let (login, settings) = settings_of(&conn, account_id)?;
+        (login, settings, batch_rows(&conn, account_id, ids)?)
+    };
+    let folders: Vec<&str> = rows.iter().map(|r| r.folder.as_str()).collect();
+    if delete_needs_confirmation(&folders, permanent) && !confirmed {
+        return Err("permanent deletion needs confirmation".to_string());
+    }
+    if !permanent && !folders.contains(&"deleted") {
+        return move_emails(db, account_id, ids, "deleted").await;
+    }
+    let mut session = None;
+    let mut remote: Vec<(String, String)> = Vec::new();
+    for (folder, group) in by_folder(rows) {
+        let uids: Vec<u32> = group.iter().filter_map(|r| r.uid).collect();
+        if let (false, Some(settings)) = (uids.is_empty(), settings.as_ref()) {
+            if session.is_none() {
+                let mut s = imap_client::connect(settings).await.map_err(|e| format!("{e:#}"))?;
+                remote = imap_client::list_folders(&mut s, &settings.folder_roles).await.map_err(|e| format!("{e:#}"))?;
+                session = Some(s);
+            }
+            let Some(name) = remote.iter().find(|(_, l)| *l == folder).map(|(n, _)| n.clone()) else {
+                return Err(format!("no server folder for {folder}"));
+            };
+            let s = session.as_mut().expect("connected above");
+            if let Err(e) = imap_client::delete_messages(s, &name, &uids).await {
+                let _ = s.logout().await;
+                return Err(format!("{e:#}"));
+            }
+        }
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        for r in &group {
+            conn.execute("DELETE FROM email_recipients WHERE email_id = ?1", [&r.id]).ok();
+            conn.execute("DELETE FROM imap_uid_map WHERE email_id = ?1", [&r.id]).ok();
+            conn.execute("DELETE FROM emails WHERE id = ?1 AND account_id = ?2", rusqlite::params![r.id, login]).map_err(|e| e.to_string())?;
+        }
+    }
+    if let Some(mut s) = session {
+        let _ = s.logout().await;
+    }
+    Ok(())
+}
+
+/// Mark messages read or unread: one STORE of \Seen per folder, then the local rows.
+pub async fn set_read_many(db: &Arc<Mutex<Connection>>, account_id: &str, ids: &[String], read: bool) -> Result<(), String> {
+    let (settings, rows) = {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        let (_, settings) = settings_of(&conn, account_id)?;
+        (settings, batch_rows(&conn, account_id, ids)?)
+    };
+    {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        for r in &rows {
+            conn.execute("UPDATE emails SET is_read = ?1 WHERE id = ?2", rusqlite::params![read as i32, r.id]).map_err(|e| e.to_string())?;
+        }
+    }
+    let Some(settings) = settings else { return Ok(()) };
+    let groups: Vec<(String, Vec<u32>)> = by_folder(rows)
+        .into_iter()
+        .map(|(f, g)| (f, g.iter().filter_map(|r| r.uid).collect::<Vec<u32>>()))
+        .filter(|(_, u)| !u.is_empty())
+        .collect();
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let mut s = imap_client::connect(&settings).await.map_err(|e| format!("{e:#}"))?;
+    let remote = imap_client::list_folders(&mut s, &settings.folder_roles).await.map_err(|e| format!("{e:#}"))?;
+    let flags = [async_imap::types::Flag::Seen];
+    let mut result = Ok(());
+    for (folder, uids) in groups {
+        let Some(name) = remote.iter().find(|(_, l)| *l == folder).map(|(n, _)| n.clone()) else { continue };
+        let r = if read {
+            imap_client::set_flags(&mut s, &name, &uids, &flags).await
+        } else {
+            imap_client::remove_flags(&mut s, &name, &uids, &flags).await
+        };
+        if let Err(e) = r {
+            result = Err(format!("{e:#}"));
+            break;
+        }
+    }
+    let _ = s.logout().await;
+    result
+}
+
+/// Every message in one folder marked read (subfolders not included): the local rows at once, then
+/// the server's unseen set in one command. When the server refuses, the local rows go back to unread.
+pub async fn mark_folder_read(db: &Arc<Mutex<Connection>>, account_id: &str, folder: &str) -> Result<(), String> {
+    if folder == "outbox" {
+        return Ok(());
+    }
+    let (settings, ids) = {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        let (login, settings) = settings_of(&conn, account_id)?;
+        let mut stmt = conn
+            .prepare("SELECT id FROM emails WHERE account_id = ?1 AND folder = ?2 AND is_read = 0")
+            .map_err(|e| e.to_string())?;
+        let ids: Vec<String> = stmt
+            .query_map(rusqlite::params![login, folder], |r| r.get(0))
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| r.ok())
+            .collect();
+        for id in &ids {
+            conn.execute("UPDATE emails SET is_read = 1 WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
+        }
+        (settings, ids)
+    };
+    let Some(settings) = settings else { return Ok(()) };
+    let outcome: Result<(), String> = async {
+        let mut s = imap_client::connect(&settings).await.map_err(|e| format!("{e:#}"))?;
+        let remote = imap_client::list_folders(&mut s, &settings.folder_roles).await.map_err(|e| format!("{e:#}"))?;
+        let r = match remote.iter().find(|(_, l)| l == folder) {
+            Some((name, _)) => imap_client::mark_folder_seen(&mut s, name).await.map_err(|e| format!("{e:#}")),
+            None => Err(format!("folder {folder} not found on the server")),
+        };
+        let _ = s.logout().await;
+        r
+    }
+    .await;
+    if outcome.is_err() {
+        if let Ok(conn) = db.lock() {
+            for id in &ids {
+                let _ = conn.execute("UPDATE emails SET is_read = 0 WHERE id = ?1", [id]);
+            }
+        }
+    }
+    outcome
+}
+
+#[cfg(test)]
+mod batch_tests {
+    /// Mail already in Deleted, or a delete asked to be permanent, goes for good and so needs a confirmation.
+    #[test]
+    fn permanent_deletion_needs_confirmation() {
+        assert!(super::delete_needs_confirmation(&["inbox", "deleted"], false));
+        assert!(super::delete_needs_confirmation(&["inbox"], true));
+        assert!(!super::delete_needs_confirmation(&["inbox", "junk"], false));
+    }
 }

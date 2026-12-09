@@ -1,11 +1,17 @@
 <script lang="ts">
   import type { Email, ComposeMode, Contact, ComposeDraft, RecipientSuggestion, ContactListMember } from '$lib/types';
-  import { formatFullDate, isLikelyEmail } from '$lib/utils';
+  import { contactColour } from '$lib/contactColour';
+  import { isLikelyEmail } from '$lib/utils';
   import { open } from '@tauri-apps/plugin-dialog';
   import { invoke } from '@tauri-apps/api/core';
+  import { getCurrentWebview } from '@tauri-apps/api/webview';
+  import { isOverCompose } from '$lib/composeDrop';
   import { getContactLists } from '$lib/data/dataService';
   import { untrack } from 'svelte';
   import { t } from '$lib/i18n/index.svelte';
+  import { restoreRemoteImages, sanitizeComposeHtml } from '$lib/sanitizeHtml';
+  import { replyRecipient, replySubject, buildQuotedBody, signatureBlock as sharedSignatureBlock } from '$lib/replyBody';
+  import RichEditor from './RichEditor.svelte';
 
   interface Attachment {
     name: string;
@@ -28,15 +34,19 @@
      * the Drafts folder) pass false so the message list keeps its focus. */
     autoFocus?: boolean;
     onDiscard: () => void;
+    /** Deletes a saved draft; Escape still only discards the edits. */
+    onDelete?: () => void;
     onSaveDraft: () => void;
     /** Show the AI Draft button — AI is on and this is a reply to a known email.
      * The generated text arrives later through `insertAiDraft`. */
     aiDraftEnabled?: boolean;
     aiDraftLoading?: boolean;
     onAiDraft?: () => void;
+    /** Lowercased addresses and aliases of the account the message reached. */
+    ownAddresses?: string[];
   }
 
-  let { mode, replyTo = null, draft = null, accountId = '', signature = '', onDraftChange, onSend, onDiscard, onSaveDraft, isSavedDraft = false, autoFocus = true, aiDraftEnabled = false, aiDraftLoading = false, onAiDraft }: Props = $props();
+  let { ownAddresses = [], mode, replyTo = null, draft = null, accountId = '', signature = '', onDraftChange, onSend, onDiscard, onDelete, onSaveDraft, isSavedDraft = false, autoFocus = true, aiDraftEnabled = false, aiDraftLoading = false, onAiDraft }: Props = $props();
 
   // Pre-fill fields based on compose mode
   let toField = $state('');
@@ -46,15 +56,9 @@
   let showCc = $state(false);
   let showBcc = $state(false);
   let bccField = $state('');
-  let editorEl: HTMLDivElement | undefined = $state();
-  let showLinkDialog = $state(false);
-  let linkUrl = $state('');
-  let linkInputEl: HTMLInputElement | undefined = $state();
+  let editor: RichEditor | undefined = $state();
+  const editorEl = () => editor?.element();
   let attachments = $state<Attachment[]>([]);
-  let showEmojiPicker = $state(false);
-  let savedSelection: Range | null = null;
-  let emojiBtnEl: HTMLButtonElement | undefined = $state();
-  let emojiPickerStyle = $state('');
   let composePaneEl: HTMLElement | undefined = $state();
   let toInputEl: HTMLInputElement | undefined = $state();
   let ccInputEl: HTMLInputElement | undefined = $state();
@@ -73,14 +77,6 @@
     return current !== initialSnapshot;
   });
 
-
-  const EMOJI_GROUPS = [
-    { key: 'compose.emojiSmileys', emojis: ['😊','😂','🤣','😍','😘','🥰','😎','🤔','😅','😢','😭','🥺','😤','🤗','🤩','😴','🙄','😏','😬','🫡'] },
-    { key: 'compose.emojiGestures', emojis: ['👍','👎','👋','🤝','🙏','👏','💪','✌️','🤞','👀','🫶','🤙','👊','✋','🖐️','🤘'] },
-    { key: 'compose.emojiHearts', emojis: ['❤️','🧡','💛','💚','💙','💜','🖤','🤍','💔','❣️','💕','💖','💗','💝','💘','💞'] },
-    { key: 'compose.emojiObjects', emojis: ['📎','📌','📁','📧','📅','🔗','💡','🔔','⭐','🎉','🎁','🏆','🔥','✅','❌','⚡','💬','📝','📊','🗂️'] },
-    { key: 'compose.emojiArrows', emojis: ['➡️','⬅️','⬆️','⬇️','↩️','↪️','🔄','🔀','▶️','⏸️','⏹️','⏩','⏪','🔁'] },
-  ];
 
   // ── Recipient chip + autocomplete state ──
   interface RecipientChip {
@@ -286,7 +282,9 @@
       ccChips = parseRecipientString(draft.cc);
       bccChips = parseRecipientString(draft.bcc);
       subjectField = draft.subject;
-      bodyHtml = draft.body;
+      // Drafts can come from the server or a generator, so they never reach
+      // the editor raw; their remote images stay inert until the mail is sent.
+      bodyHtml = sanitizeComposeHtml(draft.body);
       showCc = draft.showCc;
       showBcc = draft.showBcc;
       attachments = [...draft.attachments];
@@ -302,21 +300,26 @@
       } else if (mode === 'reply' && replyTo) {
         toChips = [replyRecipient(replyTo)];
         ccChips = [];
-        subjectField = `Re: ${replyTo.subject.replace(/^(Re|Fwd): /i, '')}`;
+        subjectField = replySubject(replyTo);
         bodyHtml = `<br>${sig}${buildQuotedBody(replyTo)}`;
       } else if (mode === 'replyAll' && replyTo) {
-        toChips = [replyRecipient(replyTo)];
-        ccChips = replyTo.to
-          .filter((c) => c.email !== 'you@company.com')
-          .map((c) => ({ name: c.name, email: c.email, display: `${c.name} <${c.email}>` }));
+        // The receiving account's own addresses never go back to it.
+        const isOwn = (address: string) => ownAddresses.includes(address.toLowerCase());
+        const chip = (c: Contact): RecipientChip => ({ name: c.name, email: c.email, display: c.name ? `${c.name} <${c.email}>` : c.email });
+        const sender = replyRecipient(replyTo);
+        toChips = isOwn(sender.email) ? replyTo.to.filter((c) => !isOwn(c.email)).map(chip) : [sender];
+        const seen = new Set(toChips.map((c) => c.email.toLowerCase()));
+        ccChips = [...(isOwn(sender.email) ? [] : replyTo.to), ...(replyTo.cc ?? [])]
+          .filter((c) => !isOwn(c.email) && !seen.has(c.email.toLowerCase()) && !!seen.add(c.email.toLowerCase()))
+          .map(chip);
         if (ccChips.length > 0) showCc = true;
-        subjectField = `Re: ${replyTo.subject.replace(/^(Re|Fwd): /i, '')}`;
+        subjectField = replySubject(replyTo);
         bodyHtml = `<br>${sig}${buildQuotedBody(replyTo)}`;
       } else if (mode === 'forward' && replyTo) {
         toChips = [];
         ccChips = [];
         subjectField = `Fwd: ${replyTo.subject.replace(/^(Re|Fwd): /i, '')}`;
-        bodyHtml = `<br>${sig}${buildForwardBody(replyTo)}`;
+        bodyHtml = `<br>${sig}${buildQuotedBody(replyTo)}`;
       }
     }
   });
@@ -340,7 +343,8 @@
       cc: ccField,
       bcc: bccField,
       subject: subjectField,
-      body: bodyHtml,
+      // The saved draft keeps the images as they will be sent; only the editor shows them inert.
+      body: restoreRemoteImages(bodyHtml),
       showCc,
       showBcc,
       attachments: [...attachments],
@@ -350,196 +354,7 @@
     untrack(() => onDraftChange?.(d));
   });
 
-  // Sync HTML into contenteditable when bodyHtml is set programmatically
-  $effect(() => {
-    if (editorEl && bodyHtml !== undefined) {
-      // Only set innerHTML when it differs (avoid cursor jumps during typing)
-      if (editorEl.innerHTML !== bodyHtml) {
-        editorEl.innerHTML = bodyHtml;
-      }
-    }
-  });
-
-  // Continuously track the editor selection so toolbar actions always have a valid range
-  $effect(() => {
-    function onSelectionChange() {
-      const sel = window.getSelection();
-      if (sel && sel.rangeCount > 0 && editorEl?.contains(sel.anchorNode)) {
-        savedSelection = sel.getRangeAt(0).cloneRange();
-      }
-    }
-    document.addEventListener('selectionchange', onSelectionChange);
-    return () => document.removeEventListener('selectionchange', onSelectionChange);
-  });
-
-  /** Strip style/link/script elements from email HTML to prevent style leaking and 404s. */
-  function sanitizeQuotedHtml(html: string): string {
-    let result = html;
-    // Strip paired tags: style and script (open to close)
-    for (const tag of ['style', 'script']) {
-      const open = '<' + tag;
-      const close = '</' + tag;
-      let lower = result.toLowerCase();
-      let start = lower.indexOf(open);
-      while (start !== -1) {
-        const end = lower.indexOf(close, start);
-        if (end === -1) break;
-        const tagEnd = lower.indexOf('>', end);
-        if (tagEnd === -1) break;
-        result = result.slice(0, start) + result.slice(tagEnd + 1);
-        lower = result.toLowerCase();
-        start = lower.indexOf(open);
-      }
-    }
-    // Strip self-closing / void tags: <link ...>
-    const linkOpen = '<' + 'link';
-    let lower = result.toLowerCase();
-    let pos = lower.indexOf(linkOpen);
-    while (pos !== -1) {
-      const tagEnd = lower.indexOf('>', pos);
-      if (tagEnd === -1) break;
-      result = result.slice(0, pos) + result.slice(tagEnd + 1);
-      lower = result.toLowerCase();
-      pos = lower.indexOf(linkOpen);
-    }
-    return result;
-  }
-
-  /** Who a reply goes to: the Reply-To address when the message set one
-   *  (RFC 5322 §3.6.2), else the sender. Reply-To arrives as a bare address or
-   *  `Name <addr>`; when it is the sender's own address the sender's name is
-   *  kept. */
-  function replyRecipient(email: Email): RecipientChip {
-    const raw = email.replyTo?.trim() ?? '';
-    const m = raw.match(/^(.*?)\s*<([^>]+)>\s*$/);
-    const addr = (m ? m[2] : raw).trim();
-    if (!addr || addr.toLowerCase() === email.from.email.toLowerCase()) {
-      return { name: email.from.name, email: email.from.email, display: `${email.from.name} <${email.from.email}>` };
-    }
-    const name = m?.[1].replace(/^"|"$/g, '').trim() ?? '';
-    return { name: name || addr, email: addr, display: name ? `${name} <${addr}>` : addr };
-  }
-
-  function signatureBlock(): string {
-    if (!signature) return '';
-    return `<div class="signature-block" style="margin-top:16px; color:#666;">${signature}</div>`;
-  }
-
-  function buildQuotedBody(email: Email): string {
-    const header = `<b>From:</b> ${email.from.name} &lt;${email.from.email}&gt;<br>` +
-      `<b>Sent:</b> ${formatFullDate(email.date)}<br>` +
-      `<b>To:</b> ${email.to.map((t) => t.name).join(', ')}<br>` +
-      `<b>Subject:</b> ${email.subject}`;
-    return `<br><br><div class="quote-block" style="border-left:3px solid var(--accent, #0078d4); padding-left:16px; margin-top:4px; color:#666;">` +
-      `<div style="font-size:12px; margin-bottom:8px;">${header}</div>` +
-      `<div>${sanitizeQuotedHtml(email.body)}</div></div>`;
-  }
-
-  function buildForwardBody(email: Email): string {
-    const header = `<b>From:</b> ${email.from.name} &lt;${email.from.email}&gt;<br>` +
-      `<b>Date:</b> ${formatFullDate(email.date)}<br>` +
-      `<b>Subject:</b> ${email.subject}<br>` +
-      `<b>To:</b> ${email.to.map((t) => t.name).join(', ')}`;
-    return `<br><br><div class="quote-block" style="border-left:3px solid var(--accent, #0078d4); padding-left:16px; margin-top:4px; color:#666;">` +
-      `<div style="font-size:12px; margin-bottom:8px;">---------- Forwarded message ----------<br>${header}</div>` +
-      `<div>${sanitizeQuotedHtml(email.body)}</div></div>`;
-  }
-
-  function handleEditorInput() {
-    if (editorEl) {
-      bodyHtml = editorEl.innerHTML;
-    }
-  }
-
-  /** Strip environment styling (colors, fonts) from pasted HTML so content
-   * adapts to the composer and reading themes instead of carrying its source
-   * app's theme — e.g. a dark-theme editor's near-white text color renders
-   * white-on-white in the reading pane and for light-theme recipients.
-   * Semantic formatting (bold, links, lists, headings) is kept. */
-  function sanitizePastedHtml(html: string): string {
-    const doc = new DOMParser().parseFromString(html, 'text/html');
-    doc.querySelectorAll('style, script, meta, link, title').forEach((n) => n.remove());
-    for (const el of Array.from(doc.body.querySelectorAll<HTMLElement>('*'))) {
-      el.removeAttribute('class');
-      el.removeAttribute('id');
-      // Legacy <font>/<td> presentation attributes
-      el.removeAttribute('color');
-      el.removeAttribute('face');
-      el.removeAttribute('bgcolor');
-      if (el.getAttribute('style')) {
-        for (const prop of ['color', 'background', 'background-color', 'font-family', 'font-size', '-webkit-text-fill-color', 'caret-color']) {
-          el.style.removeProperty(prop);
-        }
-        if (!el.getAttribute('style')?.trim()) el.removeAttribute('style');
-      }
-    }
-    return doc.body.innerHTML;
-  }
-
-  function handleEditorPaste(e: ClipboardEvent) {
-    const html = e.clipboardData?.getData('text/html');
-    if (!html) return; // plain-text paste — default behavior is already clean
-    e.preventDefault();
-    document.execCommand('insertHTML', false, sanitizePastedHtml(html));
-    handleEditorInput();
-  }
-
-  function saveSelection() {
-    const sel = window.getSelection();
-    if (sel && sel.rangeCount > 0 && editorEl?.contains(sel.anchorNode)) {
-      savedSelection = sel.getRangeAt(0).cloneRange();
-    }
-  }
-
-  function restoreSelection() {
-    if (savedSelection) {
-      const sel = window.getSelection();
-      if (sel) {
-        sel.removeAllRanges();
-        sel.addRange(savedSelection);
-      }
-    }
-  }
-
-  function execFormat(command: string, value?: string) {
-    // Capture before focus() triggers selectionchange which overwrites savedSelection
-    const rangeToRestore = savedSelection?.cloneRange() ?? null;
-    editorEl?.focus();
-    if (rangeToRestore) {
-      const sel = window.getSelection();
-      if (sel) {
-        sel.removeAllRanges();
-        sel.addRange(rangeToRestore);
-      }
-    }
-    document.execCommand(command, false, value);
-    handleEditorInput();
-  }
-
-  /** Keep focus in editor when clicking toolbar buttons */
-  function handleToolbarMousedown(e: MouseEvent) {
-    // Prevent toolbar button clicks from stealing focus from contenteditable
-    e.preventDefault();
-  }
-
-  function openLinkDialog() {
-    saveSelection();
-    linkUrl = '';
-    showLinkDialog = true;
-    requestAnimationFrame(() => linkInputEl?.focus());
-  }
-
-  function insertLink() {
-    if (linkUrl.trim()) {
-      showLinkDialog = false;
-      execFormat('createLink', linkUrl.trim());
-    }
-  }
-
-  function cancelLinkDialog() {
-    showLinkDialog = false;
-    editorEl?.focus();
-  }
+  const signatureBlock = () => sharedSignatureBlock(signature);
 
   let sendError = $state('');
   function handleSend() {
@@ -549,7 +364,7 @@
       return;
     }
     sendError = '';
-    onSend({ to: toField, cc: ccField, bcc: bccField, subject: subjectField, body: bodyHtml, attachments });
+    onSend({ to: toField, cc: ccField, bcc: bccField, subject: subjectField, body: restoreRemoteImages(bodyHtml), attachments });
   }
 
   async function openFilePicker() {
@@ -558,53 +373,42 @@
         multiple: true,
         title: t('compose.attachFiles'),
       });
-      if (selected) {
-        const paths = Array.isArray(selected) ? selected : [selected];
-        for (const filePath of paths) {
-          if (!filePath) continue;
-          const name = filePath.split(/[\\/]/).pop() ?? filePath;
-          // Avoid duplicates by path
-          if (!attachments.some((a) => a.path === filePath)) {
-            attachments.push({ name, path: filePath, size: 0 });
-          }
-        }
-      }
+      if (selected) addAttachments(Array.isArray(selected) ? selected : [selected]);
     } catch (e) {
       console.error('File picker error:', e);
     }
   }
 
+  function addAttachments(paths: string[]) {
+    for (const filePath of paths) {
+      if (!filePath) continue;
+      const name = filePath.split(/[\\/]/).pop() ?? filePath;
+      // Avoid duplicates by path
+      if (!attachments.some((a) => a.path === filePath)) {
+        attachments.push({ name, path: filePath, size: 0 });
+      }
+    }
+  }
+
+  // Files dragged from Explorer onto the compose pane become attachments.
+  $effect(() => {
+    if (!('__TAURI_INTERNALS__' in window)) return;
+    let unlisten: (() => void) | undefined;
+    let gone = false;
+    getCurrentWebview().onDragDropEvent((e) => {
+      if (e.payload.type !== 'drop' || !isOverCompose(e.payload.position)) return;
+      addAttachments(e.payload.paths);
+    }).then((u) => { if (gone) u(); else unlisten = u; }).catch(() => {});
+    return () => { gone = true; unlisten?.(); };
+  });
+
   function removeAttachment(path: string) {
     attachments = attachments.filter((a) => a.path !== path);
   }
 
-  function toggleEmojiPicker() {
-    if (!showEmojiPicker) {
-      saveSelection();
-      // Position picker near the emoji button
-      if (emojiBtnEl) {
-        const rect = emojiBtnEl.getBoundingClientRect();
-        emojiPickerStyle = `position:fixed; top:${rect.bottom + 4}px; left:${Math.max(8, rect.right - 320)}px;`;
-      }
-    }
-    showEmojiPicker = !showEmojiPicker;
-  }
-
-  function insertEmoji(emoji: string) {
-    showEmojiPicker = false;
-    editorEl?.focus();
-    restoreSelection();
-    document.execCommand('insertText', false, emoji);
-    handleEditorInput();
-  }
-
-  function closeEmojiPicker() {
-    showEmojiPicker = false;
-  }
-
   /** Expose focus method so parent can direct focus into the compose pane */
   export function focus() {
-    editorEl?.focus();
+    editor?.focus();
   }
 
   /** Put an AI-generated reply at the top of the body, above the signature and
@@ -613,6 +417,7 @@
    *  through a <template> rather than Range.createContextualFragment, which
    *  would run any <script> in the model's output on insertion. */
   export function insertAiDraft(html: string) {
+    const editorEl = editor?.element();
     if (!editorEl) return;
     const tail = Array.from(editorEl.childNodes).find(
       (n) => n instanceof HTMLElement && (n.classList.contains('signature-block') || n.classList.contains('quote-block')),
@@ -627,7 +432,7 @@
       if (tail instanceof HTMLElement && tail.classList.contains('quote-block')) html += '<br><br>';
     }
     const tpl = document.createElement('template');
-    tpl.innerHTML = sanitizeQuotedHtml(html);
+    tpl.innerHTML = sanitizeComposeHtml(html);
     head.collapse(true);
     head.insertNode(tpl.content);
     bodyHtml = editorEl.innerHTML;
@@ -649,7 +454,7 @@
     if (mode === 'new' || mode === 'forward') {
       if (toInputEl) requestAnimationFrame(() => toInputEl?.focus());
     } else {
-      if (editorEl) requestAnimationFrame(() => editorEl?.focus());
+      if (editor) requestAnimationFrame(() => editor?.focus());
     }
   });
 
@@ -660,7 +465,8 @@
     if (showCc && ccInputEl) els.push(ccInputEl);
     if (showBcc && bccInputEl) els.push(bccInputEl);
     if (subjectInputEl) els.push(subjectInputEl);
-    if (editorEl) els.push(editorEl);
+    const body = editorEl();
+    if (body) els.push(body);
     if (sendBtnEl) els.push(sendBtnEl);
     if (discardBtnEl) els.push(discardBtnEl);
     return els;
@@ -681,7 +487,7 @@
   }
 
   function cancelDiscard() {
-    editorEl?.focus();
+    editor?.focus();
     showDiscardConfirm = false;
   }
 
@@ -765,7 +571,7 @@
           <path fill="currentColor" d="M4 3a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1V9.5A1.5 1.5 0 0 1 5.5 8h5A1.5 1.5 0 0 1 12 9.5V13a1 1 0 0 0 1-1V5.621a1 1 0 0 0-.293-.707l-1.621-1.621A1 1 0 0 0 10.379 3H10v1.5A1.5 1.5 0 0 1 8.5 6h-2A1.5 1.5 0 0 1 5 4.5V3zm2 0v1.5a.5.5 0 0 0 .5.5h2a.5.5 0 0 0 .5-.5V3zm5 10V9.5a.5.5 0 0 0-.5-.5h-5a.5.5 0 0 0-.5.5V13zM2 4a2 2 0 0 1 2-2h6.379a2 2 0 0 1 1.414.586l1.621 1.621A2 2 0 0 1 14 5.621V12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/>
         </svg>
       </button>
-      <button class="compose-header-btn" onclick={requestDiscard} data-tooltip={t('compose.discardShortcut')} data-tooltip-position="bottom" aria-label={t('compose.discard')}>
+      <button class="compose-header-btn" onclick={isSavedDraft && onDelete ? onDelete : requestDiscard} data-tooltip={t(isSavedDraft && onDelete ? 'common.delete' : 'compose.discardShortcut')} data-tooltip-position="bottom" aria-label={t(isSavedDraft && onDelete ? 'common.delete' : 'compose.discard')}>
         <svg width="18" height="18" viewBox="0 0 24 24">
           <path fill="currentColor" d="M10 5h4a2 2 0 1 0-4 0M8.5 5a3.5 3.5 0 1 1 7 0h5.75a.75.75 0 0 1 0 1.5h-1.32l-1.17 12.111A3.75 3.75 0 0 1 15.026 22H8.974a3.75 3.75 0 0 1-3.733-3.389L4.07 6.5H2.75a.75.75 0 0 1 0-1.5zm2 4.75a.75.75 0 0 0-1.5 0v7.5a.75.75 0 0 0 1.5 0zM14.25 9a.75.75 0 0 1 .75.75v7.5a.75.75 0 0 1-1.5 0v-7.5a.75.75 0 0 1 .75-.75m-7.516 9.467a2.25 2.25 0 0 0 2.24 2.033h6.052a2.25 2.25 0 0 0 2.24-2.033L18.424 6.5H5.576z"/>
         </svg>
@@ -881,7 +687,7 @@
             onmousedown={(e) => { e.preventDefault(); selectSuggestion(s); }}
             onmouseenter={() => (highlightedIdx = i)}
           >
-            <span class="suggestion-avatar" style="background-color: {s.color}">
+            <span class="suggestion-avatar" style="background-color: {s.source === 'list' ? s.color : contactColour(s.email)}">
               {#if s.source === 'list'}
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
@@ -924,112 +730,37 @@
     </div>
   </div>
 
-  <!-- Formatting Toolbar -->
-  <!-- svelte-ignore a11y_interactive_supports_focus -->
-  <div class="compose-toolbar" onmousedown={handleToolbarMousedown} role="toolbar">
-    <button class="toolbar-btn" data-tooltip={t('compose.bold')} data-tooltip-position="bottom" aria-label={t('compose.bold')} onclick={() => execFormat('bold')}>
-      <svg width="16" height="16" viewBox="0 0 16 16">
-        <path fill="currentColor" d="M4 3.3C4 2.6 4.6 2 5.3 2h3.3c2 0 3.5 1.7 3.5 3.5c0 .7-.2 1.4-.6 1.9c.7.6 1.2 1.6 1.2 2.8c0 2.4-2 3.7-3.7 3.7H5.3c-.7.1-1.3-.5-1.3-1.2zm2.6 1.3v1.9h2c.5 0 1-.4 1-1c0-.5-.4-1-1-1h-2zm0 4.5v2.4H9c.6 0 1.2-.5 1.2-1.2S9.6 9.1 9 9.1z"/>
-      </svg>
-    </button>
-    <button class="toolbar-btn" data-tooltip={t('compose.italic')} data-tooltip-position="bottom" aria-label={t('compose.italic')} onclick={() => execFormat('italic')}>
-      <svg width="16" height="16" viewBox="0 0 16 16">
-        <path fill="currentColor" d="M12.8 2H7a.75.75 0 0 0 0 1.5h2.01l-3.428 9H3.2a.75.75 0 0 0 0 1.5H9a.75.75 0 0 0 0-1.5H7.188l3.428-9H12.8a.75.75 0 0 0 0-1.5"/>
-      </svg>
-    </button>
-    <button class="toolbar-btn" data-tooltip={t('compose.underline')} data-tooltip-position="bottom" aria-label={t('compose.underline')} onclick={() => execFormat('underline')}>
-      <svg width="16" height="16" viewBox="0 0 16 16">
-        <path fill="currentColor" d="M4.5 2a.5.5 0 0 1 .5.5V8c0 1.624 1.376 3 3 3s3-1.376 3-3V2.5a.5.5 0 0 1 1 0V8c0 2.176-1.824 4-4 4s-4-1.824-4-4V2.5a.5.5 0 0 1 .5-.5M4 13.5a.5.5 0 0 1 .5-.5h7a.5.5 0 0 1 0 1h-7a.5.5 0 0 1-.5-.5"/>
-      </svg>
-    </button>
-    <div class="toolbar-separator"></div>
-    <button class="toolbar-btn" data-tooltip={t('compose.bulletList')} data-tooltip-position="bottom" aria-label={t('compose.bulletList')} onclick={() => execFormat('insertUnorderedList')}>
-      <svg width="16" height="16" viewBox="0 0 16 16"><path fill="currentColor" d="M2 4.5a1 1 0 1 0 0-2a1 1 0 0 0 0 2M2 9a1 1 0 1 0 0-2a1 1 0 0 0 0 2m1 3.5a1 1 0 1 1-2 0a1 1 0 0 1 2 0M5.5 3a.5.5 0 0 0 0 1h9a.5.5 0 0 0 0-1zM5 8a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 0 1h-9A.5.5 0 0 1 5 8m.5 4a.5.5 0 0 0 0 1h9a.5.5 0 0 0 0-1z"/>
-      </svg>
-    </button>
-    <button class="toolbar-btn" data-tooltip={t('compose.numberList')} data-tooltip-position="bottom" aria-label={t('compose.numberList')} onclick={() => execFormat('insertOrderedList')}>
-      <svg width="16" height="16" viewBox="0 0 16 16">
-        <path fill="currentColor" d="M3.684 1.01c.193.045.33.21.33.402v3.294a.42.42 0 0 1-.428.412a.42.42 0 0 1-.428-.412V2.58a3 3 0 0 1-.664.435a.436.436 0 0 1-.574-.184a.405.405 0 0 1 .192-.552c.353-.17.629-.432.82-.661a3 3 0 0 0 .27-.388a.44.44 0 0 1 .482-.22m-1.53 6.046a.4.4 0 0 1 0-.582l.002-.001V6.47l.004-.002l.008-.008a1 1 0 0 1 .103-.084a2.2 2.2 0 0 1 1.313-.435h.007c.32.004.668.084.947.283c.295.21.485.536.485.951c0 .452-.207.767-.488.992c-.214.173-.49.303-.714.409q-.054.024-.103.049c-.267.128-.468.24-.61.39a.8.8 0 0 0-.147.22h1.635a.42.42 0 0 1 .427.411a.42.42 0 0 1-.428.412H2.457a.42.42 0 0 1-.428-.412c0-.51.17-.893.446-1.184c.259-.275.592-.445.86-.574q.065-.03.124-.06c.231-.11.4-.19.529-.293c.12-.097.18-.193.18-.36c0-.148-.057-.23-.14-.289a.8.8 0 0 0-.448-.122a1.32 1.32 0 0 0-.818.289l-.005.005a.44.44 0 0 1-.602-.003m.94 5.885a.42.42 0 0 1 .427-.412c.294 0 .456-.08.537-.15a.3.3 0 0 0 .11-.246c-.006-.16-.158-.427-.647-.427c-.352 0-.535.084-.618.137a.4.4 0 0 0-.076.062l-.003.004l.01-.018v.001l-.002.002l-.002.004l-.003.006l-.005.008l.002-.003a.436.436 0 0 1-.563.165a.405.405 0 0 1-.191-.552v-.002l.002-.003l.003-.006l.008-.013a.7.7 0 0 1 .087-.12c.058-.067.142-.146.259-.22c.238-.153.59-.276 1.092-.276c.88 0 1.477.556 1.502 1.22c.012.303-.1.606-.339.84c.238.232.351.535.34.838c-.026.664-.622 1.22-1.503 1.22c-.502 0-.854-.122-1.092-.275a1.2 1.2 0 0 1-.326-.308l-.02-.033l-.008-.013l-.003-.005l-.001-.003v-.001l-.001-.001a.405.405 0 0 1 .19-.553a.436.436 0 0 1 .564.165l.003.004c.01.01.033.035.076.063c.083.053.266.137.618.137c.489 0 .641-.268.648-.428a.3.3 0 0 0-.11-.245c-.082-.072-.244-.151-.538-.151a.42.42 0 0 1-.427-.412M7.5 3a.5.5 0 0 0 0 1h6a.5.5 0 0 0 0-1zm0 4a.5.5 0 0 0 0 1h6a.5.5 0 0 0 0-1zm0 4a.5.5 0 0 0 0 1h6a.5.5 0 0 0 0-1z"/>
-      </svg>
-    </button>
-    <div class="toolbar-separator"></div>
-    <button class="toolbar-btn" data-tooltip={t('compose.insertLink')} data-tooltip-position="bottom" aria-label={t('compose.insertLink')} onclick={openLinkDialog}>
-      <svg width="16" height="16" viewBox="0 0 16 16">
-        <path fill="currentColor" d="M4 2a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h1V9H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1v1a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm7 4v1h1a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1V6a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z"/>
-      </svg>
-    </button>
+  <!-- Attachments, shown between the formatting toolbar and the body -->
+  {#snippet attachmentsBar()}
+    {#if attachments.length > 0}
+      <div class="attachments-bar">
+        {#each attachments as att (att.path)}
+          <div class="attachment-chip">
+            <svg class="attachment-chip-icon" width="14" height="14" viewBox="0 0 16 16">
+              <path fill="currentColor" d="M2.283 7.975a.5.5 0 0 0 .854.354l4.595-4.597a2.5 2.5 0 1 1 3.536 3.536l-5.303 5.303a1 1 0 0 1-1.414-1.414l5.303-5.303a.5.5 0 0 0-.708-.708L3.843 10.45a2 2 0 1 0 2.828 2.828l5.303-5.303a3.5 3.5 0 1 0-4.95-4.95L2.43 7.621a.5.5 0 0 0-.146.354"/>
+            </svg>
+            <span class="attachment-chip-name" data-tooltip={att.path}>{att.name}</span>
+            <button class="attachment-chip-remove" onclick={() => removeAttachment(att.path)} aria-label={t('compose.removeAttachment', { name: att.name })}>
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+              </svg>
+            </button>
+          </div>
+        {/each}
+      </div>
+    {/if}
+  {/snippet}
+
+  {#snippet attachButton()}
     <button class="toolbar-btn" data-tooltip={t('compose.attachFile')} data-tooltip-position="bottom" aria-label={t('compose.attachFile')} onclick={openFilePicker}>
       <svg width="16" height="16" viewBox="0 0 16 16">
         <path fill="currentColor" d="M2.283 7.975a.5.5 0 0 0 .854.354l4.595-4.597a2.5 2.5 0 1 1 3.536 3.536l-5.303 5.303a1 1 0 0 1-1.414-1.414l5.303-5.303a.5.5 0 0 0-.708-.708L3.843 10.45a2 2 0 1 0 2.828 2.828l5.303-5.303a3.5 3.5 0 1 0-4.95-4.95L2.43 7.621a.5.5 0 0 0-.146.354"/>
       </svg>
     </button>
-    <button class="toolbar-btn" data-tooltip={t('compose.insertEmoji')} data-tooltip-position="bottom" aria-label={t('compose.insertEmoji')} onclick={toggleEmojiPicker} bind:this={emojiBtnEl}>
-      <svg width="16" height="16" viewBox="0 0 16 16">
-        <path fill="currentColor" d="M6.25 7.75a.75.75 0 1 0 0-1.5a.75.75 0 0 0 0 1.5m-.114 1.917a.5.5 0 1 0-.745.667A3.5 3.5 0 0 0 8 11.5a3.5 3.5 0 0 0 2.609-1.166a.5.5 0 0 0-.745-.667A2.5 2.5 0 0 1 8 10.5c-.74 0-1.405-.321-1.864-.833M10.5 7A.75.75 0 1 1 9 7a.75.75 0 0 1 1.5 0M14 8A6 6 0 1 0 2 8a6 6 0 0 0 12 0M3 8a5 5 0 1 1 10 0A5 5 0 0 1 3 8"/>
-      </svg>
-    </button>
-  </div>
+  {/snippet}
 
-  <!-- Emoji Picker -->
-  {#if showEmojiPicker}
-    <div class="emoji-overlay" onclick={closeEmojiPicker} role="presentation"></div>
-    <div class="emoji-picker" style={emojiPickerStyle}>
-      <div class="emoji-picker-header">
-        <span class="emoji-picker-title">{t('compose.emoji')}</span>
-        <button class="emoji-picker-close" onclick={closeEmojiPicker} aria-label={t('compose.closeEmojiPicker')}>
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-          </svg>
-        </button>
-      </div>
-      <div class="emoji-picker-body">
-        {#each EMOJI_GROUPS as group}
-          <div class="emoji-group">
-            <div class="emoji-group-label">{t(group.key)}</div>
-            <div class="emoji-grid">
-              {#each group.emojis as emoji}
-                <button class="emoji-btn" onclick={() => insertEmoji(emoji)} aria-label={emoji}>{emoji}</button>
-              {/each}
-            </div>
-          </div>
-        {/each}
-      </div>
-    </div>
-  {/if}
-
-  <!-- Attachments -->
-  {#if attachments.length > 0}
-    <div class="attachments-bar">
-      {#each attachments as att (att.path)}
-        <div class="attachment-chip">
-          <svg class="attachment-chip-icon" width="14" height="14" viewBox="0 0 16 16">
-            <path fill="currentColor" d="M2.283 7.975a.5.5 0 0 0 .854.354l4.595-4.597a2.5 2.5 0 1 1 3.536 3.536l-5.303 5.303a1 1 0 0 1-1.414-1.414l5.303-5.303a.5.5 0 0 0-.708-.708L3.843 10.45a2 2 0 1 0 2.828 2.828l5.303-5.303a3.5 3.5 0 1 0-4.95-4.95L2.43 7.621a.5.5 0 0 0-.146.354"/>
-          </svg>
-          <span class="attachment-chip-name" data-tooltip={att.path}>{att.name}</span>
-          <button class="attachment-chip-remove" onclick={() => removeAttachment(att.path)} aria-label={t('compose.removeAttachment', { name: att.name })}>
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-            </svg>
-          </button>
-        </div>
-      {/each}
-    </div>
-  {/if}
-
-  <!-- Body Editor -->
-  <div class="compose-body-wrap">
-    <div
-      class="compose-body"
-      contenteditable="true"
-      role="textbox"
-      aria-multiline="true"
-      aria-label={t('compose.messageBody')}
-      bind:this={editorEl}
-      oninput={handleEditorInput}
-      onpaste={handleEditorPaste}
-      data-placeholder={t('compose.messagePlaceholder')}
-    ></div>
-  </div>
+  <!-- Formatting toolbar and body: the editor shared with the reply box -->
+  <RichEditor bind:this={editor} bind:html={bodyHtml} variant="full" toolbarExtra={attachButton} between={attachmentsBar} />
 
   <!-- Footer Actions -->
   <div class="compose-footer">
@@ -1043,33 +774,6 @@
       {t('compose.send')}
     </button>
   </div>
-
-  <!-- Insert Link Dialog -->
-  {#if showLinkDialog}
-    <div class="link-dialog-overlay" onclick={cancelLinkDialog} role="presentation"></div>
-    <div class="link-dialog">
-      <div class="link-dialog-header">
-        <span class="link-dialog-title">{t('compose.insertLink')}</span>
-        <button class="link-dialog-close" onclick={cancelLinkDialog} aria-label={t('common.cancel')}>
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-          </svg>
-        </button>
-      </div>
-      <input autocomplete="off"
-        class="link-dialog-input"
-        type="url"
-        placeholder="https://example.com"
-        bind:value={linkUrl}
-        bind:this={linkInputEl}
-        onkeydown={(e) => { if (e.key === 'Enter') insertLink(); if (e.key === 'Escape') cancelLinkDialog(); }}
-      />
-      <div class="link-dialog-actions">
-        <button class="link-dialog-btn primary" onclick={insertLink}>{t('compose.insert')}</button>
-        <button class="link-dialog-btn" onclick={cancelLinkDialog}>{t('common.cancel')}</button>
-      </div>
-    </div>
-  {/if}
 
   <!-- Discard Confirmation Dialog -->
   {#if showDiscardConfirm}
@@ -1394,17 +1098,7 @@
     letter-spacing: 0.5px;
   }
 
-  /* ── Formatting Toolbar ── */
-  .compose-toolbar {
-    display: flex;
-    align-items: center;
-    gap: 1px;
-    padding: 6px 0;
-    margin: 0 24px;
-    border-bottom: 1px solid var(--border-light);
-    flex-shrink: 0;
-  }
-
+  /* The attach button sits in the shared editor's toolbar, styled like its neighbours. */
   .toolbar-btn {
     width: 28px;
     height: 28px;
@@ -1419,14 +1113,6 @@
   .toolbar-btn:hover {
     background: var(--bg-hover);
     color: var(--text-primary);
-  }
-
-  .toolbar-separator {
-    width: 1px;
-    height: 18px;
-    background: var(--border-light);
-    margin: 0 4px;
-    flex-shrink: 0;
   }
 
   /* ── Attachments ── */
@@ -1483,100 +1169,6 @@
     color: var(--text-primary);
   }
 
-  /* ── Body ── */
-  .compose-body-wrap {
-    flex: 1;
-    overflow: hidden;
-    padding: 0 24px;
-  }
-
-  .compose-body {
-    width: 100%;
-    height: 100%;
-    border: none;
-    outline: none;
-    font-family: inherit;
-    font-size: 14px;
-    line-height: 1.6;
-    color: var(--text-primary);
-    padding: 12px 0;
-    background: transparent;
-    overflow-y: auto;
-    word-wrap: break-word;
-  }
-
-  .compose-body:empty::before {
-    content: attr(data-placeholder);
-    color: var(--text-tertiary);
-    pointer-events: none;
-  }
-
-  .compose-body :global(.quote-block) {
-    border-left: 3px solid var(--accent, #0078d4);
-    padding-left: 16px;
-    margin-top: 4px;
-    color: #666;
-  }
-
-  .compose-body :global(.quote-block ul),
-  .compose-body :global(.quote-block ol) {
-    padding-left: 20px;
-    margin: 4px 0;
-  }
-
-  .compose-body :global(.quote-block li) {
-    margin: 0;
-    padding: 0;
-  }
-
-  /* Quoted mail and signatures are authored against a white canvas: our own
-     wrapper sets color:#666, and correspondents' clients inline #000/#000000
-     on the bodies they quote. ReadingPane renders that document in an iframe
-     it can invert; the composer must keep it editable, so it renders directly
-     in a theme-colored contenteditable — and in dark theme those authored-for-
-     white colors land dark-on-dark (#666 is dim, #000 is invisible).
-     Override at display time only: this element holds the document that will
-     be sent, so its colors must not be rewritten. Links keep their own. */
-  :global([data-theme="dark"]) .compose-body :global(.quote-block),
-  :global([data-theme="dark"]) .compose-body :global(.quote-block *:not(a)),
-  :global([data-theme="dark"]) .compose-body :global(.signature-block),
-  :global([data-theme="dark"]) .compose-body :global(.signature-block *:not(a)) {
-    color: var(--text-secondary) !important;
-  }
-
-  /* The caret belongs to the editor, not the document. Mail written in WebKit
-     clients (Apple Mail, Safari) inlines `caret-color: rgb(0, 0, 0)` on its
-     elements, so editing inside such quoted content draws a black caret —
-     invisible on the dark theme's canvas. Display-time only, like the rule
-     above: the inline styles in the sent document stay untouched. */
-  .compose-body,
-  .compose-body :global(*) {
-    caret-color: var(--text-primary) !important;
-  }
-
-  /* Restore list styles inside editor (global reset strips them) */
-  .compose-body :global(ul),
-  .compose-body :global(ol) {
-    padding-left: 24px;
-    margin: 4px 0;
-  }
-
-  .compose-body :global(ul) {
-    list-style-type: disc;
-  }
-
-  .compose-body :global(ol) {
-    list-style-type: decimal;
-  }
-
-  .compose-body :global(li) {
-    margin: 2px 0;
-  }
-
-  .compose-body :global(hr) {
-    margin-block-start: 0.5em;
-    margin-block-end: 0.5em;
-  }
   /* ── Footer ── */
   .compose-footer {
     display: flex;
@@ -1611,209 +1203,6 @@
 
   .send-btn:focus {
     background: var(--accent-active);
-  }
-
-  /* ── Insert Link Dialog ── */
-  .link-dialog-overlay {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.25);
-    z-index: 9999;
-  }
-
-  .link-dialog {
-    position: fixed;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    z-index: 10000;
-    background: var(--bg-primary);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    box-shadow: var(--shadow-lg);
-    padding: 16px 20px;
-    width: 360px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  .link-dialog-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .link-dialog-title {
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--text-primary);
-  }
-
-  .link-dialog-close {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 24px;
-    border-radius: 4px;
-    color: var(--text-tertiary);
-    transition: background 0.1s, color 0.1s;
-  }
-
-  .link-dialog-close:hover {
-    background: var(--bg-hover);
-    color: var(--text-primary);
-  }
-
-  .link-dialog-input {
-    width: 100%;
-    padding: 6px 10px;
-    font-size: 13px;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    background: var(--bg-primary);
-    color: var(--text-primary);
-    outline: none;
-    transition: border-color 0.15s, box-shadow 0.15s;
-  }
-
-  .link-dialog-input:focus {
-    border-color: var(--accent-text);
-    box-shadow: 0 0 0 1px var(--accent-text);
-  }
-
-  .link-dialog-input::placeholder {
-    color: var(--text-tertiary);
-  }
-
-  .link-dialog-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-  }
-
-  .link-dialog-btn {
-    padding: 5px 14px;
-    font-size: 13px;
-    border-radius: 4px;
-    color: var(--text-secondary);
-    border: 1px solid var(--border);
-    transition: background 0.1s;
-  }
-
-  .link-dialog-btn:hover {
-    background: var(--bg-hover);
-  }
-
-  .link-dialog-btn.primary {
-    background: var(--accent);
-    color: var(--text-on-accent);
-    border-color: var(--accent-text);
-    font-weight: 600;
-  }
-
-  .link-dialog-btn.primary:hover {
-    background: var(--accent-hover);
-    border-color: var(--accent-text-hover);
-  }
-
-  /* ── Emoji Picker ── */
-  .emoji-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 9999;
-  }
-
-  .emoji-picker {
-    position: fixed;
-    width: 320px;
-    max-height: 340px;
-    background: var(--bg-primary);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    box-shadow: 0 8px 24px rgba(0,0,0,0.14);
-    z-index: 10000;
-    display: flex;
-    flex-direction: column;
-  }
-
-  .emoji-picker-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 10px 12px 6px;
-    flex-shrink: 0;
-  }
-
-  .emoji-picker-title {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--text-primary);
-  }
-
-  .emoji-picker-close {
-    width: 24px;
-    height: 24px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 4px;
-    color: var(--text-secondary);
-    background: none;
-    border: none;
-    cursor: pointer;
-  }
-
-  .emoji-picker-close:hover {
-    background: var(--bg-hover);
-    color: var(--text-primary);
-  }
-
-  .emoji-picker-body {
-    overflow-y: auto;
-    padding: 0 12px 10px;
-    flex: 1;
-  }
-
-  .emoji-group {
-    margin-bottom: 8px;
-  }
-
-  .emoji-group-label {
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--text-secondary);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    padding: 6px 0 4px;
-    position: sticky;
-    top: 0;
-    background: var(--bg-primary);
-  }
-
-  .emoji-grid {
-    display: grid;
-    grid-template-columns: repeat(8, 1fr);
-    gap: 2px;
-  }
-
-  .emoji-btn {
-    width: 34px;
-    height: 34px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 18px;
-    border: none;
-    background: none;
-    border-radius: 6px;
-    cursor: pointer;
-    transition: background 0.1s;
-  }
-
-  .emoji-btn:hover {
-    background: var(--bg-hover);
   }
 
   /* ── Discard Confirmation Dialog ── */

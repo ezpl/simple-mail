@@ -107,37 +107,29 @@ fn build_client() -> Result<Client> {
         .context("Failed to build HTTP client")
 }
 
-fn basic_auth(username: &str, password: &str) -> String {
-    use base64::Engine;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", username, password));
-    format!("Basic {}", encoded)
-}
-/// Download a remote photo URL and return it as a `data:image/...;base64,...` URI.
-/// Returns `None` if the download fails or the response isn't an image.
-pub async fn download_photo_as_data_uri(url: &str) -> Option<String> {
-    use base64::Engine;
-    let client = build_client().ok()?;
-    let resp = client.get(url).send().await.ok()?;
+/// A contact's PHOTO given as a URL, fetched only over https from the address book's own host,
+/// with the address book's login; never from anywhere else. The bytes are decoded by the caller.
+pub async fn download_photo(url: &str, book_url: &str, username: &str, password: &str) -> Option<Vec<u8>> {
+    let photo = url::Url::parse(url).ok()?;
+    let book = url::Url::parse(book_url).ok()?;
+    if photo.scheme() != "https" || photo.host_str()? != book.host_str()? || photo.port_or_known_default() != book.port_or_known_default() {
+        return None;
+    }
+    // No redirects: one could lead to another host.
+    let client = Client::builder()
+        .user_agent(crate::identity::http_user_agent())
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    let resp = client.get(photo).basic_auth(username, Some(password)).send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
-    let content_type = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("image/jpeg")
-        .to_string();
-    // Only allow image types
-    if !content_type.starts_with("image/") {
+    if resp.content_length().is_some_and(|n| n as usize > crate::contact_photo::MAX_INPUT_BYTES) {
         return None;
     }
-    let mime = content_type.split(';').next().unwrap_or("image/jpeg").trim();
     let bytes = resp.bytes().await.ok()?;
-    if bytes.is_empty() {
-        return None;
-    }
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    Some(format!("data:{mime};base64,{b64}"))
+    (bytes.len() <= crate::contact_photo::MAX_INPUT_BYTES).then(|| bytes.to_vec())
 }
 // ── Address book discovery ──────────────────────────────
 
@@ -176,7 +168,7 @@ pub async fn create_address_book(
     password: &str,
 ) -> Result<String> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorisation(home_set_url, username, password).await?;
 
     let slug = slugify(display_name);
     let new_url = format!("{}/{}/", home_set_url.trim_end_matches('/'), slug);
@@ -217,7 +209,7 @@ pub async fn create_address_book(
 
 async fn find_carddav_principal(base_url: &str, username: &str, password: &str) -> Result<String> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorisation(base_url, username, password).await?;
 
     let well_known = format!("{}/.well-known/carddav", base_url.trim_end_matches('/'));
     let context_url = match client.head(&well_known).header("Authorization", &auth).send().await {
@@ -257,7 +249,7 @@ async fn find_carddav_principal(base_url: &str, username: &str, password: &str) 
 
 async fn find_addressbook_home_set(principal_url: &str, username: &str, password: &str) -> Result<String> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorisation(principal_url, username, password).await?;
 
     let body = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav">
@@ -285,7 +277,7 @@ async fn find_addressbook_home_set(principal_url: &str, username: &str, password
 
 async fn list_addressbook_collections(home_url: &str, username: &str, password: &str) -> Result<Vec<AddressBookInfo>> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorisation(home_url, username, password).await?;
 
     let propfind_body = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav" xmlns:cs="http://calendarserver.org/ns/">
@@ -470,7 +462,7 @@ pub async fn sync_address_book(
 
     log::info!("CardDAV: syncing address book {} (ctag {} -> {})", book_url, known_ctag, current_ctag);
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorisation(book_url, username, password).await?;
 
     // REPORT to get all etags
     let report_body = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -490,6 +482,10 @@ pub async fn sync_address_book(
         .await
         .context("CardDAV REPORT failed")?;
 
+    // An error reply lists no contacts; read as the address book's contents it would delete them all.
+    if !response.status().is_success() {
+        bail!("CardDAV REPORT returned status {}", response.status());
+    }
     let body = response.text().await?;
     let server_etags = parse_etag_report(&body, book_url)?;
 
@@ -555,7 +551,7 @@ async fn fetch_contacts_multiget(
     resource_urls: &[String],
 ) -> Result<Vec<ParsedContact>> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorisation(book_url, username, password).await?;
 
     let hrefs: String = resource_urls
         .iter()
@@ -585,6 +581,9 @@ async fn fetch_contacts_multiget(
         .await
         .context("CardDAV multiget failed")?;
 
+    if !response.status().is_success() {
+        bail!("CardDAV multiget returned status {}", response.status());
+    }
     let body = response.text().await?;
     parse_contact_multiget_response(&body, book_url)
 }
@@ -688,7 +687,7 @@ fn parse_vcard(vcard_data: &str, resource_url: &str, etag: &str) -> Option<Parse
                     let label = pick_location_label(&types);
                     let is_default = types.iter().any(|t| t == "pref");
                     emails.push(ContactEmail {
-                        email: value.to_string(),
+                        email: vcard_unescape(value),
                         label,
                         is_default,
                     });
@@ -702,14 +701,15 @@ fn parse_vcard(vcard_data: &str, resource_url: &str, etag: &str) -> Option<Parse
                         .collect();
                     let is_default = types.iter().any(|t| t == "pref");
                     phones.push(ContactPhone {
-                        number: value.to_string(),
+                        number: vcard_unescape(value),
                         label,
                         subtypes,
                         is_default,
                     });
                 }
                 "PHOTO" => {
-                    if value.starts_with("http://") || value.starts_with("https://") {
+                    // vCard 4 carries a data: URI; a URL is fetched (or refused) at sync.
+                    if value.starts_with("http://") || value.starts_with("https://") || value.starts_with("data:") {
                         photo_url = Some(value.to_string());
                     } else if !value.is_empty() {
                         // Inline base64 photo — detect encoding/type from params
@@ -919,13 +919,13 @@ pub async fn put_contact(
     contact: &ParsedContact,
 ) -> Result<String> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
 
     let resource_url = if contact.resource_url.is_empty() {
         format!("{}/{}.vcf", book_url.trim_end_matches('/'), contact.uid)
     } else {
         contact.resource_url.clone()
     };
+    let auth = crate::google_oauth::dav_authorisation(&resource_url, username, password).await?;
 
     let vcard = build_vcard(contact);
 
@@ -964,7 +964,7 @@ pub async fn delete_contact(
     etag: &str,
 ) -> Result<()> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorisation(resource_url, username, password).await?;
 
     let mut req = client
         .delete(resource_url)
@@ -1041,7 +1041,7 @@ fn build_vcard(contact: &ParsedContact) -> String {
         let label = if email.label.is_empty() { "other" } else { email.label.as_str() };
         types.push(label);
         if email.is_default { types.push("pref"); }
-        vcard.push_str(&format!("EMAIL;TYPE={}:{}\r\n", types.join(","), email.email));
+        vcard.push_str(&format!("EMAIL;TYPE={}:{}\r\n", types.join(","), esc(&email.email)));
     }
     for phone in &contact.phones {
         let mut types: Vec<String> = Vec::new();
@@ -1051,7 +1051,7 @@ fn build_vcard(contact: &ParsedContact) -> String {
             if !st.is_empty() { types.push(st.clone()); }
         }
         if phone.is_default { types.push("pref".to_string()); }
-        vcard.push_str(&format!("TEL;TYPE={}:{}\r\n", types.join(","), phone.number));
+        vcard.push_str(&format!("TEL;TYPE={}:{}\r\n", types.join(","), esc(&phone.number)));
     }
 
     if let Some(ref photo) = contact.photo_url {
@@ -1241,7 +1241,7 @@ fn resolve_url(base_url: &str, href: &str) -> String {
 /// Test CardDAV connection.
 pub async fn test_connection(url: &str, username: &str, password: &str) -> Result<()> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorisation(url, username, password).await?;
 
     let response = client
         .request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), url)

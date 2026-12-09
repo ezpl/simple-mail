@@ -131,11 +131,26 @@ function deferImageLoading(html: string): string {
     .replace(/<img\b(?![^>]*\bdecoding\s*=)/gi, '<img decoding="async"');
 }
 
+// A meta refresh navigates the pane to a page the mail's CSP does not cover.
+function stripNavigation(html: string): string {
+  // Repeated until nothing changes: removing one tag can splice another together.
+  let prev: string;
+  do { prev = html; html = html.replace(/<meta\b[^>]*>/gi, ''); } while (html !== prev);
+  return html;
+}
+
+/** Does the mail reference images or other resources on a remote server? */
+export function hasRemoteContent(body: string): boolean {
+  return /\b(?:src|background|srcset)\s*=\s*["']?\s*(?:https?:)?\/\/|url\(\s*["']?\s*(?:https?:)?\/\//i.test(body);
+}
+
 /** Options for {@link buildMailDocument}. */
 export interface MailDocumentOptions {
   darkMode?: boolean;
   /** Junk mail renders under a CSP that blocks every external resource. */
   isJunk?: boolean;
+  /** Remote images load only when the reader allowed them for this message. */
+  allowRemote?: boolean;
   /** Inline-color cleanup, injected so this module stays free of app imports
    *  and the render harness can measure with it in place. */
   ensureReadableTextColors?: (html: string) => string;
@@ -145,8 +160,8 @@ export interface MailDocumentOptions {
  *  iframe. Kept pure and out of the component so a harness can render and
  *  measure exactly what the app renders, rather than a reconstruction of it. */
 export function buildMailDocument(body: string, opts: MailDocumentOptions = {}): string {
-  const { darkMode = false, isJunk = false, ensureReadableTextColors = (h: string) => h } = opts;
-  const unwrapped = disarmDarkModeQueries(isHtmlDocument(body) ? unwrapHtmlDocument(body) : body);
+  const { darkMode = false, isJunk = false, allowRemote = false, ensureReadableTextColors = (h: string) => h } = opts;
+  const unwrapped = stripNavigation(disarmDarkModeQueries(isHtmlDocument(body) ? unwrapHtmlDocument(body) : body));
   // Colors are authored against white here (dark theme is an invert of the
   // white rendering), so drop inline text colors unreadable on white —
   // e.g. dark-theme-editor pastes. Native-dark mail manages its own colors.
@@ -199,8 +214,8 @@ export function buildMailDocument(body: string, opts: MailDocumentOptions = {}):
   // on* handler are both refused, inline <style> still applies, and the app's
   // own listeners run.
   //
-  // Junk additionally loses remote images; everything else keeps them.
-  const imgSrc = isJunk ? 'data:' : 'data: https: http:';
+  // Remote images are tracking beacons until the reader allows them; junk never gets them.
+  const imgSrc = allowRemote && !isJunk ? 'data: https: http:' : 'data:';
   const cspMeta = '<meta http-equiv="Content-Security-Policy" content="' +
     "default-src 'none'; " +
     "script-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; " +

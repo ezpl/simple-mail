@@ -77,6 +77,8 @@ pub fn init_sync_tables(conn: &Connection) -> Result<()> {
             FOREIGN KEY (email_id)   REFERENCES emails(id) ON DELETE CASCADE,
             FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
         );
+        -- Looked up by message on every open, move and delete.
+        CREATE INDEX IF NOT EXISTS idx_imap_uid_map_email_id ON imap_uid_map(email_id);
 
         -- CalDAV collection (calendar) sync state
         CREATE TABLE IF NOT EXISTS caldav_collection_state (
@@ -148,6 +150,10 @@ pub fn init_sync_tables(conn: &Connection) -> Result<()> {
         );
         ",
     )?;
+    // The server mailbox chosen for each standard folder, as JSON: role to server name.
+    conn.execute("ALTER TABLE mail_server_settings ADD COLUMN folder_roles TEXT NOT NULL DEFAULT '{}'", []).ok();
+    // The server mailbox a local folder's sync position and UID map belong to.
+    conn.execute("ALTER TABLE imap_folder_state ADD COLUMN mailbox TEXT NOT NULL DEFAULT ''", []).ok();
     Ok(())
 }
 
@@ -169,6 +175,10 @@ pub struct MailServerSettings {
     pub smtp_security: String,
     #[serde(default = "default_sync_interval")]
     pub sync_interval_minutes: i32,
+    /// Standard folder role ("sent", "drafts", "deleted", "junk", "archive") to the server mailbox chosen for it.
+    /// A role left out is found automatically. Written only by `save_folder_roles`.
+    #[serde(default)]
+    pub folder_roles: std::collections::BTreeMap<String, String>,
 }
 
 fn default_sync_interval() -> i32 { 5 }
@@ -179,10 +189,13 @@ pub fn save_mail_settings(conn: &Connection, account_id: &crate::login::LoginId,
     let enc_smtp = crypto::encrypt_password(&s.smtp_password)
         .map_err(crypto_err)?;
     conn.execute(
-        "INSERT OR REPLACE INTO mail_server_settings
+        "INSERT INTO mail_server_settings
          (account_id, protocol, incoming_server, incoming_port, incoming_username, incoming_password, incoming_security,
           smtp_server, smtp_port, smtp_username, smtp_password, smtp_security, sync_interval_minutes)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+         ON CONFLICT(account_id) DO UPDATE SET protocol = ?2, incoming_server = ?3, incoming_port = ?4,
+           incoming_username = ?5, incoming_password = ?6, incoming_security = ?7, smtp_server = ?8, smtp_port = ?9,
+           smtp_username = ?10, smtp_password = ?11, smtp_security = ?12, sync_interval_minutes = ?13",
         params![account_id, s.protocol, s.incoming_server, s.incoming_port,
                 s.incoming_username, enc_incoming, s.incoming_security,
                 s.smtp_server, s.smtp_port, s.smtp_username, enc_smtp, s.smtp_security,
@@ -191,10 +204,16 @@ pub fn save_mail_settings(conn: &Connection, account_id: &crate::login::LoginId,
     Ok(())
 }
 
+pub fn save_folder_roles(conn: &Connection, account_id: &crate::login::LoginId, roles: &std::collections::BTreeMap<String, String>) -> Result<()> {
+    let json = serde_json::to_string(roles).unwrap_or_else(|_| "{}".to_string());
+    conn.execute("UPDATE mail_server_settings SET folder_roles = ?2 WHERE account_id = ?1", params![account_id, json])?;
+    Ok(())
+}
+
 pub fn load_mail_settings(conn: &Connection, account_id: &crate::login::LoginId) -> Result<Option<MailServerSettings>> {
     let mut stmt = conn.prepare(
         "SELECT protocol, incoming_server, incoming_port, incoming_username, incoming_password, incoming_security,
-                smtp_server, smtp_port, smtp_username, smtp_password, smtp_security, sync_interval_minutes
+                smtp_server, smtp_port, smtp_username, smtp_password, smtp_security, sync_interval_minutes, folder_roles
          FROM mail_server_settings WHERE account_id = ?1"
     )?;
     let mut rows = stmt.query(params![account_id])?;
@@ -214,6 +233,7 @@ pub fn load_mail_settings(conn: &Connection, account_id: &crate::login::LoginId)
             smtp_password: crypto::decrypt_password(&raw_smtp).map_err(crypto_err)?,
             smtp_security: row.get(10)?,
             sync_interval_minutes: row.get::<_, i32>(11).unwrap_or(5),
+            folder_roles: serde_json::from_str(&row.get::<_, String>(12)?).unwrap_or_default(),
         }))
     } else {
         Ok(None)
@@ -302,11 +322,11 @@ pub fn load_imap_folder_state(conn: &Connection, account_id: &str, folder: &str)
     }
 }
 
-pub fn save_imap_folder_state(conn: &Connection, account_id: &str, folder: &str, state: &ImapFolderState) -> Result<()> {
+pub fn save_imap_folder_state(conn: &Connection, account_id: &str, folder: &str, mailbox: &str, state: &ImapFolderState) -> Result<()> {
     conn.execute(
-        "INSERT OR REPLACE INTO imap_folder_state (account_id, folder, uid_validity, uid_next, highest_modseq, last_sync)
-         VALUES (?1,?2,?3,?4,?5, datetime('now'))",
-        params![account_id, folder, state.uid_validity, state.uid_next, state.highest_modseq as i64],
+        "INSERT OR REPLACE INTO imap_folder_state (account_id, folder, uid_validity, uid_next, highest_modseq, last_sync, mailbox)
+         VALUES (?1,?2,?3,?4,?5, datetime('now'), ?6)",
+        params![account_id, folder, state.uid_validity, state.uid_next, state.highest_modseq as i64, mailbox],
     )?;
     Ok(())
 }
@@ -349,4 +369,104 @@ pub fn delete_imap_uids(conn: &Connection, account_id: &str, folder: &str, uids:
         stmt.raw_execute()?;
     }
     Ok(())
+}
+
+/// Point stored mail, UID maps and sync positions at the local folder their server mailbox now maps to.
+///
+/// A standard folder chosen anew hands its local id ("junk") to another mailbox and gives the old one an own id
+/// ("imap:Junk"). UIDs and UID validity belong to the mailbox, so what was stored follows the mailbox and nothing
+/// is fetched again. Mail without a server copy (an unsent draft) stays. `mapping` is (server name, local id) as
+/// `imap_client::folder_tree` returns it. A mailbox gone from the server stays where it was; one whose new id is
+/// already in use is forgotten and fetched again.
+pub fn follow_mailboxes(conn: &mut Connection, login: &str, mapping: &[(String, String)]) -> Result<()> {
+    let local_of = |mailbox: &str| mapping.iter().find(|(n, l)| n == mailbox && !l.is_empty()).map(|(_, l)| l.clone());
+    let tx = conn.transaction()?;
+    let stored: Vec<(String, String)> = {
+        let mut stmt = tx.prepare("SELECT folder, mailbox FROM imap_folder_state WHERE account_id = ?1 AND mailbox != ''")?;
+        let rows = stmt.query_map(params![login], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<_>>()?
+    };
+    let moves: Vec<(String, Option<String>)> = stored
+        .into_iter()
+        .filter_map(|(folder, mailbox)| {
+            let to = local_of(&mailbox);
+            (to.as_deref() != Some(folder.as_str())).then_some((folder, to))
+        })
+        .collect();
+    let parked = |f: &str| format!("moving:{f}");
+    for (from, _) in &moves {
+        relabel_folder(&tx, login, from, &parked(from))?;
+    }
+    for (from, to) in &moves {
+        let target = to.clone().unwrap_or_else(|| from.clone());
+        let in_use: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM imap_folder_state WHERE account_id = ?1 AND folder = ?2)
+                 OR EXISTS (SELECT 1 FROM imap_uid_map WHERE account_id = ?1 AND folder = ?2)",
+            params![login, target],
+            |r| r.get(0),
+        )?;
+        if in_use {
+            forget_folder(&tx, login, &parked(from))?;
+        } else {
+            relabel_folder(&tx, login, &parked(from), &target)?;
+        }
+    }
+    for (mailbox, local) in mapping.iter().filter(|(_, l)| !l.is_empty()) {
+        tx.execute(
+            "UPDATE imap_folder_state SET mailbox = ?3 WHERE account_id = ?1 AND folder = ?2 AND mailbox = ''",
+            params![login, local, mailbox],
+        )?;
+    }
+    tx.commit()
+}
+
+/// Move a local folder's server-backed mail, UID map and sync position to another local id.
+pub fn relabel_folder(conn: &Connection, login: &str, from: &str, to: &str) -> Result<()> {
+    let p = params![login, from, to];
+    conn.execute(
+        "UPDATE emails SET folder = ?3 WHERE account_id = ?1 AND folder = ?2
+           AND id IN (SELECT email_id FROM imap_uid_map WHERE account_id = ?1 AND folder = ?2)",
+        p,
+    )?;
+    conn.execute("UPDATE imap_uid_map SET folder = ?3 WHERE account_id = ?1 AND folder = ?2", p)?;
+    conn.execute("UPDATE imap_folder_state SET folder = ?3 WHERE account_id = ?1 AND folder = ?2", p)?;
+    Ok(())
+}
+
+/// Drop a local folder's mail, UID map and sync position; the next sync fetches what the server still holds.
+pub fn forget_folder(conn: &Connection, login: &str, folder: &str) -> Result<()> {
+    let p = params![login, folder];
+    conn.execute("DELETE FROM email_recipients WHERE email_id IN (SELECT id FROM emails WHERE account_id = ?1 AND folder = ?2)", p)?;
+    conn.execute("DELETE FROM emails WHERE account_id = ?1 AND folder = ?2", p)?;
+    conn.execute("DELETE FROM imap_uid_map WHERE account_id = ?1 AND folder = ?2", p)?;
+    conn.execute("DELETE FROM imap_folder_state WHERE account_id = ?1 AND folder = ?2", p)?;
+    Ok(())
+}
+
+/// After a server rename of `old` to `new`: every local folder at or below `old` takes its new id, keeping its mail,
+/// UID map, sync position and favourite mark. A UID stays valid across a rename (RFC 3501).
+pub fn rename_folder_tree(conn: &mut Connection, login: &str, old: &str, new: &str, delim: &str) -> Result<()> {
+    if old == new {
+        return Ok(());
+    }
+    const OWN: &str = crate::imap_client::OWN_FOLDER_PREFIX;
+    let tx = conn.transaction()?;
+    let paths: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT id FROM folders WHERE account_id = ?1 AND id LIKE 'imap:%'")?;
+        let rows = stmt.query_map(params![login], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|id| id.strip_prefix(OWN).map(str::to_string))
+            .filter(|p| crate::imap_client::in_subtree(p, old, delim))
+            .collect()
+    };
+    for path in paths {
+        let moved = format!("{new}{}", &path[old.len()..]);
+        let (from, to) = (format!("{OWN}{path}"), format!("{OWN}{moved}"));
+        relabel_folder(&tx, login, &from, &to)?;
+        tx.execute("UPDATE imap_folder_state SET mailbox = ?3 WHERE account_id = ?1 AND folder = ?2", params![login, to, moved])?;
+        tx.execute("DELETE FROM folders WHERE account_id = ?1 AND id = ?2", params![login, to])?;
+        tx.execute("UPDATE folders SET id = ?3 WHERE account_id = ?1 AND id = ?2", params![login, from, to])?;
+    }
+    tx.commit()
 }

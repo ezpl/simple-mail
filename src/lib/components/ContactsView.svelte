@@ -1,6 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import type { FullContact, ContactList, ContactListMember } from '$lib/types';
+  import { contactColour } from '$lib/contactColour';
+  import { pictureFromBlob, pictureFile, PICTURE_ACCEPT } from '$lib/picture';
   import { fireToggleContactFavorite } from '$lib/stores/contactsStore.svelte';
   import { t } from '$lib/i18n/index.svelte';
   import { isLikelyEmail } from '$lib/utils';
@@ -371,19 +373,46 @@
     photoFileInput?.click();
   }
 
+  let ctPhotoRefused = $state(false);
+  async function takePicture(file: File | null | undefined) {
+    if (!file) return;
+    const url = await pictureFromBlob(file);
+    ctPhotoRefused = !url;
+    if (url) ctPhotoUrl = url;
+  }
+
   function handlePhotoFileChange(e: Event) {
     const input = e.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file || !file.type.startsWith('image/')) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      ctPhotoUrl = reader.result as string;
-    };
-    reader.readAsDataURL(file);
+    void takePicture(input.files?.[0]);
     input.value = '';
   }
 
+  /** A picture pasted anywhere in the contact form; text pastes are left alone. */
+  function handlePhotoPaste(e: ClipboardEvent) {
+    const file = pictureFile(e.clipboardData);
+    if (!file) return;
+    e.preventDefault();
+    void takePicture(file);
+  }
+
+  function handlePhotoDrop(e: DragEvent) {
+    const file = pictureFile(e.dataTransfer);
+    if (!file) return;
+    e.preventDefault();
+    void takePicture(file);
+  }
+
+  // The contact page's own picture: set from a file or a drop and saved at once.
+  let heroPhotoInput = $state<HTMLInputElement>(undefined!);
+  async function setHeroPicture(file: File | null | undefined) {
+    const contact = selectedContact;
+    if (!file || !contact || contact.isReadOnly) return;
+    const url = await pictureFromBlob(file);
+    if (url) onSaveContact?.({ ...contact, photoUrl: url });
+  }
+
   function removePhoto() {
+    ctPhotoRefused = false;
     ctPhotoUrl = undefined;
   }
 
@@ -674,7 +703,7 @@
     {#if contact.photoUrl}
       <img class="contact-avatar-sm contact-avatar-img" src={contact.photoUrl} alt={contact.name} />
     {:else}
-      <span class="contact-avatar-sm" style="background: {contact.color}">{contact.initials}</span>
+      <span class="contact-avatar-sm" style="background: {contactColour(contact.email)}">{contact.initials}</span>
     {/if}
     <div class="contact-item-info">
       <span class="contact-item-name">{contact.name}</span>
@@ -875,7 +904,7 @@
               {#if mc?.photoUrl}
                 <img class="contact-avatar-sm contact-avatar-img" src={mc.photoUrl} alt={member.name || member.email} />
               {:else}
-                <span class="contact-avatar-sm" style="background: {mc?.color ?? 'var(--accent, #0078d4)'}">{getInitials(member.name || member.email)}</span>
+                <span class="contact-avatar-sm" style="background: {contactColour(member.email)}">{getInitials(member.name || member.email)}</span>
               {/if}
               <div class="list-member-info">
                 <span class="list-member-name">{member.name || member.email}</span>
@@ -918,13 +947,22 @@
              paint; the DOM was correct in Chromium all along. -->
         {#key selectedContact.id}
         <div class="contact-hero">
+          <input autocomplete="off" type="file" accept={PICTURE_ACCEPT} class="ct-photo-file-input" bind:this={heroPhotoInput}
+            onchange={(e) => { const input = e.currentTarget; void setHeroPicture(input.files?.[0]); input.value = ''; }} />
+          <button type="button" class="contact-hero-photo" disabled={selectedContact.isReadOnly}
+            data-tooltip={selectedContact.photoUrl ? t('contacts.changePhoto') : t('contacts.addPhoto')}
+            aria-label={selectedContact.photoUrl ? t('contacts.changePhoto') : t('contacts.addPhoto')}
+            onclick={() => heroPhotoInput?.click()}
+            ondragover={(e) => e.preventDefault()}
+            ondrop={(e) => { const file = pictureFile(e.dataTransfer); if (file) { e.preventDefault(); void setHeroPicture(file); } }}>
           {#if selectedContact.photoUrl}
             <img class="contact-hero-avatar contact-hero-avatar-img" src={selectedContact.photoUrl} alt={selectedContact.name} />
           {:else}
-            <div class="contact-hero-avatar" style="background: {selectedContact.color}">
+            <div class="contact-hero-avatar" style="background: {contactColour(selectedContact.email)}">
               {selectedContact.initials}
             </div>
           {/if}
+          </button>
           <div class="contact-hero-text">
             <h2 class="contact-hero-name">{selectedContact.name}</h2>
             {#if selectedContact.jobTitle}
@@ -1079,10 +1117,10 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
-      <div class="ct-modal-body" tabindex="-1">
+      <div class="ct-modal-body" tabindex="-1" onpaste={handlePhotoPaste}>
         <!-- Photo picker -->
-        <input autocomplete="off" type="file" accept="image/*" class="ct-photo-file-input" bind:this={photoFileInput} onchange={handlePhotoFileChange} />
-        <div class="ct-photo-picker">
+        <input autocomplete="off" type="file" accept={PICTURE_ACCEPT} class="ct-photo-file-input" bind:this={photoFileInput} onchange={handlePhotoFileChange} />
+        <div class="ct-photo-picker" role="group" ondragover={(e) => e.preventDefault()} ondrop={handlePhotoDrop}>
           <button type="button" class="ct-photo-avatar" onclick={triggerPhotoPicker} aria-label="Photo" data-tooltip={t('contacts.choosePhoto')}>
             {#if ctPhotoUrl}
               <img class="ct-photo-img" src={ctPhotoUrl} alt={t('contacts.contactAvatar')} />
@@ -1104,6 +1142,7 @@
             {#if ctPhotoUrl}
               <button type="button" class="ct-photo-action-btn" onclick={removePhoto}>{t('contacts.removePhoto')}</button>
             {/if}
+            <span class="ct-photo-hint">{ctPhotoRefused ? t('contacts.photoRefused') : t('contacts.photoHint')}</span>
           </div>
           <div class="ct-header-actions">
             <button type="button" class="ct-favorite-star" class:favorited={ctIsFavorite} onclick={() => ctIsFavorite = !ctIsFavorite} aria-label="Favorite" data-tooltip={ctIsFavorite ? t('contacts.removeFromFavorites') : t('contacts.addToFavorites')}>
@@ -1349,7 +1388,7 @@
                   {#if contact.photoUrl}
                     <img class="contact-avatar-sm contact-avatar-img" src={contact.photoUrl} alt={contact.name} />
                   {:else}
-                    <span class="contact-avatar-sm" style="background: {contact.color}">{contact.initials}</span>
+                    <span class="contact-avatar-sm" style="background: {contactColour(contact.email)}">{contact.initials}</span>
                   {/if}
                   <span class="cl-pick-name">{contact.name}</span>
                   <span class="cl-pick-email">{contact.email}</span>
@@ -1752,6 +1791,24 @@
 
   .contact-hero-avatar-img {
     object-fit: cover;
+  }
+
+  .contact-hero-photo {
+    padding: 0;
+    border: none;
+    background: none;
+    border-radius: 50%;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .contact-hero-photo:disabled {
+    cursor: default;
+  }
+
+  .ct-photo-hint {
+    font-size: 11px;
+    color: var(--text-tertiary);
   }
 
   .contact-hero-text {

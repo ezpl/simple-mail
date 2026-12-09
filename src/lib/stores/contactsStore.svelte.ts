@@ -153,7 +153,8 @@ export async function subscribeContactListRemoved(handler: ContactListRemovedHan
 
 // ── Actions (fire-and-forget) ───────────────────────────
 
-export function fireSaveContactEntry(accountId: string, contact: FullContact): void {
+/** `localOnly` keeps a new contact in this app's database rather than the address book. */
+export function fireSaveContactEntry(accountId: string, contact: FullContact, localOnly = false): void {
   const k = seqKey('contact', contact.id);
   incOp(k, { kind: 'carddav', accountId });
   invoke('save_contact_entry', {
@@ -175,6 +176,7 @@ export function fireSaveContactEntry(accountId: string, contact: FullContact): v
     notes: contact.notes ?? null,
     isFavorite: contact.isFavorite,
     photoUrl: contact.photoUrl ?? null,
+    localOnly,
   }).catch((err) => {
     console.error('save_contact_entry rejected:', err);
     decOp(k);

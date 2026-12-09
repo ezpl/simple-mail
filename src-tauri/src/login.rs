@@ -623,6 +623,7 @@ mod tests {
             smtp_password: "secret".into(),
             smtp_security: "tls".into(),
             sync_interval_minutes: 5,
+            folder_roles: Default::default(),
         }
     }
 

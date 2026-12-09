@@ -1,19 +1,35 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { Folder } from '$lib/types';
   import { t } from '$lib/i18n/index.svelte';
+  import { flattenFolders } from '$lib/folderTree';
+  import { folderDisplayName } from '$lib/folderName';
+  import { FOLDER_COLOURS, type FolderColour } from '$lib/folderColours.svelte';
+  import { folderDrag, setFolderDropTarget, beginFolderDrag, type FolderDragKind } from '$lib/folderDrag.svelte';
 
   interface Props {
     folders: Folder[];
     activeFolder: string;
     onSelectFolder: (id: string) => void;
     unreadCounts: Record<string, number>;
-    onCreateFolder?: () => void;
-    onRenameFolder?: (id: string) => void;
-    onDeleteFolder?: (id: string) => void;
+    /** Create a server folder named `name` under `parent` ("" for the top level). */
+    onCreateFolder?: (parent: string, name: string) => void;
+    onSetFolderColour?: (id: string, colour: FolderColour | null) => void;
     onToggleFolderFavorite?: (id: string) => void;
     onEmptyFolder?: (id: string) => void;
     folderEmailCounts?: Record<string, number>;
     active?: boolean;
+    /** Rename a server folder. */
+    onRenameFolder?: (id: string, name: string) => void;
+    /** Move a server folder under `parent` ("" for the top level); `dragged` when dropped rather than chosen. */
+    onMoveFolder?: (id: string, parent: string, dragged: boolean) => void;
+    onDeleteFolder?: (id: string) => void;
+    /** Messages dragged from the list were dropped on a folder. */
+    onDropMessages?: (folderId: string) => void;
+    /** Mark every message in the folder read. */
+    onMarkFolderRead?: (id: string) => void;
+    /** Starred messages whose reminder is due, shown beside Starred. */
+    dueCount?: number;
   }
 
   let {
@@ -22,32 +38,213 @@
     onSelectFolder,
     unreadCounts,
     onCreateFolder,
-    onRenameFolder,
-    onDeleteFolder,
+    onSetFolderColour,
     onToggleFolderFavorite,
     onEmptyFolder,
     folderEmailCounts = {},
     active = false,
+    onRenameFolder,
+    onMoveFolder,
+    onDeleteFolder,
+    onDropMessages,
+    onMarkFolderRead,
+    dueCount = 0,
   }: Props = $props();
 
-  let sortedFolders = $derived([
-    ...folders.filter(f => f.isFavorite),
-    ...folders.filter(f => !f.isFavorite),
-  ]);
+  // ── Inline name field: a new folder under `parent`, or a new name for `id` ──
+  let editing = $state<{ mode: 'create'; parent: string } | { mode: 'rename'; id: string } | null>(null);
+  let editValue = $state('');
+
+  /** Start a new folder under `parent` ("" for the top level). */
+  export function startCreate(parent: string) {
+    if (parent && !canHoldFolders(parent)) return;
+    menu = null;
+    if (parent && !expanded.has(parent)) expanded = new Set([...expanded, parent]);
+    editValue = '';
+    editing = { mode: 'create', parent };
+  }
+
+  function startRename(id: string) {
+    menu = null;
+    editValue = folderDisplayName(folders.find((f) => f.id === id)!);
+    editing = { mode: 'rename', id };
+  }
+
+  function commitEdit() {
+    const e = editing;
+    const name = editValue.trim();
+    editing = null;
+    if (!e || !name) return;
+    if (e.mode === 'create') onCreateFolder?.(e.parent, name);
+    else onRenameFolder?.(e.id, name);
+  }
+
+  function editKey(ev: KeyboardEvent) {
+    ev.stopPropagation();
+    if (ev.key === 'Enter') { ev.preventDefault(); commitEdit(); }
+    else if (ev.key === 'Escape') { ev.preventDefault(); editing = null; }
+  }
+
+  function focusInput(node: HTMLInputElement) {
+    node.focus();
+    node.select();
+  }
+
+  /** The local-only Outbox holds no server folders. */
+  const canHoldFolders = (id: string) => id !== 'outbox';
+
+  /** The folder and every folder below it. */
+  function subtree(id: string): Set<string> {
+    const out = new Set([id]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const f of folders) {
+        if (f.parentId && out.has(f.parentId) && !out.has(f.id)) { out.add(f.id); grew = true; }
+      }
+    }
+    return out;
+  }
+
+  function canMoveInto(id: string, parent: string): boolean {
+    const f = folders.find((x) => x.id === id);
+    if (!f || !isOwn(id) || (f.parentId ?? '') === parent) return false;
+    return parent === '' || (canHoldFolders(parent) && !subtree(id).has(parent));
+  }
+
+  // ── Drag and drop (pointer events, see folderDrag) ──
+  let dropTarget = $derived(folderDrag.over);
+  let paneEl = $state<HTMLElement>();
+
+  $effect(() => {
+    setFolderDropTarget({
+      accepts(kind: FolderDragKind, source: string, target: string) {
+        if (kind === 'folder') return canMoveInto(source, target);
+        const f = folders.find((x) => x.id === target);
+        return !!f && f.selectable !== false && target !== 'outbox' && target !== 'drafts';
+      },
+      drop(kind: FolderDragKind, source: string, target: string) {
+        if (kind === 'folder') onMoveFolder?.(source, target, true);
+        else onDropMessages?.(target);
+      },
+    });
+    return () => setFolderDropTarget(null);
+  });
+
+  function pressRow(ev: PointerEvent, folder: Folder) {
+    if (isOwn(folder.id) && !editing) beginFolderDrag(ev, 'folder', folder.id, () => folderDisplayName(folder));
+  }
+
+  // A collapsed folder opens after the pointer rests on it.
+  const EXPAND_AFTER_MS = 700;
+  $effect(() => {
+    const id = folderDrag.hover;
+    if (!folderDrag.kind || !id || expanded.has(id) || !sortedFolders.find((r) => r.folder.id === id)?.hasChildren) return;
+    const timer = setTimeout(() => (expanded = new Set([...expanded, id])), EXPAND_AFTER_MS);
+    return () => clearTimeout(timer);
+  });
+
+  // The pane scrolls while the pointer is near its top or bottom edge.
+  const SCROLL_EDGE_PX = 32;
+  $effect(() => {
+    if (!folderDrag.kind || !paneEl) return;
+    const pane = paneEl;
+    const timer = setInterval(() => {
+      const r = pane.getBoundingClientRect();
+      const { x, y } = folderDrag;
+      if (x < r.left || x > r.right || y < r.top || y > r.bottom) return;
+      if (y < r.top + SCROLL_EDGE_PX) pane.scrollTop -= 8;
+      else if (y > r.bottom - SCROLL_EDGE_PX) pane.scrollTop += 8;
+    }, 16);
+    return () => clearInterval(timer);
+  });
+
+  function doMove(id: string, parent: string) {
+    closeMenu();
+    onMoveFolder?.(id, parent, false);
+  }
+
+  function doDelete(id: string) {
+    closeMenu();
+    onDeleteFolder?.(id);
+  }
+
+  let sortedFolders = $derived(flattenFolders(folders, folderDisplayName));
+
+  // Collapsed by default; session only.
+  let expanded = $state(new Set<string>());
+
+  let visibleRows = $derived.by(() => {
+    const parentOf = new Map(sortedFolders.map((r) => [r.folder.id, r.parent]));
+    return sortedFolders.filter((r) => {
+      for (let p = r.parent; p; p = parentOf.get(p) ?? '') {
+        if (!expanded.has(p)) return false;
+      }
+      return true;
+    });
+  });
+
+  // Keep the open folder visible by expanding its ancestors; runs only when the open folder
+  // changes, so collapsing an ancestor afterwards sticks.
+  $effect(() => {
+    const open = selectedFolder;
+    untrack(() => {
+      const parentOf = new Map(sortedFolders.map((r) => [r.folder.id, r.parent]));
+      const missing: string[] = [];
+      for (let p = parentOf.get(open) ?? ''; p; p = parentOf.get(p) ?? '') {
+        if (!expanded.has(p)) missing.push(p);
+      }
+      if (missing.length) expanded = new Set([...expanded, ...missing]);
+    });
+  });
+
+  /** The folder above or below the open one among the rows shown, skipping containers that hold no mail. */
+  export function neighbour(down: boolean): string | null {
+    const ids = visibleRows.filter((r) => r.folder.selectable !== false).map((r) => r.folder.id);
+    if (ids.length === 0) return null;
+    const i = ids.indexOf(selectedFolder);
+    if (i < 0) return ids[0];
+    return ids[Math.max(0, Math.min(ids.length - 1, i + (down ? 1 : -1)))];
+  }
+
+  function toggleExpanded(ev: Event, id: string) {
+    ev.stopPropagation();
+    const next = new Set(expanded);
+    if (!next.delete(id)) next.add(id);
+    expanded = next;
+  }
 
   type MenuState =
     | { kind: 'root-folders'; x: number; y: number }
     | { kind: 'folder'; folderId: string; x: number; y: number }
+    | { kind: 'move'; folderId: string; x: number; y: number }
     | null;
 
   let menu = $state<MenuState>(null);
-  let menuFolderId = $derived(menu && menu.kind === 'folder' ? menu.folderId : null);
+  let menuFolderId = $derived(menu && menu.kind !== 'root-folders' ? menu.folderId : null);
+  let moveTargets = $derived.by(() => {
+    const m = menu;
+    return m?.kind === 'move' ? sortedFolders.filter((r) => canMoveInto(m.folderId, r.folder.id)) : [];
+  });
   let menuFolder = $derived(menuFolderId ? folders.find((f) => f.id === menuFolderId) ?? null : null);
 
   function openRootMenu(ev: MouseEvent) {
     ev.stopPropagation();
     const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect();
     menu = { kind: 'root-folders', x: rect.left, y: rect.bottom + 4 };
+  }
+
+  function contextMenu(ev: MouseEvent, folderId: string | null) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    menu = folderId ? { kind: 'folder', folderId, x: ev.clientX, y: ev.clientY } : { kind: 'root-folders', x: ev.clientX, y: ev.clientY };
+  }
+
+  const isOwn = (id: string) => id.startsWith('imap:');
+
+  function doSetColour(folderId: string, colour: FolderColour | null) {
+    onSetFolderColour?.(folderId, colour);
+    closeMenu();
   }
 
   function openFolderMenu(ev: MouseEvent | KeyboardEvent, folderId: string) {
@@ -60,19 +257,54 @@
     menu = null;
   }
 
-  function doCreateFolder() {
-    onCreateFolder?.();
+  function doMarkRead(folderId: string) {
     closeMenu();
+    onMarkFolderRead?.(folderId);
   }
 
-  function doRenameFolder(folderId: string) {
-    onRenameFolder?.(folderId);
-    closeMenu();
+  function openMoveMenu(folderId: string) {
+    const row = document.querySelector<HTMLElement>(`[data-folder-id="${CSS.escape(folderId)}"]`);
+    const rect = row?.getBoundingClientRect();
+    menu = { kind: 'move', folderId, x: rect ? rect.left + 24 : 24, y: rect ? rect.bottom + 4 : 80 };
   }
 
-  function doDeleteFolder(folderId: string) {
-    onDeleteFolder?.(folderId);
-    closeMenu();
+  /** Keys for the folder in focus in this pane: F2, Ctrl+Shift+M, Delete, Ctrl+Shift+P, and the tree's
+   *  Left/Right as in Windows Explorer. Letters match the physical key, so every layout works.
+   *  True when the key was used here; false leaves it to the page. */
+  export function handleKey(ev: KeyboardEvent, id: string): boolean {
+    if (editing || menu?.kind === 'move') return false;
+    const mod = ev.ctrlKey || ev.metaKey;
+    const plain = !mod && !ev.shiftKey && !ev.altKey;
+    if (ev.key === 'F2' && plain) { if (isOwn(id)) startRename(id); return true; }
+    if (ev.key === 'Delete' && plain) { if (isOwn(id)) doDelete(id); return true; }
+    if (mod && ev.shiftKey && !ev.altKey && ev.code === 'KeyM') { if (isOwn(id)) openMoveMenu(id); return true; }
+    if (mod && ev.shiftKey && !ev.altKey && ev.code === 'KeyP') { onToggleFolderFavorite?.(id); return true; }
+    if (!plain || (ev.key !== 'ArrowRight' && ev.key !== 'ArrowLeft')) return false;
+    const row = sortedFolders.find((r) => r.folder.id === id);
+    if (!row) return false;
+    const open = expanded.has(id);
+    if (ev.key === 'ArrowRight') {
+      if (!row.hasChildren || open) return false;
+      expanded = new Set([...expanded, id]);
+      return true;
+    }
+    if (row.hasChildren && open) {
+      const next = new Set(expanded);
+      next.delete(id);
+      expanded = next;
+      return true;
+    }
+    if (!row.parent) return false;
+    // Up to the nearest parent that holds mail; a container alone cannot be opened.
+    const parentOf = new Map(sortedFolders.map((r) => [r.folder.id, r.parent]));
+    for (let p = row.parent; p; p = parentOf.get(p) ?? '') {
+      if (folders.find((x) => x.id === p)?.selectable !== false) { onSelectFolder(p); break; }
+    }
+    return true;
+  }
+
+  function doCreateFolder(parent: string) {
+    startCreate(parent);
   }
 
   function doEmptyFolder(folderId: string) {
@@ -83,20 +315,6 @@
   function doToggleFavorite(folderId: string) {
     onToggleFolderFavorite?.(folderId);
     closeMenu();
-  }
-
-  const SYSTEM_FOLDER_KEYS: Record<string, string> = {
-    inbox: 'folders.inbox',
-    sent: 'folders.sent',
-    drafts: 'folders.drafts',
-    deleted: 'folders.deleted',
-    junk: 'folders.junk',
-    archive: 'folders.archive',
-  };
-
-  function folderDisplayName(folder: Folder): string {
-    const key = SYSTEM_FOLDER_KEYS[folder.id];
-    return key ? t(key) : folder.name;
   }
 
   $effect(() => {
@@ -130,6 +348,10 @@
             <path d="M4 22c0-6.5 3.848-9.818 6.5-12"/>
         </g>
     </svg>
+  {:else if icon === 'outbox'}
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3.75 13.5v4.25a2.5 2.5 0 0 0 2.5 2.5h11.5a2.5 2.5 0 0 0 2.5-2.5V13.5h-4.5a3.75 3.75 0 0 1-7.5 0zM12 3.75v8.5M8.5 7.25L12 3.75l3.5 3.5"/>
+    </svg>
   {:else if icon === 'deleted'}
     <svg width="24" height="24" viewBox="0 0 24 24">
       <path fill="currentColor" d="M10 5h4a2 2 0 1 0-4 0M8.5 5a3.5 3.5 0 1 1 7 0h5.75a.75.75 0 0 1 0 1.5h-1.32l-1.17 12.111A3.75 3.75 0 0 1 15.026 22H8.974a3.75 3.75 0 0 1-3.733-3.389L4.07 6.5H2.75a.75.75 0 0 1 0-1.5zm2 4.75a.75.75 0 0 0-1.5 0v7.5a.75.75 0 0 0 1.5 0zM14.25 9a.75.75 0 0 1 .75.75v7.5a.75.75 0 0 1-1.5 0v-7.5a.75.75 0 0 1 .75-.75m-7.516 9.467a2.25 2.25 0 0 0 2.24 2.033h6.052a2.25 2.25 0 0 0 2.24-2.033L18.424 6.5H5.576z"/>
@@ -149,13 +371,59 @@
   {/if}
 {/snippet}
 
-{#snippet folderRow(folder: Folder)}
+{#snippet nameField(depth: number, label: string)}
+  <div class="folder-item folder-edit" style:padding-left="{16 + depth * 22}px">
+    <input
+      class="folder-name-input"
+      type="text"
+      aria-label={label}
+      placeholder={t('folders.folderName')}
+      bind:value={editValue}
+      use:focusInput
+      onkeydown={editKey}
+      onblur={() => (editing = null)}
+    />
+  </div>
+{/snippet}
+
+{#snippet folderRow(folder: Folder, depth: number, hasChildren: boolean)}
+  {#if editing?.mode === 'rename' && editing.id === folder.id}
+    {@render nameField(depth, t('folders.rename'))}
+  {:else}
   <button
     class="folder-item"
     class:selected={selectedFolder === folder.id}
-    onclick={() => onSelectFolder(folder.id)}
+    class:folder-node={folder.selectable === false}
+    class:drop-target={dropTarget === folder.id}
+    style:padding-left="{16 + depth * 22}px"
+    data-folder-id={folder.id}
+    onpointerdown={(ev) => pressRow(ev, folder)}
+    onclick={() => { if (folder.selectable !== false) onSelectFolder(folder.id); }}
+    oncontextmenu={(ev) => contextMenu(ev, folder.id)}
   >
-    <span class="folder-icon">
+    {#if hasChildren}
+      <span
+        class="folder-chevron"
+        class:expanded={expanded.has(folder.id)}
+        role="button"
+        tabindex="-1"
+        aria-label={expanded.has(folder.id) ? t('folders.collapse') : t('folders.expand')}
+        aria-expanded={expanded.has(folder.id)}
+        onclick={(ev) => toggleExpanded(ev, folder.id)}
+        onkeydown={(ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            toggleExpanded(ev, folder.id);
+          }
+        }}
+      >
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6l6 6l-6 6"/></svg>
+      </span>
+    {:else}
+      <!-- Every row keeps the arrow column, so icons and names line up at each level. -->
+      <span class="folder-chevron-space"></span>
+    {/if}
+    <span class="folder-icon" style:color={folder.colour}>
       {@render folderIcon(folder.icon)}
     </span>
     <span class="folder-name">{folderDisplayName(folder)}</span>
@@ -187,12 +455,14 @@
       </svg>
     </span>
   </button>
+  {/if}
 {/snippet}
 
-<aside class="folder-pane" class:active>
+<aside class="folder-pane" class:active bind:this={paneEl}>
   <!-- Folders -->
   <div class="folder-section">
-    <div class="section-header section-header-with-actions">
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="section-header section-header-with-actions" oncontextmenu={(ev) => contextMenu(ev, null)}>
       <div class="section-title">
         <span>{t('folders.folders')}</span>
       </div>
@@ -209,10 +479,34 @@
         </svg>
       </button>
     </div>
-    {#each sortedFolders as folder}
-      {@render folderRow(folder)}
+    <!-- Starred messages of every folder of the account, due reminders first. -->
+    <button class="folder-item" class:selected={selectedFolder === 'starred'} onclick={() => onSelectFolder('starred')}>
+      <span class="folder-chevron-space"></span>
+      <span class="folder-icon">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+        </svg>
+      </span>
+      <span class="folder-name">{t('folders.starred')}</span>
+      {#if dueCount > 0}<span class="unread-badge">{dueCount}</span>{/if}
+    </button>
+    {#if editing?.mode === 'create' && editing.parent === ''}
+      {@render nameField(0, t('folders.newFolder'))}
+    {/if}
+    {#each visibleRows as row (row.folder.id)}
+      {@render folderRow(row.folder, row.depth, row.hasChildren)}
+      {#if editing?.mode === 'create' && editing.parent === row.folder.id}
+        {@render nameField(row.depth + 1, t('folders.newFolder'))}
+      {/if}
     {/each}
   </div>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="folder-pane-rest"
+    class:drop-target={dropTarget === ''}
+    data-folder-drop-root
+    oncontextmenu={(ev) => contextMenu(ev, null)}
+  ></div>
 
   {#if menu}
     <div
@@ -220,18 +514,59 @@
       style="left: {menu.x}px; top: {menu.y}px;"
     >
       {#if menu.kind === 'root-folders'}
-        <button class="menu-item" onclick={doCreateFolder}>{t('folders.createNew')}</button>
+        <button class="menu-item" onclick={() => doCreateFolder('')}>{t('folders.newFolder')}</button>
+      {:else if menu.kind === 'move' && menuFolder}
+        {@const moving = menuFolder.id}
+        <div class="menu-heading">{t('folders.moveTo')}</div>
+        <div class="move-list">
+          {#if canMoveInto(moving, '')}
+            <button class="menu-item" onclick={() => doMove(moving, '')}>{t('folders.topLevel')}</button>
+          {/if}
+          {#each moveTargets as row (row.folder.id)}
+            <button class="menu-item" style:padding-left="{10 + row.depth * 12}px" onclick={() => doMove(moving, row.folder.id)}>{folderDisplayName(row.folder)}</button>
+          {/each}
+        </div>
       {:else if menuFolder}
-        {#if menuFolder.isSystem === false}
-          <button class="menu-item" onclick={() => doRenameFolder(menuFolder.id)}>{t('folders.rename')}</button>
-          <button class="menu-item" onclick={() => doDeleteFolder(menuFolder.id)}>{t('common.delete')}</button>
+        {@const folderId = menuFolder.id}
+        {#if canHoldFolders(folderId)}
+          <button class="menu-item menu-item-shortcut" onclick={() => doCreateFolder(folderId)}>
+            <span>{t('folders.newFolder')}</span><span class="menu-shortcut">Ctrl+Shift+N</span>
+          </button>
+        {/if}
+        {#if folderId !== 'outbox'}
+          <button class="menu-item" disabled={(unreadCounts[folderId] ?? 0) === 0} onclick={() => doMarkRead(folderId)}>{t('readingPane.markAllRead')}</button>
+        {/if}
+        {#if isOwn(folderId)}
+          <button class="menu-item menu-item-shortcut" onclick={() => startRename(folderId)}>
+            <span>{t('folders.rename')}</span><span class="menu-shortcut">F2</span>
+          </button>
+          <button class="menu-item menu-item-shortcut" onclick={(ev) => { ev.stopPropagation(); menu = { kind: 'move', folderId, x: menu!.x, y: menu!.y }; }}>
+            <span>{t('folders.moveTo')}…</span><span class="menu-shortcut">Ctrl+Shift+M</span>
+          </button>
+          <button class="menu-item menu-item-shortcut" onclick={() => doDelete(folderId)}>
+            <span>{t('common.delete')}</span><span class="menu-shortcut">Delete</span>
+          </button>
         {/if}
         {#if (menuFolder.id === 'deleted' || menuFolder.id === 'junk') && (folderEmailCounts[menuFolder.id] ?? 0) > 0}
           <button class="menu-item" onclick={() => doEmptyFolder(menuFolder.id)}>{t('folders.emptyFolder')}</button>
         {/if}
-        <button class="menu-item" onclick={() => doToggleFavorite(menuFolder.id)}>
-          {menuFolder.isFavorite ? t('folders.unpin') : t('folders.pin')}
+        <button class="menu-item menu-item-shortcut" onclick={() => doToggleFavorite(menuFolder.id)}>
+          <span>{menuFolder.isFavorite ? t('folders.unpin') : t('folders.pin')}</span><span class="menu-shortcut">Ctrl+Shift+P</span>
         </button>
+        <div class="menu-heading">{t('folders.colour')}</div>
+        <div class="colour-row">
+          {#each Object.entries(FOLDER_COLOURS) as [name, value] (name)}
+            <button
+              class="colour-swatch"
+              class:chosen={menuFolder.colour === value}
+              style:background={value}
+              aria-label={t(`folders.colour${name[0].toUpperCase()}${name.slice(1)}`)}
+              title={t(`folders.colour${name[0].toUpperCase()}${name.slice(1)}`)}
+              onclick={() => doSetColour(menuFolder.id, name as FolderColour)}
+            ></button>
+          {/each}
+        </div>
+        <button class="menu-item" onclick={() => doSetColour(menuFolder.id, null)}>{t('folders.noColour')}</button>
       {/if}
     </div>
   {/if}
@@ -251,6 +586,32 @@
     overflow-y: auto;
     flex-shrink: 0;
     user-select: none;
+  }
+
+  .menu-heading {
+    padding: 6px 12px 2px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  .colour-row {
+    display: grid;
+    grid-template-columns: repeat(4, 20px);
+    gap: 6px;
+    padding: 4px 12px 6px;
+  }
+
+  .colour-swatch {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: 2px solid transparent;
+  }
+
+  .colour-swatch.chosen,
+  .colour-swatch:hover {
+    border-color: var(--text-primary);
   }
 
   /* ── Sections ── */
@@ -304,6 +665,11 @@
     font-weight: 600;
   }
 
+  .folder-node {
+    color: var(--text-secondary);
+    cursor: default;
+  }
+
   .folder-item.selected:hover {
     border-left-color: var(--accent-text);
     color: var(--text-secondary); 
@@ -329,6 +695,31 @@
 
   .folder-item.selected .folder-icon {
     opacity: 1;
+  }
+
+  .folder-chevron,
+  .folder-chevron-space {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    margin-right: -4px;
+    flex-shrink: 0;
+  }
+
+  .folder-chevron {
+    border-radius: 4px;
+    color: var(--text-secondary);
+  }
+
+  .folder-chevron:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .folder-chevron.expanded svg {
+    transform: rotate(90deg);
   }
 
   .folder-name {
@@ -422,6 +813,55 @@
 
   .menu-item:hover {
     background: var(--bg-hover);
+  }
+
+  .menu-item:disabled {
+    opacity: 0.45;
+    cursor: default;
+    background: none;
+  }
+
+  .menu-item-shortcut {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .menu-shortcut {
+    color: var(--text-secondary);
+  }
+
+  .move-list {
+    max-height: 320px;
+    overflow-y: auto;
+  }
+
+  .folder-pane-rest {
+    flex: 1;
+    min-height: 24px;
+  }
+
+  .folder-item.drop-target,
+  .folder-pane-rest.drop-target {
+    background: var(--bg-selected);
+    outline: 2px dashed var(--accent-text-active);
+    outline-offset: -2px;
+  }
+
+  .folder-edit {
+    padding-top: 3px;
+    padding-bottom: 3px;
+  }
+
+  .folder-name-input {
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    padding: 2px 6px;
+    border: 1px solid var(--accent-text-active);
+    border-radius: 3px;
+    background: var(--bg-primary);
+    color: var(--text-primary);
   }
 
 

@@ -3,7 +3,7 @@
  * Falls back to in-memory mockData when running outside Tauri (e.g. `npm run dev` in browser).
  */
 
-import type { Account, Email, Theme } from '$lib/types';
+import type { Account, Email, Folder, Theme } from '$lib/types';
 import { mockAccounts } from '$lib/data/mockData';
 import { incNetwork, decNetwork, type Activity } from '$lib/networkActivity.svelte';
 import { buildSearchText } from '$lib/searchQuery';
@@ -30,7 +30,7 @@ function activityFor(cmd: string, args?: Record<string, unknown>): Activity {
   if (cmd === 'sync_mail' || cmd === 'fetch_email_body' || cmd === 'fetch_previews_around') return { kind: 'imap-fetch', accountId };
   if (cmd === 'sync_calendars') return { kind: 'caldav', accountId };
   if (cmd === 'sync_contacts') return { kind: 'carddav', accountId };
-  if (cmd === 'send_email') return { kind: 'smtp', accountId };
+  if (cmd === 'send_email' || cmd.startsWith('respond_to_calendar_')) return { kind: 'smtp', accountId };
   if (cmd.startsWith('ai_')) return { kind: 'ai', accountId };
   return { kind: 'local', accountId };
 }
@@ -97,7 +97,7 @@ export async function loadAccounts(): Promise<Account[]> {
   if (!inv) return mockAccounts.map(hydrateAccountDates);
 
   const raw = (await inv('get_all_accounts')) as Account[];
-  const hydrated = raw.map(hydrateAccountDates);
+  const hydrated = await applyHiddenCalendars(raw.map(hydrateAccountDates));
   return Promise.all(hydrated.map(hydratePersistedAccountSettings));
 }
 
@@ -322,6 +322,13 @@ export async function emptyFolder(accountId: string, folder: string): Promise<nu
   return (await inv('empty_folder', { accountId, folder })) as number;
 }
 
+/** Create a server folder under `parent` ("" for the top level); returns the folders and the new id. */
+export async function createFolder(accountId: string, parent: string, name: string): Promise<[Folder[], string]> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) throw new Error('Folders can be created only in the desktop app');
+  return (await inv('create_folder', { accountId, parent, name })) as [Folder[], string];
+}
+
 /** Move an email to a different folder (Archive, Junk, Inbox, etc.). */
 export async function moveEmail(accountId: string, emailId: string, targetFolder: string): Promise<void> {
   if (!isTauri()) return;
@@ -443,12 +450,20 @@ export interface ContactSyncResult {
   deletedCount: number;
 }
 
-/** Sync mail (IMAP) for a given account. */
-export async function syncMail(accountId: string): Promise<MailSyncResult | null> {
+/** Sync mail (IMAP) for a given account: one local folder when given, else every folder. */
+export async function syncMail(accountId: string, folder?: string): Promise<MailSyncResult | null> {
   if (!isTauri()) return null;
   const inv = await getInvoke();
   if (!inv) return null;
-  return (await inv('sync_mail', { accountId })) as MailSyncResult;
+  return (await inv('sync_mail', { accountId, folder: folder ?? null })) as MailSyncResult;
+}
+
+/** Keep an IMAP IDLE watch on the account's Inbox; a change arrives as `mail:inbox-changed`. */
+export async function watchInbox(accountId: string): Promise<void> {
+  if (!isTauri()) return;
+  const inv = await getInvoke();
+  if (!inv) return;
+  await inv('watch_inbox', { accountId });
 }
 
 /** Sync calendars (CalDAV) for a given account. */
@@ -596,6 +611,52 @@ export async function flushOutbox(accountId: string): Promise<number> {
   return (await inv('flush_outbox', { accountId })) as number;
 }
 
+/** A message in the local Outbox, not yet accepted by the server. */
+export interface OutboxEntry {
+  id: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  bodyHtml: string;
+  attachments: { name: string; path: string }[];
+  status: 'pending' | 'sending' | 'failed';
+  error: string | null;
+  createdAt: string;
+  replyToEmailId: string | null;
+}
+
+export async function listOutbox(accountId: string): Promise<OutboxEntry[]> {
+  if (!isTauri()) return [];
+  const inv = await getInvoke();
+  if (!inv) return [];
+  return (await inv('list_outbox', { accountId })) as OutboxEntry[];
+}
+
+export async function retryOutboxMessage(id: string): Promise<void> {
+  const inv = await getInvoke();
+  if (inv) await inv('retry_outbox_message', { id });
+}
+
+/** Queue a message to be sent after `delaySecs`; returns its Outbox id. */
+export async function queueDelayedEmail(accountId: string, email: OutboundEmail, delaySecs: number): Promise<string> {
+  const inv = await getInvoke();
+  if (!inv) throw new Error('No backend');
+  return (await inv('queue_delayed_email', { accountId, email, delaySecs })) as string;
+}
+
+/** Make a delayed message due `delaySecs` from now; 0 lets the next flush send it. */
+export async function rescheduleOutboxMessage(id: string, delaySecs: number): Promise<void> {
+  const inv = await getInvoke();
+  if (inv) await inv('reschedule_outbox_message', { id, delaySecs });
+}
+
+/** `keepFiles` keeps the attachment copies for a composer reopening the message. */
+export async function deleteOutboxMessage(id: string, keepFiles: boolean): Promise<void> {
+  const inv = await getInvoke();
+  if (inv) await inv('delete_outbox_message', { id, keepFiles });
+}
+
 // ── Fetch email body on demand ──────────────────────────
 
 /** Fetch the full HTML body of an email (lazy-loaded from IMAP). */
@@ -637,6 +698,14 @@ export async function openAttachment(accountId: string, emailId: string, attachm
   await inv('open_attachment', { accountId, emailId, attachmentIndex });
 }
 
+/** Put an attachment on the clipboard as a file, to paste into Explorer or another program. */
+export async function copyAttachment(accountId: string, emailId: string, attachmentIndex: number): Promise<void> {
+  if (!isTauri()) return;
+  const inv = await getInvoke();
+  if (!inv) return;
+  await inv('copy_attachment', { accountId, emailId, attachmentIndex });
+}
+
 /** Open a draft's attachment (a local file recorded in its draftData) using
  * the system default application. */
 export async function openDraftAttachment(accountId: string, emailId: string, attachmentIndex: number): Promise<void> {
@@ -654,6 +723,20 @@ export async function saveAttachment(accountId: string, emailId: string, attachm
   await inv('save_attachment', { accountId, emailId, attachmentIndex, savePath });
 }
 
+/** An attachment's bytes for the in-app preview; refused for types that can run code. */
+export async function attachmentContent(accountId: string, emailId: string, attachmentIndex: number): Promise<ArrayBuffer> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) throw new Error('Attachments can be shown only in the desktop app');
+  return (await inv('attachment_content', { accountId, emailId, attachmentIndex })) as ArrayBuffer;
+}
+
+/** Save every attachment of a message into `dir`; returns how many were saved. */
+export async function saveAllAttachments(accountId: string, emailId: string, dir: string): Promise<number> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) return 0;
+  return (await inv('save_all_attachments', { accountId, emailId, dir })) as number;
+}
+
 /** Parse an .ics attachment for review. Nothing is written to the calendar —
  *  importing is a separate saveCalendarEvent call the user confirms. */
 export async function previewCalendarAttachment(
@@ -665,6 +748,38 @@ export async function previewCalendarAttachment(
   const inv = await getInvoke();
   if (!inv) return null;
   return (await inv('preview_calendar_attachment', { accountId, emailId, attachmentIndex })) as import('$lib/types').CalendarInvite;
+}
+
+/** Inbox messages of a login already looked at for a meeting request to file. */
+export async function filedMeetingRequests(accountId: string): Promise<string[]> {
+  if (!isTauri()) return [];
+  const inv = await getInvoke();
+  if (!inv) return [];
+  return (await inv('filed_meeting_requests', { accountId })) as string[];
+}
+
+/** Record messages as looked at, so a meeting removed or declined later is not filed again. */
+export async function markMeetingRequestsFiled(accountId: string, emailIds: string[]): Promise<void> {
+  if (!isTauri() || emailIds.length === 0) return;
+  const inv = await getInvoke();
+  if (!inv) return;
+  await inv('mark_meeting_requests_filed', { accountId, emailIds });
+}
+
+/** A sender's newest stored bodies to learn their signature from, or the tail already learned from them. */
+export async function senderSignatureInputs(address: string): Promise<{ basis: string; cached: string | null; bodies: string[] } | null> {
+  if (!isTauri()) return null;
+  const inv = await getInvoke();
+  if (!inv) return null;
+  return (await inv('sender_signature_inputs', { address })) as { basis: string; cached: string | null; bodies: string[] };
+}
+
+/** Keep the tail learned for a sender from the messages named by `basis`. */
+export async function storeSenderSignature(address: string, basis: string, tail: string): Promise<void> {
+  if (!isTauri()) return;
+  const inv = await getInvoke();
+  if (!inv) return;
+  await inv('store_sender_signature', { address, basis, tail });
 }
 
 /** RSVP to a meeting invitation. Sends an iTIP reply to the organiser the
@@ -681,6 +796,72 @@ export async function respondToCalendarInvite(
   return (await inv('respond_to_calendar_invite', { accountId, emailId, attachmentIndex, response })) as string;
 }
 
+/** Change the answer to a meeting already in the calendar: mails the
+ *  organiser an iTIP reply when called; returns the address it went to. */
+export async function respondToCalendarEvent(
+  accountId: string,
+  eventId: string,
+  response: 'accepted' | 'declined' | 'tentative',
+): Promise<string | null> {
+  if (!isTauri()) return null;
+  const inv = await getInvoke();
+  if (!inv) return null;
+  return (await inv('respond_to_calendar_event', { accountId, eventId, response })) as string;
+}
+
+type Invites = import('$lib/types').CalendarInvite[];
+
+/** Every event in an iCalendar file on disk, for the import list. Throws a plain-language message for an unreadable file. */
+export async function readCalendarFile(path: string): Promise<Invites> {
+  const inv = await getInvoke();
+  return (await inv('read_calendar_file', { path })) as Invites;
+}
+
+/** Every event in an .ics attachment, for the import list. */
+export async function readCalendarAttachment(accountId: string, emailId: string, attachmentIndex: number): Promise<Invites> {
+  const inv = await getInvoke();
+  return (await inv('read_calendar_attachment', { accountId, emailId, attachmentIndex })) as Invites;
+}
+
+/** The .ics file the app was started with (file association), if any. */
+export async function launchCalendarFile(): Promise<string | null> {
+  if (!isTauri()) return null;
+  const inv = await getInvoke();
+  return (await inv('launch_calendar_file')) as string | null;
+}
+
+// Hidden calendar ids per account: a calendar not listed is visible, so new ones show.
+
+const HIDDEN_CALENDARS_KEY = 'calendar.hiddenCalendars';
+let hiddenCalendars: Record<string, string[]> = {};
+
+async function applyHiddenCalendars(accounts: Account[]): Promise<Account[]> {
+  try {
+    hiddenCalendars = JSON.parse((await loadSetting(HIDDEN_CALENDARS_KEY)) || '{}');
+  } catch {
+    hiddenCalendars = {};
+  }
+  return accounts.map((a) => {
+    const hidden = new Set(hiddenCalendars[a.id] ?? []);
+    return { ...a, calendarCategories: a.calendarCategories.map((c) => ({ ...c, visible: !hidden.has(c.id) })) };
+  });
+}
+
+/** Store which of an account's calendars are hidden. */
+export async function saveHiddenCalendars(accountId: string, categories: { id: string; visible: boolean }[]): Promise<void> {
+  hiddenCalendars = { ...hiddenCalendars, [accountId]: categories.filter((c) => !c.visible).map((c) => c.id) };
+  await saveSetting(HIDDEN_CALENDARS_KEY, JSON.stringify(hiddenCalendars));
+}
+
+/** The calendar an import was last saved to, by calendar id. */
+export async function loadLastImportCalendar(): Promise<string | null> {
+  return loadSetting('calendar.lastImportCalendar');
+}
+
+export async function saveLastImportCalendar(calendarId: string): Promise<void> {
+  await saveSetting('calendar.lastImportCalendar', calendarId);
+}
+
 // ── Connection tests ────────────────────────────────────
 
 export async function testImapConnection(settings: MailServerSettings): Promise<void> {
@@ -690,11 +871,81 @@ export async function testImapConnection(settings: MailServerSettings): Promise<
   await inv('test_imap_connection', { settings });
 }
 
+/** The Windows user's display name, or an empty string when there is none. */
+export async function userDisplayName(): Promise<string> {
+  if (!isTauri()) return '';
+  const inv = await getInvoke();
+  if (!inv) return '';
+  return ((await inv('user_display_name')) as string) ?? '';
+}
+
 export async function testSmtpConnection(settings: MailServerSettings): Promise<void> {
   if (!isTauri()) return;
   const inv = await getInvoke();
   if (!inv) return;
   await inv('test_smtp_connection', { settings });
+}
+
+/** Marks a password field that holds a Google sign-in instead of a password. */
+export const GOOGLE_TOKEN_PREFIX = 'google-oauth:';
+
+/** True when a Google client is configured on this computer. */
+export async function googleSignInAvailable(): Promise<boolean> {
+  if (!isTauri()) return false;
+  const inv = await getInvoke();
+  if (!inv) return false;
+  return (await inv('google_sign_in_available')) as boolean;
+}
+
+/** Open Google's sign-in in the browser; resolves to the value for the password fields. */
+export async function googleSignIn(loginHint: string): Promise<string> {
+  const inv = await getInvoke();
+  return (await inv('google_sign_in', { loginHint })) as string;
+}
+
+export interface ServerCalendar {
+  url: string;
+  displayName: string;
+  color: string;
+}
+
+/** The calendars on a CalDAV server, fetched without storing anything. */
+export async function listCalDavCalendars(url: string, username: string, password: string): Promise<ServerCalendar[]> {
+  if (!isTauri()) return [];
+  const inv = await getInvoke();
+  if (!inv) return [];
+  return (await inv('list_caldav_calendars', { url, username, password })) as ServerCalendar[];
+}
+
+/** What the search found for one service on a calendar and contacts server. */
+export interface DavFound {
+  status: 'found' | 'notFound' | 'signInFailed';
+  url: string;
+}
+
+/** Find a server's calendar and contacts addresses from its address and one login; only that host is contacted. */
+export async function discoverDavServices(server: string, username: string, password: string): Promise<{ calendar: DavFound; contacts: DavFound }> {
+  const inv = isTauri() ? await getInvoke() : null;
+  if (!inv) return { calendar: { status: 'notFound', url: '' }, contacts: { status: 'notFound', url: '' } };
+  return (await inv('discover_dav_services', { server, username, password })) as { calendar: DavFound; contacts: DavFound };
+}
+
+/** Store which server calendars are shown; unpicked ones stay hidden after sync. */
+export async function setCalDavCalendarChoice(accountId: string, calendars: (ServerCalendar & { visible: boolean })[]): Promise<void> {
+  // The calendar view shows what the hidden list leaves out, so the choice is written there.
+  try {
+    hiddenCalendars = JSON.parse((await loadSetting(HIDDEN_CALENDARS_KEY)) || '{}');
+  } catch {
+    /* keep the list loaded with the accounts */
+  }
+  const chosen = new Set(calendars.map((c) => c.url));
+  const kept = (hiddenCalendars[accountId] ?? []).filter((id) => !chosen.has(id));
+  hiddenCalendars = { ...hiddenCalendars, [accountId]: [...kept, ...calendars.filter((c) => !c.visible).map((c) => c.url)] };
+  await saveSetting(HIDDEN_CALENDARS_KEY, JSON.stringify(hiddenCalendars));
+  if (!isTauri()) return;
+  const inv = await getInvoke();
+  if (!inv) return;
+  await inv('set_caldav_calendar_choice', { accountId, calendars });
 }
 
 export async function testCalDavConnection(url: string, username: string, password: string): Promise<void> {
@@ -856,4 +1107,85 @@ export async function getSenderBlocklist(accountId: string): Promise<SenderBlock
   const inv = await getInvoke();
   if (!inv) return [];
   return (await inv('get_sender_blocklist', { accountId })) as SenderBlockEntry[];
+}
+
+/** Leave the list a message came from. Resolves to a web address to open when the list offers only that. */
+export async function unsubscribe(accountId: string, emailId: string): Promise<string | null> {
+  if (!isTauri()) return null;
+  const inv = await getInvoke();
+  if (!inv) return null;
+  return (await inv('unsubscribe', { accountId, emailId })) as string | null;
+}
+
+/** Who an unsubscribe for the message reaches: a web host or a mail address. */
+export async function unsubscribeTarget(emailId: string): Promise<string> {
+  if (!isTauri()) return '';
+  const inv = await getInvoke();
+  if (!inv) return '';
+  return (await inv('unsubscribe_target', { emailId })) as string;
+}
+
+/** The server mailboxes an account's standard folders can be chosen from, as [server name, label]; the role to
+ * the chosen server name; and the role to what automatic detection gives. */
+export interface StandardFolderChoices {
+  mailboxes: [string, string][];
+  chosen: Record<string, string>;
+  automatic: Record<string, string>;
+}
+
+export async function standardFolderChoices(accountId: string): Promise<StandardFolderChoices | null> {
+  if (!isTauri()) return null;
+  const inv = await getInvoke();
+  if (!inv) return null;
+  return (await inv('standard_folder_choices', { accountId })) as StandardFolderChoices;
+}
+
+/** Choose the server mailbox for a standard folder role, or null for automatic. */
+export async function setStandardFolder(accountId: string, role: string, mailbox: string | null): Promise<void> {
+  if (!isTauri()) return;
+  const inv = await getInvoke();
+  if (!inv) return;
+  await inv('set_standard_folder', { accountId, role, mailbox });
+}
+
+/** Move a folder under `parent` ("" for the top level) and/or rename it; returns the folders and its new id. */
+export async function relocateFolder(accountId: string, folderId: string, parent: string, name: string): Promise<[Folder[], string]> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) throw new Error('Folders can be changed only in the desktop app');
+  return (await inv('relocate_folder', { accountId, folderId, parent, name })) as [Folder[], string];
+}
+
+/** Delete a folder, its subfolders and their messages on the server; returns the folders. */
+export async function deleteFolder(accountId: string, folderId: string): Promise<Folder[]> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) throw new Error('Folders can be deleted only in the desktop app');
+  return (await inv('delete_folder', { accountId, folderId })) as Folder[];
+}
+
+/** Move many messages in batched server commands; rejects when the server refuses. */
+export async function moveEmails(accountId: string, emailIds: string[], targetFolder: string): Promise<void> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) return;
+  await inv('move_emails', { accountId, emailIds, targetFolder });
+}
+
+/** Delete many messages; mail already in Deleted, or `permanent`, goes for good and needs `confirmed`. */
+export async function deleteEmails(accountId: string, emailIds: string[], permanent: boolean, confirmed: boolean): Promise<void> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) return;
+  await inv('delete_emails', { accountId, emailIds, permanent, confirmed });
+}
+
+/** Mark many messages read or unread with one server command per folder. */
+/** Every message in one folder marked read, on the server with one command. Rejects when the server refuses. */
+export async function markFolderRead(accountId: string, folder: string): Promise<void> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) return;
+  await inv('mark_folder_read', { accountId, folder });
+}
+
+export async function setReadMany(accountId: string, emailIds: string[], read: boolean): Promise<void> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) return;
+  await inv('set_read_many', { accountId, emailIds, read });
 }

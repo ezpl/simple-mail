@@ -1,5 +1,7 @@
 mod chrome;
+mod dav_discovery;
 mod db;
+mod file_clipboard;
 mod login;
 mod sync_state;
 mod crypto;
@@ -8,9 +10,12 @@ mod imap_client;
 mod smtp_client;
 mod caldav_client;
 mod carddav_client;
+mod contact_photo;
 mod autodiscover;
+mod google_oauth;
 pub mod dav_server;
 mod offline_download;
+mod inbox_idle;
 mod events;
 mod ai_config;
 mod ai_service;
@@ -21,6 +26,16 @@ mod reply_policy;
 mod mail_service;
 mod search_text;
 mod bench;
+mod regional;
+mod ical_zone;
+pub mod invitations;
+mod rtf;
+mod tnef;
+mod mail_window;
+mod settings_sync;
+mod settings_sync_local;
+mod tasks;
+mod star_reminders;
 
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -167,6 +182,9 @@ pub struct Email {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentEntry>,
     pub folder: String,
+    /// User folders (Gmail labels) that hold a copy besides `folder`; the message is listed there too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub label_folders: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub reply_to: String,
     /// A reply cannot reach anyone: a model said so with very high confidence,
@@ -176,6 +194,18 @@ pub struct Email {
     pub no_reply: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub message_id: String,
+    /// `<id>` of the message this one answers.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub in_reply_to: String,
+    /// References header: space-separated `<id>` tokens, oldest first.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub references: String,
+    /// Microsoft Thread-Index header (base64); its first 22 bytes name the conversation.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thread_index: String,
+    /// The message names a List-Unsubscribe target (RFC 2369).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_unsubscribe: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub auth_results: String,
     /// Display-side labels (currently Gmail X-GM-LABELS minus internal markers).
@@ -194,7 +224,13 @@ pub struct Folder {
     pub name: String,
     pub icon: String,
     pub is_favorite: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parent_id: String,
+    #[serde(default = "default_true")]
+    pub selectable: bool,
 }
+
+fn default_true() -> bool { true }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -204,6 +240,9 @@ pub struct EventAttendee {
     pub initials: String,
     pub color: String,
     pub role: String, // "required" or "optional"
+    /// The attendee's answer as an iCalendar PARTSTAT ("ACCEPTED", "NEEDS-ACTION", …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -214,6 +253,9 @@ pub struct AttendeeParam {
     pub initials: String,
     pub color: String,
     pub role: String,
+    /// PARTSTAT; absent means NEEDS-ACTION.
+    #[serde(default)]
+    pub status: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -252,6 +294,15 @@ pub struct CalendarEvent {
     pub meeting_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alert_minutes: Option<i32>,
+    /// Who organised the event, when it came with an ORGANIZER.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organizer: Option<EventAttendee>,
+    /// The iCalendar UID, when it differs from `id` or is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
+    /// The organiser's IANA time zone, which the times of a recurring meeting follow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_tzid: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -262,6 +313,9 @@ pub struct CalendarCategory {
     pub color: String,
     pub visible: bool,
     pub group: String, // "my" or "other"
+    /// The server's default calendar, where meeting requests are filed.
+    #[serde(default)]
+    pub is_default: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -311,6 +365,8 @@ pub struct AppState {
     /// not fetch the same mailbox twice; presence of a key ⇒ a pass is running.
     /// Mirrors the `offline_workers` pattern.
     pub syncing_logins: Mutex<std::collections::HashSet<String>>,
+    /// Cancellation tokens for the per-login Inbox IDLE watchers (see inbox_idle).
+    pub inbox_watchers: Mutex<std::collections::HashMap<String, tokio_util::sync::CancellationToken>>,
 }
 
 impl AppState {
@@ -422,6 +478,19 @@ fn window_chrome() -> chrome::WindowChrome {
     chrome::detect()
 }
 
+/// Regional format: locale name, week rules, short date and time patterns.
+/// Asked once at start-up.
+#[tauri::command]
+fn regional_settings() -> regional::Regional {
+    regional::detect()
+}
+
+/// The Windows user's display name, to fill in the first account's name.
+#[tauri::command]
+fn user_display_name() -> String {
+    regional::user_display_name()
+}
+
 #[tauri::command]
 fn get_setting(state: tauri::State<'_, AppState>, key: String) -> Result<Option<String>, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
@@ -521,6 +590,31 @@ fn set_ai_config(
     Ok(())
 }
 
+/// Forget the decision model's key, which turns the decision model off.
+#[tauri::command]
+fn remove_decision_key(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let cfg = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.execute("UPDATE ai_config SET decision_api_key_enc = '' WHERE id = 1", []).map_err(|e| e.to_string())?;
+        ai_config::load_ai_config(&conn).map_err(|e| e.to_string())?
+    };
+    let seq = state.next_seq();
+    events::emit_settings_ai_config_changed(&app, events::SettingsAiConfigChangedEvent {
+        enabled: cfg.enabled,
+        has_key: !cfg.api_key.is_empty(),
+        base_url: cfg.base_url,
+        classify_model: cfg.classify_model,
+        draft_model: cfg.draft_model,
+        max_tokens: cfg.max_tokens,
+        temperature: cfg.temperature,
+        decision_base_url: cfg.decision_base_url,
+        has_decision_key: false,
+        decision_model: cfg.decision_model,
+        seq,
+    });
+    Ok(())
+}
+
 /// Send a tiny prompt to verify the configured endpoint is reachable and
 /// returns a completion. If the supplied config omits the API key (masked in
 /// the UI), the stored key is used.
@@ -562,7 +656,7 @@ async fn test_decision_config(
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         cfg.decision_api_key = ai_config::load_ai_config(&conn).map_err(|e| e.to_string())?.decision_api_key;
     }
-    let client = decision_client::DecisionClient::new(&cfg.decision_base_url, &cfg.decision_api_key, &cfg.decision_model)?;
+    let client = decision_client::DecisionClient::new(cfg.decision_url(), &cfg.decision_api_key, &cfg.decision_model)?;
     let questions = std::collections::HashMap::from([(
         "greeting".to_string(),
         decision_client::Question::noul("Is `text` a greeting?", "A greeting.", "Not a greeting."),
@@ -662,7 +756,7 @@ fn get_storage_info(state: tauri::State<'_, AppState>) -> Result<serde_json::Val
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     let used_raw: i64 = conn
         .query_row(
-            "SELECT COALESCE(SUM(LENGTH(body)), 0) FROM emails",
+            "SELECT COALESCE(SUM(octet_length(body)), 0) FROM emails",
             [],
             |row| row.get(0),
         )
@@ -1358,36 +1452,7 @@ fn add_account(
     )
     .map_err(|e| e.to_string())?;
 
-    let default_folders = vec![
-        ("inbox", "Inbox", "inbox", 1),
-        ("sent", "Sent Items", "sent", 1),
-        ("drafts", "Drafts", "drafts", 0),
-        ("archive", "Archive", "archive", 0),
-        ("deleted", "Deleted Items", "trash", 0),
-        ("junk", "Junk Email", "junk", 0),
-    ];
-    for (fid, fname, ficon, ffav) in default_folders {
-        conn.execute(
-            "INSERT INTO folders (id, account_id, name, icon, is_favorite) VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![fid, id, fname, ficon, ffav],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-
-    // Every account gets the four default local calendars
-    for (slug, name, color, group) in &[
-        ("personal",  "Personal",      "#0078d4", "my"),
-        ("work",      "Work",          "#498205", "my"),
-        ("birthdays", "Birthdays",     "#e3008c", "other"),
-        ("birthdays", "Anniversaries", "#ee7733", "other"),
-        ("holidays",  "Holidays",      "#da3b01", "other"),
-    ] {
-        conn.execute(
-            "INSERT OR IGNORE INTO caldav_collection_state (account_id, collection_url, ctag, display_name, color, visible, calendar_group) VALUES (?1, ?2, '', ?3, ?4, 1, ?5)",
-            rusqlite::params![id, slug, name, color, group],
-        )
-        .map_err(|e| e.to_string())?;
-    }
+    insert_login_defaults(&conn, &id)?;
 
     let account = load_account(&conn, &id);
     drop(conn);
@@ -1402,6 +1467,29 @@ fn add_account(
     Ok(())
 }
 
+/// The default folders and the one local calendar a new login starts with.
+pub(crate) fn insert_login_defaults(conn: &Connection, login_id: &str) -> Result<(), String> {
+    let default_folders = vec![
+        ("inbox", "Inbox", "inbox", 1),
+        ("sent", "Sent Items", "sent", 1),
+        ("drafts", "Drafts", "drafts", 0),
+        ("archive", "Archive", "archive", 0),
+        ("deleted", "Deleted Items", "trash", 0),
+        ("junk", "Junk Email", "junk", 0),
+    ];
+    for (fid, fname, ficon, ffav) in default_folders {
+        conn.execute(
+            "INSERT INTO folders (id, account_id, name, icon, is_favorite) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![fid, login_id, fname, ficon, ffav],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    // One local calendar until CalDAV supplies the server's own.
+    db::insert_local_calendar(conn, login_id).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Remove an account (a *view*). Its login's data only goes with it when no
 /// other account is still a view onto that login — otherwise the siblings
 /// would lose the mail they share.
@@ -1413,6 +1501,15 @@ fn delete_account(
 ) -> Result<(), String> {
     {
         let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+        remove_account_rows(&mut conn, &id)?;
+    }
+    let seq = state.next_seq();
+    events::emit_settings_account_removed(&app, &id, seq);
+    Ok(())
+}
+
+pub(crate) fn remove_account_rows(conn: &mut Connection, id: &str) -> Result<(), String> {
+    {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
 
         let lg = login::resolve(&tx, &id).map_err(|e| e.to_string())?;
@@ -1447,8 +1544,6 @@ fn delete_account(
         }
         tx.commit().map_err(|e| e.to_string())?;
     }
-    let seq = state.next_seq();
-    events::emit_settings_account_removed(&app, &id, seq);
     Ok(())
 }
 
@@ -1514,7 +1609,7 @@ fn update_email_read(
         if let (Some(uid), Some(folder), Some(settings)) = (uid, folder, settings) {
             let outcome = async {
                 let mut session = imap_client::connect(&settings).await?;
-                let remote_folders = imap_client::list_folders(&mut session).await.unwrap_or_default();
+                let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
                 let imap_folder = remote_folders.iter()
                     .find(|(_, mapped)| *mapped == folder)
                     .map(|(name, _)| name.clone());
@@ -1593,7 +1688,7 @@ fn update_email_starred(
         if let (Some(uid), Some(folder), Some(settings)) = (uid, folder, settings) {
             let outcome = async {
                 let mut session = imap_client::connect(&settings).await?;
-                let remote_folders = imap_client::list_folders(&mut session).await.unwrap_or_default();
+                let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
                 let imap_folder = remote_folders.iter()
                     .find(|(_, mapped)| *mapped == folder)
                     .map(|(name, _)| name.clone());
@@ -1679,7 +1774,7 @@ fn update_email_replied(
         if let (Some(uid), Some(folder), Some(settings)) = (uid, folder, settings) {
             let outcome = async {
                 let mut session = imap_client::connect(&settings).await?;
-                let remote_folders = imap_client::list_folders(&mut session).await.unwrap_or_default();
+                let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
                 let imap_folder = remote_folders.iter()
                     .find(|(_, mapped)| *mapped == folder)
                     .map(|(name, _)| name.clone());
@@ -1894,6 +1989,26 @@ struct MailSyncResult {
     errors: Vec<String>,
 }
 
+/// Write a fetched envelope's In-Reply-To, References, Thread-Index and List-Unsubscribe
+/// onto a stored row. An envelope without them leaves the row as it is.
+fn store_thread_headers(conn: &rusqlite::Connection, email_id: &str, env: &imap_client::EnvelopeInfo) {
+    if !env.list_unsubscribe.is_empty() {
+        conn.execute(
+            "UPDATE emails SET list_unsubscribe = ?1, list_unsubscribe_post = ?2 WHERE id = ?3",
+            rusqlite::params![env.list_unsubscribe, env.list_unsubscribe_post as i32, email_id],
+        )
+        .ok();
+    }
+    if env.in_reply_to.is_empty() && env.references.is_empty() && env.thread_index.is_empty() {
+        return;
+    }
+    conn.execute(
+        "UPDATE emails SET in_reply_to = ?1, thread_refs = ?2, thread_index = ?3 WHERE id = ?4",
+        rusqlite::params![env.in_reply_to, env.references, env.thread_index, email_id],
+    )
+    .ok();
+}
+
 /// Replace the label set for `email_id` with `labels`, then apply Gmail's
 /// category labels to `is_focused` (Priority bucketing). User-pinned focus
 /// (`is_focused_manual = 1`) is never overridden.
@@ -1927,6 +2042,8 @@ async fn sync_mail(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     account_id: String,
+    // Sync this local folder alone (the Inbox on an IDLE wake); every folder when absent.
+    folder: Option<String>,
 ) -> Result<MailSyncResult, String> {
     let seq = state.next_seq();
     let event_account_id = account_id.clone();
@@ -1973,34 +2090,17 @@ async fn sync_mail(
     // fire-and-forget and reacts to the event.
     let result: Result<MailSyncResult, String> = async {
     // Load settings from DB (need to clone out because we can't hold the lock across await)
-    let (settings, folders_to_sync) = {
+    let settings = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-        let settings = sync_state::load_mail_settings(&conn, &login::resolve(&conn, &account_id).map_err(|e| e.to_string())?)
+        sync_state::load_mail_settings(&conn, &login::resolve(&conn, &account_id).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| "No mail server settings configured for this account".to_string())?;
-
-        // Determine which IMAP folders to sync
-        let folders: Vec<(String, String)> = conn
-            .prepare("SELECT id, name FROM folders WHERE account_id = ?1")
-            .map_err(|e| e.to_string())?
-            .query_map(rusqlite::params![account_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
-
-        (settings, folders)
+            .ok_or_else(|| "No mail server settings configured for this account".to_string())?
     };
 
     log::info!(
-        "sync_mail [{}]: incoming={}:{} security={}, local folders={}",
-        account_id, settings.incoming_server, settings.incoming_port,
-        settings.incoming_security, folders_to_sync.len()
+        "sync_mail [{}]: incoming={}:{} security={}",
+        account_id, settings.incoming_server, settings.incoming_port, settings.incoming_security
     );
-    for (fid, fname) in &folders_to_sync {
-        log::info!("  local folder: id={} name={}", fid, fname);
-    }
 
     // Connect to IMAP
     let mut session = imap_client::connect(&settings)
@@ -2011,12 +2111,35 @@ async fn sync_mail(
         })?;
 
     // List remote folders to map names
-    let remote_folders = imap_client::list_folders(&mut session)
+    let mailboxes = imap_client::list_mailboxes(&mut session)
         .await
         .map_err(|e| {
             log::error!("Failed to list IMAP folders for account {}: {:#}", account_id, e);
             format!("Failed to list IMAP folders: {:#}", e)
         })?;
+    let (remote_folders, own_folders) = imap_client::folder_tree(&mailboxes, &settings.folder_roles);
+    let folders_to_sync = {
+        let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+        sync_state::follow_mailboxes(&mut conn, &account_id, &remote_folders).map_err(|e| e.to_string())?;
+        store_own_folders(&mut conn, &account_id, &own_folders).map_err(|e| e.to_string())?;
+        // Standard folders carry the server's own name ("Spam", "Trash"), shown as it is.
+        for (id, name) in imap_client::role_display_names(&mailboxes, &remote_folders) {
+            conn.execute(
+                "UPDATE folders SET name = ?3 WHERE account_id = ?1 AND id = ?2",
+                rusqlite::params![account_id, id, name],
+            ).map_err(|e| e.to_string())?;
+        }
+        let mut stmt = conn
+            .prepare("SELECT id, name FROM folders WHERE account_id = ?1 AND selectable = 1 ORDER BY rowid")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(rusqlite::params![account_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| r.ok())
+            .filter(|(id, _)| folder.as_deref().is_none_or(|f| f == id))
+            .collect::<Vec<_>>();
+        rows
+    };
 
     log::info!("sync_mail [{}]: {} remote IMAP folders found", account_id, remote_folders.len());
     for (rname, mapped) in &remote_folders {
@@ -2033,10 +2156,18 @@ async fn sync_mail(
     let mut total_new = 0usize;
     let mut total_deleted = 0usize;
     let mut total_flags = 0usize;
-    let errors = Vec::new();
+    let mut errors = Vec::new();
+
+    let report = |folders_done: usize, fetched: usize, to_fetch: usize| {
+        events::emit_mail_sync_progress(&app, events::MailSyncProgressEvent {
+            account_id: event_account_id.clone(), folders_done, folders_total: folders_to_sync.len(), fetched, to_fetch,
+        });
+    };
+    report(0, 0, 0);
 
     // Sync each folder
-    for (local_id, _local_name) in &folders_to_sync {
+    for (done, (local_id, _local_name)) in folders_to_sync.iter().enumerate() {
+        if done > 0 { report(done, 0, 0); }
         // Find matching IMAP folder
         let imap_name = remote_folders.iter()
             .find(|(_, mapped)| mapped == local_id)
@@ -2071,20 +2202,29 @@ async fn sync_mail(
 
         log::info!("sync_mail [{}]: syncing local '{}' ↔ remote '{}'", account_id, local_id, imap_name);
 
-        let sync_result = imap_client::sync_folder(
-            &mut session, prev_state, local_uids, &account_id, &imap_name, local_id, is_gmail,
+        let sync_result = match imap_client::sync_folder(
+            &mut session, prev_state, local_uids, &account_id, &imap_name, local_id, is_gmail, &settings.incoming_server,
+            &|fetched, to_fetch| report(done, fetched, to_fetch),
         )
         .await
-        .map_err(|e| {
-            log::error!(
-                "IMAP sync failed for account {} folder {} (remote {}): {:#}",
-                account_id,
-                local_id,
-                imap_name,
-                e
-            );
-            format!("Sync {} failed: {:#}", local_id, e)
-        })?;
+        {
+            Ok(r) => r,
+            Err(e) => {
+                log::error!(
+                    "IMAP sync failed for account {} folder {} (remote {}): {:#}",
+                    account_id,
+                    local_id,
+                    imap_name,
+                    e
+                );
+                // A user folder the server will not open (read right withheld) costs only that folder.
+                if local_id.starts_with(imap_client::OWN_FOLDER_PREFIX) {
+                    errors.push(format!("Sync {} failed: {:#}", local_id, e));
+                    continue;
+                }
+                return Err(format!("Sync {} failed: {:#}", local_id, e));
+            }
+        };
 
         log::info!(
             "sync_mail [{}]: folder '{}' result: {} new, {} deleted, {} flag changes, full_resync={}",
@@ -2112,7 +2252,9 @@ async fn sync_mail(
                         |row| row.get(0),
                     )
                     .ok();
-                if already_mapped.is_some() {
+                if let Some(mapped_id) = already_mapped {
+                    // Envelopes fetched again for their conversation headers.
+                    store_thread_headers(&tx, &mapped_id, env);
                     continue;
                 }
 
@@ -2133,10 +2275,21 @@ async fn sync_mail(
                 };
 
                 if let Some(existing_id) = existing_id {
+                    // A copy in a user folder (a Gmail label) leaves the row where it still lives.
+                    let still_home: bool = local_id.starts_with(imap_client::OWN_FOLDER_PREFIX) && tx
+                        .query_row(
+                            "SELECT EXISTS (SELECT 1 FROM imap_uid_map m JOIN emails e ON e.id = m.email_id
+                             WHERE m.email_id = ?1 AND m.folder = e.folder)",
+                            rusqlite::params![existing_id],
+                            |row| row.get(0),
+                        )
+                        .unwrap_or(false);
+                    let folder = if still_home { None } else { Some(local_id.as_str()) };
                     tx.execute(
-                        "UPDATE emails SET folder = ?1, is_read = ?2, is_starred = ?3 WHERE id = ?4",
-                        rusqlite::params![local_id, env.is_read as i32, env.is_starred as i32, existing_id],
+                        "UPDATE emails SET folder = COALESCE(?1, folder), is_read = ?2, is_starred = ?3 WHERE id = ?4",
+                        rusqlite::params![folder, env.is_read as i32, env.is_starred as i32, existing_id],
                     ).ok();
+                    store_thread_headers(&tx, &existing_id, env);
                     apply_email_labels(&tx, &account_id, &existing_id, &env.labels);
                     sync_state::insert_imap_uid(&tx, &account_id, local_id, env.uid, &existing_id).ok();
                     continue;
@@ -2150,8 +2303,9 @@ async fn sync_mail(
                     "INSERT OR IGNORE INTO emails
                      (id, account_id, from_name, from_email, from_initials, from_color,
                       subject, preview, body, date, is_read, is_starred, is_replied, has_attachment, folder, is_pinned,
-                      reply_to, message_id, auth_results, delivered_to, raw_headers)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,0,?16,?17,?18,?19,?20)",
+                      reply_to, message_id, auth_results, delivered_to, raw_headers, in_reply_to, thread_refs, thread_index,
+                      list_unsubscribe, list_unsubscribe_post)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,0,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)",
                     rusqlite::params![
                         email_id, account_id,
                         env.from_name, env.from_email, initials, color,
@@ -2167,6 +2321,8 @@ async fn sync_mail(
                         // "not mine". Conflating them would hide mail.
                         Some(env.delivered_to.as_str()).filter(|s| !s.is_empty()),
                         env.raw_headers,
+                        env.in_reply_to, env.references, env.thread_index,
+                        env.list_unsubscribe, env.list_unsubscribe_post as i32,
                     ],
                 ).ok();
 
@@ -2253,6 +2409,11 @@ async fn sync_mail(
                         if still_referenced == 0 {
                             tx.execute("DELETE FROM emails WHERE id = ?1", rusqlite::params![email_id]).ok();
                         } else {
+                            tx.execute(
+                                "UPDATE emails SET folder = (SELECT folder FROM imap_uid_map WHERE email_id = ?1 LIMIT 1)
+                                 WHERE id = ?1 AND folder = ?2",
+                                rusqlite::params![email_id, local_id],
+                            ).ok();
                             log::info!(
                                 "sync_mail [{}]: folder '{}' dropped UID {} for email {}; row retained ({} other folder(s) still reference it)",
                                 account_id, local_id, uid, email_id, still_referenced
@@ -2274,7 +2435,7 @@ async fn sync_mail(
             }
 
             // Save updated sync state
-            sync_state::save_imap_folder_state(&tx, &account_id, local_id, &sync_result.new_state).ok();
+            sync_state::save_imap_folder_state(&tx, &account_id, local_id, &imap_name, &sync_result.new_state).ok();
 
             tx.commit().map_err(|e| e.to_string())?;
         }
@@ -2414,6 +2575,184 @@ fn delete_email(
     mail_service::delete_email(&state.db, &app, seq, &account_id, &email_id)
 }
 
+// ── Create folder ────────
+
+/// Create a folder on the server under `parent` (a local folder id; "" for the
+/// top level) and store the server's folder tree. Returns the folders and the new id.
+#[tauri::command]
+async fn create_folder(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    parent: String,
+    name: String,
+) -> Result<(Vec<Folder>, String), String> {
+    if name.trim().is_empty() {
+        return Err("A folder needs a name".into());
+    }
+    let (login, settings) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let login = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
+        let settings = sync_state::load_mail_settings(&conn, &login)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "No mail server settings configured for this account".to_string())?;
+        (login, settings)
+    };
+    let mut session = imap_client::connect(&settings).await.map_err(|e| format!("{e:#}"))?;
+    let created = async {
+        let boxes = imap_client::list_mailboxes(&mut session).await?;
+        let (mapping, _) = imap_client::folder_tree(&boxes, &settings.folder_roles);
+        let parent_server = server_name_of(&mapping, &parent).ok_or_else(|| anyhow::anyhow!("the parent folder is not on the server"))?;
+        imap_client::create_mailbox(&mut session, &parent_server, &name).await
+    }.await.map_err(|e| format!("{e:#}"));
+    let listed = imap_client::list_mailboxes(&mut session).await.map_err(|e| format!("{e:#}"));
+    let _ = session.logout().await;
+    let created = created?;
+    let (_, nodes) = imap_client::folder_tree(&listed?, &settings.folder_roles);
+    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+    store_own_folders(&mut conn, login.as_str(), &nodes).map_err(|e| e.to_string())?;
+    Ok((query_folders(&conn, &login), format!("{}{}", imap_client::OWN_FOLDER_PREFIX, created)))
+}
+
+/// The server name behind a local folder id; "" for the top level.
+fn server_name_of(mapping: &[(String, String)], local: &str) -> Option<String> {
+    if local.is_empty() {
+        return Some(String::new());
+    }
+    if let Some(own) = local.strip_prefix(imap_client::OWN_FOLDER_PREFIX) {
+        return Some(own.to_string());
+    }
+    mapping.iter().find(|(_, l)| l == local).map(|(n, _)| n.clone())
+}
+
+/// The server path of an own folder; standard folders and the settings folder are refused.
+fn own_folder_path(folder_id: &str) -> Result<&str, String> {
+    folder_id
+        .strip_prefix(imap_client::OWN_FOLDER_PREFIX)
+        .filter(|p| *p != settings_sync_local::FOLDER)
+        .ok_or_else(|| "standard folders cannot be moved, renamed or deleted".to_string())
+}
+
+/// Move a folder under `parent` (a local folder id, "" for the top level) and/or give it a new name; its subfolders
+/// follow. Stored mail and sync positions move with the folder. Returns the folders and the folder's new id.
+#[tauri::command]
+async fn relocate_folder(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    folder_id: String,
+    parent: String,
+    name: String,
+) -> Result<(Vec<Folder>, String), String> {
+    let path = own_folder_path(&folder_id)?.to_string();
+    let (login, settings) = login_and_settings(&state, &account_id)?;
+    let mut session = imap_client::connect(&settings).await.map_err(|e| format!("{e:#}"))?;
+    let moved = async {
+        let boxes = imap_client::list_mailboxes(&mut session).await?;
+        let (mapping, _) = imap_client::folder_tree(&boxes, &settings.folder_roles);
+        let delim = imap_client::delimiter_of(&boxes, &path);
+        let parent_server = server_name_of(&mapping, &parent).ok_or_else(|| anyhow::anyhow!("the destination is not on the server"))?;
+        let target = imap_client::relocated_name(&path, &parent_server, &name, &delim)?;
+        let subtree: Vec<String> = boxes.iter().map(|b| b.name.clone()).filter(|n| imap_client::in_subtree(n, &path, &delim)).collect();
+        if target != path {
+            imap_client::rename_mailbox(&mut session, &path, &target, &subtree).await?;
+        }
+        anyhow::Ok((target, delim))
+    }.await.map_err(|e| format!("{e:#}"));
+    let listed = imap_client::list_mailboxes(&mut session).await.map_err(|e| format!("{e:#}"));
+    let _ = session.logout().await;
+    let (target, delim) = moved?;
+    let (mapping, nodes) = imap_client::folder_tree(&listed?, &settings.folder_roles);
+    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+    sync_state::rename_folder_tree(&mut conn, login.as_str(), &path, &target, &delim).map_err(|e| e.to_string())?;
+    sync_state::follow_mailboxes(&mut conn, login.as_str(), &mapping).map_err(|e| e.to_string())?;
+    store_own_folders(&mut conn, login.as_str(), &nodes).map_err(|e| e.to_string())?;
+    Ok((query_folders(&conn, &login), format!("{}{}", imap_client::OWN_FOLDER_PREFIX, target)))
+}
+
+/// Delete a folder and its subfolders on the server, their messages with them. Returns the folders.
+#[tauri::command]
+async fn delete_folder(state: tauri::State<'_, AppState>, account_id: String, folder_id: String) -> Result<Vec<Folder>, String> {
+    let path = own_folder_path(&folder_id)?.to_string();
+    let (login, settings) = login_and_settings(&state, &account_id)?;
+    let mut session = imap_client::connect(&settings).await.map_err(|e| format!("{e:#}"))?;
+    let deleted = async {
+        let boxes = imap_client::list_mailboxes(&mut session).await?;
+        let delim = imap_client::delimiter_of(&boxes, &path);
+        let subtree: Vec<String> = boxes.iter().map(|b| b.name.clone()).filter(|n| imap_client::in_subtree(n, &path, &delim)).collect();
+        imap_client::delete_mailboxes(&mut session, &subtree).await
+    }.await.map_err(|e| format!("{e:#}"));
+    let listed = imap_client::list_mailboxes(&mut session).await.map_err(|e| format!("{e:#}"));
+    let _ = session.logout().await;
+    let (_, nodes) = imap_client::folder_tree(&listed?, &settings.folder_roles);
+    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+    // Whatever the server removed before a refusal leaves the tree too.
+    store_own_folders(&mut conn, login.as_str(), &nodes).map_err(|e| e.to_string())?;
+    deleted?;
+    Ok(query_folders(&conn, &login))
+}
+
+// ── Standard folders ────────
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StandardFolderChoices {
+    /// (server name, label) of every mailbox that can be chosen.
+    mailboxes: Vec<(String, String)>,
+    /// Role to the chosen server name.
+    chosen: imap_client::FolderRoles,
+    /// Role to the server name automatic detection gives.
+    automatic: imap_client::FolderRoles,
+}
+
+fn login_and_settings(state: &AppState, account_id: &str) -> Result<(login::LoginId, sync_state::MailServerSettings), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let login = login::resolve(&conn, account_id).map_err(|e| e.to_string())?;
+    let settings = sync_state::load_mail_settings(&conn, &login)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "No mail server settings configured for this account".to_string())?;
+    Ok((login, settings))
+}
+
+/// The server mailboxes the account's standard folders can be chosen from, the choice and what automatic gives.
+#[tauri::command]
+async fn standard_folder_choices(state: tauri::State<'_, AppState>, account_id: String) -> Result<StandardFolderChoices, String> {
+    let (_, settings) = login_and_settings(&state, &account_id)?;
+    let mut session = imap_client::connect(&settings).await.map_err(|e| format!("{e:#}"))?;
+    let listed = imap_client::list_mailboxes(&mut session).await.map_err(|e| format!("{e:#}"));
+    let _ = session.logout().await;
+    let (mailboxes, automatic) = imap_client::standard_folder_choices(&listed?, &settings.folder_roles);
+    Ok(StandardFolderChoices { mailboxes, chosen: settings.folder_roles, automatic })
+}
+
+/// Choose the server mailbox for one standard folder, or None for automatic. A mailbox holds one role: choosing it
+/// here clears it from another role. Stored mail follows its mailbox to the new local folder at once.
+#[tauri::command]
+async fn set_standard_folder(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    role: String,
+    mailbox: Option<String>,
+) -> Result<(), String> {
+    if !imap_client::STANDARD_ROLES.contains(&role.as_str()) {
+        return Err(format!("{role} is not a standard folder"));
+    }
+    let (login, mut settings) = login_and_settings(&state, &account_id)?;
+    settings.folder_roles.retain(|r, m| *r != role && Some(&*m) != mailbox.as_ref());
+    if let Some(m) = mailbox {
+        settings.folder_roles.insert(role, m);
+    }
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        sync_state::save_folder_roles(&conn, &login, &settings.folder_roles).map_err(|e| e.to_string())?;
+    }
+    let mut session = imap_client::connect(&settings).await.map_err(|e| format!("{e:#}"))?;
+    let listed = imap_client::list_mailboxes(&mut session).await.map_err(|e| format!("{e:#}"));
+    let _ = session.logout().await;
+    let (mapping, nodes) = imap_client::folder_tree(&listed?, &settings.folder_roles);
+    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+    sync_state::follow_mailboxes(&mut conn, login.as_str(), &mapping).map_err(|e| e.to_string())?;
+    store_own_folders(&mut conn, login.as_str(), &nodes).map_err(|e| e.to_string())
+}
+
 // ── Empty folder (permanently delete all emails in a folder) ────────
 
 #[tauri::command]
@@ -2480,7 +2819,7 @@ fn empty_folder(
             if !uids.is_empty() {
                 let outcome = async {
                     let mut session = imap_client::connect(&settings).await?;
-                    let remote_folders = imap_client::list_folders(&mut session).await.unwrap_or_default();
+                    let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
                     let imap_folder = remote_folders.iter()
                         .find(|(_, mapped)| *mapped == folder_for_task)
                         .map(|(name, _)| name.clone());
@@ -2667,7 +3006,7 @@ fn delete_draft(
             use futures::TryStreamExt;
             let outcome = async {
                 let mut session = imap_client::connect(&settings).await?;
-                let remote_folders = imap_client::list_folders(&mut session).await.unwrap_or_default();
+                let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
                 if let Some((name, _)) = remote_folders.iter().find(|(_, mapped)| mapped == "drafts") {
                     session.select(name).await?;
                     let uid_set = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
@@ -2685,6 +3024,39 @@ fn delete_draft(
         });
     }
     Ok(())
+}
+
+// ── Batched message operations ──────────────────────────
+
+/// Move many messages to a folder in one IMAP command per source folder. An error means the server refused.
+#[tauri::command]
+async fn move_emails(state: tauri::State<'_, AppState>, account_id: String, email_ids: Vec<String>, target_folder: String) -> Result<(), String> {
+    mail_service::move_emails(&state.db, &account_id, &email_ids, &target_folder).await
+}
+
+/// Delete many messages: to Deleted, or for good when `permanent` or already in Deleted, which needs `confirmed`.
+/// Their star reminders go with them.
+#[tauri::command]
+async fn delete_emails(state: tauri::State<'_, AppState>, account_id: String, email_ids: Vec<String>, permanent: bool, confirmed: bool) -> Result<(), String> {
+    let keys = star_reminders::keys_of(&*state.db.lock().map_err(|e| e.to_string())?, &email_ids);
+    mail_service::delete_emails(&state.db, &account_id, &email_ids, permanent, confirmed).await?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    for k in keys {
+        star_reminders::set(&conn, &k, None).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Mark every message in a folder read: local rows at once, the server's unseen set in one command.
+#[tauri::command]
+async fn mark_folder_read(state: tauri::State<'_, AppState>, account_id: String, folder: String) -> Result<(), String> {
+    mail_service::mark_folder_read(&state.db, &account_id, &folder).await
+}
+
+/// Mark many messages read or unread with one \Seen STORE per folder.
+#[tauri::command]
+async fn set_read_many(state: tauri::State<'_, AppState>, account_id: String, email_ids: Vec<String>, read: bool) -> Result<(), String> {
+    mail_service::set_read_many(&state.db, &account_id, &email_ids, read).await
 }
 
 // ── Move email to folder ────────────────────────────────
@@ -2774,10 +3146,12 @@ async fn fetch_email_body(
 
         // Find the UID for this email. `imap_uid_map.account_id` holds a
         // login id, not an account id — see the `db` module header.
+        // UID and folder from one row, home folder first: label folders give a message several UIDs.
         let row: Option<(u32, String)> = conn
             .query_row(
-                "SELECT m.uid, e.folder FROM imap_uid_map m JOIN emails e ON e.id = m.email_id
-                 WHERE m.email_id = ?1 AND m.account_id = ?2",
+                "SELECT m.uid, m.folder FROM imap_uid_map m JOIN emails e ON e.id = m.email_id
+                 WHERE m.email_id = ?1 AND m.account_id = ?2
+                 ORDER BY m.folder = e.folder DESC LIMIT 1",
                 rusqlite::params![email_id, login.as_str()],
                 |row| Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?)),
             )
@@ -2796,7 +3170,7 @@ async fn fetch_email_body(
         })?;
 
     // Map folder ID back to IMAP name
-    let remote_folders = imap_client::list_folders(&mut session)
+    let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles)
         .await
         .map_err(|e| {
             log::error!("Failed to list IMAP folders while fetching body for email {}: {}", email_id, e);
@@ -2808,7 +3182,7 @@ async fn fetch_email_body(
         .unwrap_or_else(|| imap_folder.clone());
 
     let (body, preview, auth_results, has_attachment, attachment_meta) =
-        imap_client::fetch_body(&mut session, &imap_name, uid)
+        imap_client::fetch_body(&mut session, &imap_name, uid, &settings.incoming_server)
         .await
         .map_err(|e| {
             log::error!(
@@ -2985,7 +3359,7 @@ async fn fetch_previews_around(
         .await
         .map_err(|e| format!("IMAP connect failed: {:#}", e))?;
 
-    let remote_folders = imap_client::list_folders(&mut session)
+    let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles)
         .await
         .map_err(|e| e.to_string())?;
     let imap_name = remote_folders.iter()
@@ -2993,7 +3367,7 @@ async fn fetch_previews_around(
         .map(|(name, _)| name.clone())
         .unwrap_or_else(|| anchor_folder.clone());
 
-    let fetched = imap_client::fetch_bodies_full_batch(&mut session, &imap_name, &uids)
+    let fetched = imap_client::fetch_bodies_full_batch(&mut session, &imap_name, &uids, &settings.incoming_server)
         .await
         .unwrap_or_default();
 
@@ -3062,13 +3436,89 @@ async fn fetch_previews_around(
 /// The value comes from the sender, so `../` or an absolute path in it would
 /// otherwise steer our temp-file write outside the per-email directory.
 fn sanitize_attachment_filename(filename: &str) -> String {
+    // Windows drops trailing dots and spaces and treats `:` as a stream
+    // separator, so `invoice.exe.` or `a.pdf:x.exe` would land as something else.
     let base = filename
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or("")
-        .trim()
-        .trim_matches('.');
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim_start_matches(|c: char| c == '.' || c.is_whitespace())
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace());
     if base.is_empty() { "attachment".to_string() } else { base.to_string() }
+}
+
+/// Extensions that run code or carry it when opened: the default of the synced `blockedFileTypes` setting.
+/// Kept in step with src/lib/utils/attachments.ts, which forces Save As for the same set.
+const BLOCKED_OPEN_EXTENSIONS: &[&str] = &[
+    "exe", "com", "scr", "pif", "cpl", "dll", "sys", "drv",
+    "bat", "cmd", "ps1", "ps2", "psc1", "psc2", "psm1", "psd1",
+    "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "ws", "wsc", "sct",
+    "msi", "msp", "mst", "reg", "inf", "scf", "lnk", "url",
+    "gadget", "application", "appref-ms",
+    "chm", "hlp", "msc", "xll", "msix", "msixbundle", "appx", "appxbundle", "appinstaller",
+    "rdp", "wsb", "msu", "theme",
+    "vhd", "vhdx", "html", "htm", "xhtml", "xht", "mht", "mhtml", "svg",
+    "py", "pyw", "pyz", "pl", "rb", "jnlp", "xbap", "iqy", "slk", "one", "onepkg",
+    "settingcontent-ms", "library-ms", "searchconnector-ms", "diagcab",
+    "mdb", "mde", "accde", "ade", "adp", "website", "msh", "msh1", "msh2", "mshxml", "ins", "isp", "shs",
+    "app", "command", "tool", "pkg", "dmg", "mpkg",
+    "scpt", "scptd", "workflow", "action", "osascript",
+    "sh", "bash", "csh", "ksh", "zsh", "fish",
+    "run", "bin", "out", "deb", "rpm", "appimage",
+    "jar", "class", "apk", "ipa",
+    "docm", "dotm", "xlsm", "xltm", "xlam", "pptm", "potm", "ppam", "sldm",
+    "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz",
+    "cab", "iso", "img", "wim", "arj", "lzh", "lha", "z",
+];
+
+/// Mark-of-the-Web, so Windows, SmartScreen and Office treat an opened attachment as downloaded
+/// (Protected View, the block on macros from the internet). Best effort: FAT volumes hold no streams.
+fn mark_from_internet(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let mut stream = path.as_os_str().to_os_string();
+        stream.push(":Zone.Identifier");
+        let _ = std::fs::write(&stream, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+}
+
+/// The settings key holding the blocked extensions as a JSON array; empty or missing means the default list.
+const BLOCKED_TYPES_KEY: &str = "blockedFileTypes";
+
+/// The extensions that are saved, never opened or previewed: the stored list, or the default.
+fn blocked_extensions(conn: &rusqlite::Connection) -> Vec<String> {
+    let stored: Vec<String> = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [BLOCKED_TYPES_KEY], |r| r.get::<_, String>(0))
+        .ok()
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default();
+    let stored: Vec<String> = stored.iter().map(|e| e.trim().trim_start_matches('.').to_lowercase()).filter(|e| !e.is_empty()).collect();
+    if stored.is_empty() {
+        BLOCKED_OPEN_EXTENSIONS.iter().map(|e| e.to_string()).collect()
+    } else {
+        stored
+    }
+}
+
+/// True when an attachment name must be saved, never opened. Matches the final extension, case-insensitively,
+/// after trailing dots and spaces are dropped as Windows drops them: "invoice.exe." and "a.tar.GZ " both match.
+fn is_blocked_for_open(name: &str, blocked: &[String]) -> bool {
+    let name = name.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    match name.rsplit_once('.') {
+        Some((_, ext)) => blocked.iter().any(|b| b.eq_ignore_ascii_case(ext.trim())),
+        None => false,
+    }
+}
+
+/// The blocked extensions of `state`'s database.
+fn blocked_list(state: &tauri::State<'_, AppState>) -> Result<Vec<String>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    Ok(blocked_extensions(&conn))
 }
 
 /// Fetch one attachment's bytes from the server.
@@ -3091,10 +3541,12 @@ async fn load_attachment_bytes(
         let settings = sync_state::load_mail_settings(&conn, &login)
             .map_err(|e| e.to_string())?
             .ok_or("No mail settings")?;
+        // UID and folder from one row: a UID means nothing in another folder.
         let row: Option<(u32, String)> = conn
             .query_row(
-                "SELECT m.uid, e.folder FROM imap_uid_map m JOIN emails e ON e.id = m.email_id
-                 WHERE m.email_id = ?1 AND m.account_id = ?2",
+                "SELECT m.uid, m.folder FROM imap_uid_map m JOIN emails e ON e.id = m.email_id
+                 WHERE m.email_id = ?1 AND m.account_id = ?2
+                 ORDER BY m.folder = e.folder DESC LIMIT 1",
                 rusqlite::params![email_id, login.as_str()],
                 |row| Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?)),
             )
@@ -3108,7 +3560,7 @@ async fn load_attachment_bytes(
         .await
         .map_err(|e| format!("IMAP connect failed: {:#}", e))?;
 
-    let remote_folders = imap_client::list_folders(&mut session)
+    let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles)
         .await
         .map_err(|e| e.to_string())?;
     let imap_name = remote_folders.iter()
@@ -3121,8 +3573,34 @@ async fn load_attachment_bytes(
         .map_err(|e| format!("Body fetch failed: {:#}", e))?;
     session.logout().await.ok();
 
-    imap_client::extract_attachment_bytes(&raw, attachment_index)
-        .ok_or_else(|| format!("Attachment index {} not found", attachment_index))
+    match attachment_index {
+        ALL_ATTACHMENTS => Ok((String::new(), raw.into_bytes())),
+        i => imap_client::extract_attachment_bytes(&raw, i).ok_or_else(|| format!("Attachment index {} not found", i)),
+    }
+}
+
+/// Passed as the index to `load_attachment_bytes` for the whole raw message.
+const ALL_ATTACHMENTS: usize = usize::MAX;
+
+/// Where an attachment is written to be opened: its own name in `dir`, reused when the file there already holds
+/// the same bytes. A copy held open by another program (the PDF viewer) cannot be overwritten, so different bytes
+/// or a refused write go to a numbered subfolder, keeping the name visible in the program that opens it.
+fn place_attachment(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
+    for n in 0u32..1000 {
+        let folder = if n == 0 { dir.to_path_buf() } else { dir.join(n.to_string()) };
+        let path = folder.join(name);
+        if path.exists() {
+            if std::fs::read(&path).is_ok_and(|held| held == bytes) {
+                return Ok(path);
+            }
+            continue;
+        }
+        if std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(&path, bytes)).is_ok() {
+            mark_from_internet(&path);
+            return Ok(path);
+        }
+    }
+    Err(format!("\"{name}\" could not be written to the temporary folder"))
 }
 
 #[tauri::command]
@@ -3137,11 +3615,13 @@ async fn open_attachment(
 
     let (filename, bytes) = load_attachment_bytes(&state, &account_id, &email_id, attachment_index).await?;
 
-    // Write to a per-email temp directory so different attachments don't collide
-    let tmp_dir = std::env::temp_dir().join("mail_attachments").join(&email_id);
-    std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
-    let tmp_path = tmp_dir.join(sanitize_attachment_filename(&filename));
-    std::fs::write(&tmp_path, &bytes).map_err(|e| e.to_string())?;
+    // A per-email temp directory so different attachments don't collide
+    let tmp_dir = opened_attachments_dir().join(&email_id);
+    let safe_name = sanitize_attachment_filename(&filename);
+    if is_blocked_for_open(&safe_name, &blocked_list(&state)?) {
+        return Err(format!("\"{}\" can run code when opened. Use Save As… instead.", safe_name));
+    }
+    let tmp_path = place_attachment(&tmp_dir, &safe_name, &bytes)?;
 
     // A missing handler surfaces here as an opaque opener error — name the
     // file so the user knows which one the desktop couldn't open, and that
@@ -3151,6 +3631,31 @@ async fn open_attachment(
         .map_err(|e| format!("No application is registered to open \"{}\" ({}). Use Save As… instead.", filename, e))?;
 
     Ok(())
+}
+
+/// Put an attachment on the clipboard as a file: the copy written for opening, and for a PNG or JPEG the picture too.
+#[tauri::command]
+async fn copy_attachment(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    email_id: String,
+    attachment_index: usize,
+) -> Result<(), String> {
+    let (filename, bytes) = load_attachment_bytes(&state, &account_id, &email_id, attachment_index).await?;
+    let safe_name = sanitize_attachment_filename(&filename);
+    if is_blocked_for_open(&safe_name, &blocked_list(&state)?) {
+        return Err(format!("\"{}\" can run code when opened. Use Save As… instead.", safe_name));
+    }
+    let path = place_attachment(&opened_attachments_dir().join(&email_id), &safe_name, &bytes)?;
+    let lower = safe_name.to_ascii_lowercase();
+    let image = if lower.ends_with(".png") {
+        Some("PNG")
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Some("JFIF")
+    } else {
+        None
+    };
+    file_clipboard::copy_file(&path, image.map(|f| (f, bytes.as_slice())))
 }
 
 /// Open a draft's attachment with the system default app. Draft attachments
@@ -3213,6 +3718,55 @@ async fn save_attachment(
     Ok(())
 }
 
+/// An attachment's bytes for the in-app preview, as a raw buffer. Types that can run code are refused.
+#[tauri::command]
+async fn attachment_content(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    email_id: String,
+    attachment_index: usize,
+) -> Result<tauri::ipc::Response, String> {
+    let (filename, bytes) = load_attachment_bytes(&state, &account_id, &email_id, attachment_index).await?;
+    if is_blocked_for_open(&sanitize_attachment_filename(&filename), &blocked_list(&state)?) {
+        return Err(format!("\"{filename}\" can run code when opened. Use Save As… instead."));
+    }
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// Save every attachment of a message into `dir`, each under its own name with a number added where one is taken.
+/// Types that can run code are left out. Returns how many were saved.
+#[tauri::command]
+async fn save_all_attachments(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    email_id: String,
+    dir: String,
+) -> Result<usize, String> {
+    let (_, raw) = load_attachment_bytes(&state, &account_id, &email_id, ALL_ATTACHMENTS).await?;
+    let blocked = blocked_list(&state)?;
+    let raw = String::from_utf8_lossy(&raw).into_owned();
+    let dir = std::path::Path::new(&dir);
+    let mut saved = 0;
+    for (name, bytes) in (0..).map_while(|i| imap_client::extract_attachment_bytes(&raw, i)) {
+        let safe = sanitize_attachment_filename(&name);
+        if is_blocked_for_open(&safe, &blocked) {
+            continue;
+        }
+        let (stem, ext) = match safe.rsplit_once('.') {
+            Some((s, e)) => (s.to_string(), format!(".{e}")),
+            None => (safe.clone(), String::new()),
+        };
+        let path = (1..)
+            .map(|n| dir.join(if n == 1 { safe.clone() } else { format!("{stem} ({n}){ext}") }))
+            .find(|p| !p.exists())
+            .expect("an unused name exists");
+        std::fs::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        mark_from_internet(&path);
+        saved += 1;
+    }
+    Ok(saved)
+}
+
 // ── Calendar invitations (.ics attachments) ─────────────
 
 /// A calendar invitation parsed out of an `.ics` attachment, shown in the
@@ -3241,6 +3795,16 @@ pub struct CalendarInvite {
     pub source_tzid: Option<String>,
     /// Attachment filename, so the preview can offer "Save As…" under it.
     pub filename: String,
+    /// Why this event cannot be imported (no readable start), or None.
+    pub problem: Option<String>,
+    /// The file also changes single occurrences of this series; those changes are not imported.
+    pub has_changed_occurrences: bool,
+    /// The occurrence this invitation changes or cancels, when it is about one occurrence of a series.
+    pub recurrence_id: Option<String>,
+    /// The invitation's SEQUENCE, kept with the meeting so a later answer echoes it.
+    pub sequence: u32,
+    /// The invitation's DTSTAMP, which orders two copies of one SEQUENCE.
+    pub dtstamp: Option<String>,
 }
 
 /// Read the iTIP `METHOD` property from raw iCalendar text.
@@ -3265,13 +3829,14 @@ fn ical_sequence(ical: &str) -> u32 {
     0
 }
 
-fn invite_attendee(name: &str, email: &str, role: &str) -> EventAttendee {
+fn invite_attendee(name: &str, email: &str, role: &str, status: Option<&str>) -> EventAttendee {
     EventAttendee {
         name: if name.is_empty() { email.to_string() } else { name.to_string() },
         email: email.to_string(),
         initials: make_initials(name, email),
         color: make_avatar_color(email),
         role: role.to_string(),
+        status: status.map(|s| caldav_client::ical_partstat(s).to_string()),
     }
 }
 
@@ -3279,29 +3844,117 @@ fn invite_attendee(name: &str, email: &str, role: &str) -> EventAttendee {
 fn build_calendar_invite(ical: &str, filename: String) -> Result<CalendarInvite, String> {
     let event = caldav_client::parse_ical_event_public(ical, "", "")
         .ok_or("This attachment has no readable calendar event in it.")?;
+    Ok(invite_from_event(event, ical_method(ical), filename))
+}
+
+/// Largest iCalendar file read for import: 5 MB.
+const MAX_CALENDAR_FILE_BYTES: usize = 5 * 1024 * 1024;
+
+/// Every event in an iCalendar file, for the import list; errors are the codes
+/// "too-large", "unreadable" and "no-events", which the frontend words. Changes to single
+/// occurrences (RECURRENCE-ID) of a series in the same file are folded into
+/// that series and flagged; a lone one is listed as its own event.
+fn build_calendar_invites(ical: &str, filename: &str) -> Result<Vec<CalendarInvite>, String> {
+    let method = ical_method(ical);
+    let events = caldav_client::parse_ical_events(ical, "", "");
+    if events.is_empty() {
+        return Err("no-events".into());
+    }
+    let masters: std::collections::HashSet<String> = events.iter()
+        .filter(|e| e.recurrence_id.is_none()).map(|e| e.uid.clone()).collect();
+    let changed: std::collections::HashSet<String> = events.iter()
+        .filter(|e| e.recurrence_id.is_some() && masters.contains(&e.uid)).map(|e| e.uid.clone()).collect();
+    Ok(events.into_iter()
+        .filter(|e| e.recurrence_id.is_none() || !masters.contains(&e.uid))
+        .map(|e| {
+            let has_changes = changed.contains(&e.uid);
+            let mut invite = invite_from_event(e, method.clone(), filename.to_string());
+            invite.has_changed_occurrences = has_changes;
+            invite
+        })
+        .collect())
+}
+
+fn invite_from_event(event: caldav_client::ParsedEvent, method: String, filename: String) -> CalendarInvite {
+    let readable = |t: &str| chrono::NaiveDateTime::parse_from_str(t.trim_end_matches('Z'), "%Y-%m-%dT%H:%M:%S").is_ok();
+    let problem = if !readable(&event.dtstart) {
+        Some("No readable start time".to_string())
+    } else if !readable(&event.dtend) {
+        Some("No readable end time".to_string())
+    } else {
+        None
+    };
 
     let mut recurrence = event.rrule.as_deref().and_then(parse_rrule_to_recurrence);
     if let (Some(rec), Some(exdates)) = (recurrence.as_mut(), event.exdates.clone()) {
         if !exdates.is_empty() { rec.exdates = Some(exdates); }
     }
 
-    Ok(CalendarInvite {
+    CalendarInvite {
         uid: event.uid,
-        method: ical_method(ical),
+        method,
         title: event.summary,
         start: event.dtstart,
         end: event.dtend,
         is_all_day: event.is_all_day,
         location: event.location,
         description: event.description,
-        organizer: event.organizer.as_ref().map(|(name, email)| invite_attendee(name, email, "required")),
+        organizer: event.organizer.as_ref().map(|(name, email)| invite_attendee(name, email, "required", None)),
         attendees: event.attendees.iter()
-            .map(|(name, email, role)| invite_attendee(name, email, role))
+            .map(|(name, email, role, partstat)| invite_attendee(name, email, role, Some(partstat)))
             .collect(),
         recurrence,
         alert_minutes: event.alert_minutes,
         source_tzid: event.source_tzid,
         filename,
+        problem,
+        has_changed_occurrences: false,
+        recurrence_id: event.recurrence_id,
+        sequence: event.sequence,
+        dtstamp: event.dtstamp,
+    }
+}
+
+/// Read an iCalendar file chosen by the user (file picker, drag and drop or
+/// the file association) for the import list. Read as text only; nothing is
+/// written and nothing is fetched.
+#[tauri::command]
+async fn read_calendar_file(path: String) -> Result<Vec<CalendarInvite>, String> {
+    let meta = std::fs::metadata(&path).map_err(|_| "unreadable".to_string())?;
+    if meta.len() as usize > MAX_CALENDAR_FILE_BYTES {
+        return Err("too-large".into());
+    }
+    let bytes = std::fs::read(&path).map_err(|_| "unreadable".to_string())?;
+    let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    build_calendar_invites(&String::from_utf8_lossy(&bytes), &name)
+}
+
+/// Every event in an `.ics` attachment, for the import list.
+#[tauri::command]
+async fn read_calendar_attachment(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    email_id: String,
+    attachment_index: usize,
+) -> Result<Vec<CalendarInvite>, String> {
+    let (filename, bytes) = load_attachment_bytes(&state, &account_id, &email_id, attachment_index).await?;
+    if bytes.len() > MAX_CALENDAR_FILE_BYTES {
+        return Err("too-large".into());
+    }
+    build_calendar_invites(&String::from_utf8_lossy(&bytes), &filename)
+}
+
+/// The iCalendar file named on the command line when the app was started by
+/// opening one (the .ics file association), if any.
+#[tauri::command]
+fn launch_calendar_file() -> Option<String> {
+    calendar_file_arg(std::env::args().skip(1))
+}
+
+/// The first argument that names an existing .ics file.
+fn calendar_file_arg(args: impl Iterator<Item = String>) -> Option<String> {
+    args.into_iter().find(|a| {
+        a.to_lowercase().ends_with(".ics") && std::path::Path::new(a).is_file()
     })
 }
 
@@ -3320,6 +3973,79 @@ async fn preview_calendar_attachment(
     build_calendar_invite(&String::from_utf8_lossy(&bytes), filename)
 }
 
+/// Inbox messages of the account already looked at for a meeting request to file.
+#[tauri::command]
+fn filed_meeting_requests(state: tauri::State<'_, AppState>, account_id: String) -> Result<Vec<String>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare("SELECT email_id FROM filed_meeting_requests WHERE account_id = ?1").map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(rusqlite::params![account_id], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+    Ok(rows.filter_map(|r| r.ok()).collect())
+}
+
+/// Record messages as looked at, so a meeting removed or declined later is not filed again.
+#[tauri::command]
+fn mark_meeting_requests_filed(state: tauri::State<'_, AppState>, account_id: String, email_ids: Vec<String>) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    for id in email_ids {
+        conn.execute("INSERT OR IGNORE INTO filed_meeting_requests (account_id, email_id) VALUES (?1, ?2)",
+                     rusqlite::params![account_id, id]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SenderSignatureInputs {
+    /// The stored messages the signature is learned from, newest first.
+    basis: String,
+    /// The tail learned from exactly these messages, when one is stored.
+    cached: Option<String>,
+    /// Their bodies, given only when the tail has to be learned again.
+    bodies: Vec<String>,
+}
+
+/// What a sender's signature is learned from: their newest stored messages with a body. The tail
+/// stored for the same messages comes back instead of the bodies.
+#[tauri::command]
+fn sender_signature_inputs(state: tauri::State<'_, AppState>, address: String) -> Result<SenderSignatureInputs, String> {
+    let address = address.trim().to_lowercase();
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, body FROM emails WHERE lower(from_email) = ?1 AND body != ''
+               AND folder NOT IN ('drafts', 'deleted', 'junk')
+             ORDER BY date DESC LIMIT 10",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows: Vec<(String, String)> = stmt
+        .query_map(rusqlite::params![address], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(|e| e.to_string())?
+        .filter_map(|r| r.ok())
+        .collect();
+    let basis = rows.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(",");
+    let cached: Option<String> = conn
+        .query_row(
+            "SELECT tail FROM sender_signatures WHERE address = ?1 AND basis = ?2",
+            rusqlite::params![address, basis],
+            |r| r.get(0),
+        )
+        .ok();
+    let bodies = if cached.is_some() { Vec::new() } else { rows.into_iter().map(|(_, b)| b).collect() };
+    Ok(SenderSignatureInputs { basis, cached, bodies })
+}
+
+/// Keep the tail learned for a sender from the messages named by `basis`.
+#[tauri::command]
+fn store_sender_signature(state: tauri::State<'_, AppState>, address: String, basis: String, tail: String) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT OR REPLACE INTO sender_signatures (address, basis, tail) VALUES (?1, ?2, ?3)",
+        rusqlite::params![address.trim().to_lowercase(), basis, tail],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// RSVP to a meeting invitation: mail the organiser an iTIP reply.
 ///
 /// `response` is "accepted", "declined" or "tentative". Returns the address
@@ -3335,18 +4061,85 @@ async fn respond_to_calendar_invite(
     attachment_index: usize,
     response: String,
 ) -> Result<String, String> {
-    let (partstat, verb) = match response.to_lowercase().as_str() {
-        "accepted" => ("ACCEPTED", "Accepted"),
-        "declined" => ("DECLINED", "Declined"),
-        "tentative" => ("TENTATIVE", "Tentatively accepted"),
-        other => return Err(format!("Unknown response \"{}\"", other)),
-    };
+    let (partstat, verb) = rsvp_words(&response)?;
 
     let (_filename, bytes) = load_attachment_bytes(&state, &account_id, &email_id, attachment_index).await?;
     let ical = String::from_utf8_lossy(&bytes).to_string();
 
     let event = caldav_client::parse_ical_event_public(&ical, "", "")
         .ok_or("This attachment has no readable calendar event in it.")?;
+    send_rsvp(&state, &account_id, &event, ical_sequence(&ical), partstat, verb).await
+}
+
+/// Change the user's answer to a meeting already in the calendar: mail the
+/// organiser an iTIP reply. The caller saves the new answer on the event.
+/// Sends only when called — the confirmation is the user pressing the button.
+#[tauri::command]
+async fn respond_to_calendar_event(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    event_id: String,
+    response: String,
+) -> Result<String, String> {
+    let (partstat, verb) = rsvp_words(&response)?;
+    let (event, sequence) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let view = login::view_of(&conn, &account_id).map_err(|e| e.to_string())?;
+        let event = query_events(&conn, &view).into_iter().find(|e| e.id == event_id)
+            .ok_or("The event is no longer in the calendar.")?;
+        // The answer echoes the meeting's SEQUENCE, or the organiser takes it for one to an older version.
+        let sequence: i64 = conn.query_row(
+            "SELECT sequence FROM calendar_events WHERE id = ?1",
+            rusqlite::params![event_id], |r| r.get(0),
+        ).unwrap_or(0);
+        (event, sequence.max(0) as u32)
+    };
+    let organizer = event.organizer.as_ref().ok_or("This event names no organiser to reply to.")?;
+    let parsed = caldav_client::ParsedEvent {
+        uid: event.uid.clone().unwrap_or_else(|| event.id.clone()),
+        summary: event.title.clone(),
+        dtstart: event.start.clone(),
+        dtend: event.end.clone(),
+        location: None,
+        description: None,
+        is_all_day: event.is_all_day,
+        organizer: Some((organizer.name.clone(), organizer.email.clone())),
+        attendees: event.attendees.clone().unwrap_or_default().iter()
+            .map(|a| (a.name.clone(), a.email.clone(), a.role.clone(), a.status.clone().unwrap_or_default()))
+            .collect(),
+        rrule: None,
+        exdates: None,
+        alert_minutes: None,
+        source_tzid: None,
+        dtstamp: None,
+        recurrence_id: None,
+        sequence,
+        resource_url: String::new(),
+        etag: String::new(),
+    };
+    send_rsvp(&state, &account_id, &parsed, sequence, partstat, verb).await
+}
+
+fn rsvp_words(response: &str) -> Result<(&'static str, &'static str), String> {
+    match response.to_lowercase().as_str() {
+        "accepted" => Ok(("ACCEPTED", "Accepted")),
+        "declined" => Ok(("DECLINED", "Declined")),
+        "tentative" => Ok(("TENTATIVE", "Tentatively accepted")),
+        other => Err(format!("Unknown response \"{}\"", other)),
+    }
+}
+
+/// Mail `event`'s organiser an iTIP REPLY with `partstat` from the account's
+/// address. Returns the organiser's address.
+async fn send_rsvp(
+    state: &tauri::State<'_, AppState>,
+    account_id: &str,
+    event: &caldav_client::ParsedEvent,
+    sequence: u32,
+    partstat: &str,
+    verb: &str,
+) -> Result<String, String> {
+    let email_id = &event.uid;
     let (_organizer_name, organizer_email) = event.organizer.clone()
         .ok_or("This invitation names no organiser to reply to.")?;
 
@@ -3369,7 +4162,7 @@ async fn respond_to_calendar_invite(
     // Prefer the ATTENDEE entry the organiser addressed to us: replying under
     // the exact address and CN they invited is what lets their calendar match
     // the answer to the right row.
-    let mine = event.attendees.iter().find(|(_, email, _)| {
+    let mine = event.attendees.iter().find(|(_, email, _, _)| {
         email.eq_ignore_ascii_case(&my_email) || (!my_alias.is_empty() && email.eq_ignore_ascii_case(&my_alias))
     });
     if mine.is_none() {
@@ -3379,17 +4172,17 @@ async fn respond_to_calendar_invite(
         );
     }
     let (reply_name, reply_email) = match mine {
-        Some((name, email, _)) => (name.clone(), email.clone()),
+        Some((name, email, _, _)) => (name.clone(), email.clone()),
         None => (my_name.clone(), my_email.clone()),
     };
 
     let reply_ics = caldav_client::build_imip_reply(
-        &event, ical_sequence(&ical), &reply_name, &reply_email, partstat,
+        event, sequence, &reply_name, &reply_email, partstat,
     );
     let subject = format!("{}: {}", verb, event.summary);
     let html_body = format!(
         "<p>{} <strong>{}</strong>.</p>",
-        verb.to_lowercase(), event.summary
+        verb, event.summary.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
     );
 
     smtp_client::send_invitation_reply(
@@ -3398,7 +4191,7 @@ async fn respond_to_calendar_invite(
     .await
     .map_err(|e| format!("Couldn't send the reply: {:#}", e))?;
 
-    log::info!("RSVP [{}]: {} sent to {}", email_id, partstat, organizer_email);
+    log::info!("RSVP [{}]: {} sent", email_id, partstat);
     Ok(organizer_email)
 }
 
@@ -3413,6 +4206,237 @@ async fn send_email(
 ) -> Result<(), String> {
     let seq = state.next_seq();
     mail_service::send_email(&state.db, &app, seq, &account_id, &email).await
+}
+
+/// A message in the local Outbox: queued, being sent, or failed.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OutboxEntry {
+    id: String,
+    to: Vec<String>,
+    cc: Vec<String>,
+    bcc: Vec<String>,
+    subject: String,
+    body_html: String,
+    attachments: Vec<smtp_client::AttachmentInfo>,
+    /// 'pending', 'sending' or 'failed'.
+    status: String,
+    error: Option<String>,
+    created_at: String,
+    reply_to_email_id: Option<String>,
+}
+
+/// The account's Outbox: every message not yet accepted by the server, oldest first.
+#[tauri::command]
+fn list_outbox(state: tauri::State<'_, AppState>, account_id: String) -> Result<Vec<OutboxEntry>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare(
+        "SELECT id, to_addrs, cc_addrs, bcc_addrs, subject, body_html, attachments, status, error, created_at, reply_to_email_id
+         FROM outbox_queue WHERE account_id = ?1 AND status IN ('pending', 'sending', 'failed') ORDER BY created_at",
+    ).map_err(|e| e.to_string())?;
+    let json = |s: String| serde_json::from_str(&s).unwrap_or_default();
+    let rows = stmt.query_map(rusqlite::params![account_id], |r| {
+        Ok(OutboxEntry {
+            id: r.get(0)?,
+            to: json(r.get(1)?),
+            cc: json(r.get(2)?),
+            bcc: json(r.get(3)?),
+            subject: r.get(4)?,
+            body_html: r.get(5)?,
+            attachments: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
+            status: r.get(7)?,
+            error: r.get(8)?,
+            created_at: r.get(9)?,
+            reply_to_email_id: r.get(10)?,
+        })
+    }).map_err(|e| e.to_string())?;
+    Ok(rows.filter_map(|r| r.ok()).collect())
+}
+
+/// Put a failed Outbox message back in the queue with a fresh retry window.
+#[tauri::command]
+fn retry_outbox_message(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE outbox_queue SET status = 'pending', error = NULL, first_failed_at = NULL WHERE id = ?1 AND status = 'failed'",
+        rusqlite::params![id],
+    ).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Remove a message from the Outbox. `keep_files` leaves its attachment copies
+/// for a composer that reopens the message to edit it.
+#[tauri::command]
+fn delete_outbox_message(state: tauri::State<'_, AppState>, id: String, keep_files: bool) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let removed = conn.execute("DELETE FROM outbox_queue WHERE id = ?1 AND status != 'sending'", rusqlite::params![id])
+        .map_err(|e| e.to_string())?;
+    if removed == 0 {
+        return Err("The message is being sent".into());
+    }
+    if !keep_files {
+        smtp_client::remove_spool(&state.storage_dir, &id);
+    }
+    Ok(())
+}
+
+/// Queue a message in the Outbox to be sent once `delay_secs` have passed, by
+/// the flush that follows. Returns its Outbox id.
+#[tauri::command]
+fn queue_delayed_email(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    email: smtp_client::OutboundEmail,
+    delay_secs: i64,
+) -> Result<String, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let from_email: String = conn
+        .query_row("SELECT email FROM accounts WHERE id = ?1", rusqlite::params![account_id], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let (id, _, _) = smtp_client::queue_email(&conn, &state.storage_dir, &account_id, &email, &from_email)
+        .map_err(|e| e.to_string())?;
+    let due = (chrono::Utc::now() + chrono::Duration::seconds(delay_secs)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    conn.execute("UPDATE outbox_queue SET send_after = ?2 WHERE id = ?1", rusqlite::params![id, due])
+        .map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+/// Make a delayed Outbox message due `delay_secs` from now (0: the next flush sends it).
+#[tauri::command]
+fn reschedule_outbox_message(state: tauri::State<'_, AppState>, id: String, delay_secs: i64) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let due = (chrono::Utc::now() + chrono::Duration::seconds(delay_secs)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    conn.execute("UPDATE outbox_queue SET send_after = ?2 WHERE id = ?1", rusqlite::params![id, due])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Watch the Inbox of the account's login over IMAP IDLE; a no-op while a watch runs.
+#[tauri::command]
+async fn watch_inbox(app: tauri::AppHandle, account_id: String) -> Result<(), String> {
+    inbox_idle::watch(&app, &account_id)
+}
+
+/// Leave the mailing list a message came from, by its List-Unsubscribe header:
+/// the One-Click POST when offered over HTTPS (RFC 8058), else a message to its
+/// mailto: target (RFC 2369). Returns the web address to open in the browser
+/// when the list offers only that.
+#[tauri::command]
+async fn unsubscribe(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    email_id: String,
+) -> Result<Option<String>, String> {
+    let (header, one_click): (String, bool) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT list_unsubscribe, list_unsubscribe_post FROM emails WHERE id = ?1",
+            rusqlite::params![email_id],
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
+        )
+        .map_err(|e| e.to_string())?
+    };
+    let targets = imap_client::unsubscribe_targets(&header);
+    let scheme_is = |t: &String, s: &str| t.get(..s.len()).is_some_and(|p| p.eq_ignore_ascii_case(s));
+    let https = targets.iter().find(|t| scheme_is(t, "https:"));
+
+    if let (true, Some(url)) = (one_click, https) {
+        // No cookies and no credentials go with it (RFC 8058 §3.1).
+        let posted = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .user_agent(identity::http_user_agent())
+            .build()
+            .map_err(|e| e.to_string())?
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body("List-Unsubscribe=One-Click")
+            .send()
+            .await;
+        match posted {
+            Ok(r) if r.status().is_success() => return Ok(None),
+            Ok(r) => log::warn!("unsubscribe [{}]: one-click POST answered {}", email_id, r.status()),
+            Err(e) => log::warn!("unsubscribe [{}]: one-click POST failed: {}", email_id, e),
+        }
+    }
+
+    if let Some(mailto) = targets.iter().find(|t| scheme_is(t, "mailto:")) {
+        let parsed = url::Url::parse(mailto).map_err(|e| e.to_string())?;
+        let address = percent_decode(parsed.path());
+        let param = |name: &str| parsed.query_pairs().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.into_owned());
+        let body = param("body").unwrap_or_else(|| "unsubscribe".into());
+        let email = smtp_client::OutboundEmail {
+            to: vec![address],
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: param("subject").unwrap_or_else(|| "unsubscribe".into()),
+            body_html: body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"),
+            attachments: Vec::new(),
+            reply_to_email_id: None,
+            in_reply_to: String::new(),
+            references: String::new(),
+        };
+        let seq = state.next_seq();
+        mail_service::send_email(&state.db, &app, seq, &account_id, &email).await?;
+        return Ok(None);
+    }
+
+    targets
+        .iter()
+        .find(|t| scheme_is(t, "https:") || scheme_is(t, "http:"))
+        .cloned()
+        .map(Some)
+        .ok_or_else(|| "The message names no way to unsubscribe".to_string())
+}
+
+/// Who an unsubscribe for the message reaches, for the question asked first:
+/// the web host the One-Click POST or page goes to, or the mailto address.
+#[tauri::command]
+fn unsubscribe_target(state: tauri::State<'_, AppState>, email_id: String) -> Result<String, String> {
+    let (header, one_click): (String, bool) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT list_unsubscribe, list_unsubscribe_post FROM emails WHERE id = ?1",
+            rusqlite::params![email_id],
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
+        )
+        .map_err(|e| e.to_string())?
+    };
+    let targets = imap_client::unsubscribe_targets(&header);
+    let scheme_is = |t: &String, s: &str| t.get(..s.len()).is_some_and(|p| p.eq_ignore_ascii_case(s));
+    let host = |t: &String| url::Url::parse(t).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_else(|| t.clone());
+    if let (true, Some(https)) = (one_click, targets.iter().find(|t| scheme_is(t, "https:"))) {
+        return Ok(host(https));
+    }
+    if let Some(mailto) = targets.iter().find(|t| scheme_is(t, "mailto:")) {
+        let address = mailto[7..].split('?').next().unwrap_or_default();
+        return Ok(percent_decode(address));
+    }
+    targets
+        .iter()
+        .find(|t| scheme_is(t, "https:") || scheme_is(t, "http:"))
+        .map(host)
+        .ok_or_else(|| "The message names no way to unsubscribe".to_string())
+}
+
+/// `%XX` escapes decoded; anything malformed is kept as written.
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Flush the outbox queue (retry pending sends).
@@ -3448,10 +4472,11 @@ async fn flush_outbox(
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn.prepare(
             "SELECT id, to_addrs, cc_addrs, bcc_addrs, subject, body_html, attachments, message_id, reply_to_email_id
-             FROM outbox_queue WHERE account_id = ?1 AND status = 'pending' ORDER BY created_at"
+             FROM outbox_queue WHERE account_id = ?1 AND status = 'pending'
+               AND (send_after IS NULL OR send_after <= ?2) ORDER BY created_at"
         ).map_err(|e| e.to_string())?;
         let out = stmt
-            .query_map(rusqlite::params![account_id], |row| {
+            .query_map(rusqlite::params![account_id, chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?))
             })
             .map_err(|e| e.to_string())?
@@ -3472,14 +4497,19 @@ async fn flush_outbox(
             body_html,
             attachments: serde_json::from_str(&att_json).unwrap_or_default(),
             reply_to_email_id: reply_to.clone(),
+            in_reply_to: String::new(),
+            references: String::new(),
         };
 
         // Mark as sending before the SMTP call so a crash here is recoverable
         // via reconcile_sending on the next flush.
-        {
+        // Claiming only a row still pending keeps two overlapping flushes from sending it twice.
+        let email = {
             let conn = state.db.lock().map_err(|e| e.to_string())?;
-            conn.execute("UPDATE outbox_queue SET status = 'sending' WHERE id = ?1", rusqlite::params![id]).ok();
-        }
+            let claimed = conn.execute("UPDATE outbox_queue SET status = 'sending' WHERE id = ?1 AND status = 'pending'", rusqlite::params![id]).unwrap_or(0);
+            if claimed == 0 { continue; }
+            smtp_client::with_thread_headers(&conn, &email)
+        };
 
         let mid = if message_id.is_empty() { None } else { Some(message_id.as_str()) };
         match smtp_client::send_email(&settings, &from_email, &from_name, &email, mid).await {
@@ -3492,6 +4522,7 @@ async fn flush_outbox(
                 // path used to omit it, leaving no Sent copy on non-Proton
                 // accounts after a retry-after-failure.
                 mail_service::save_to_sent(&settings, &account_id, &raw).await;
+                mail_service::list_sent_locally(&state.db, &account_id, &from_name, &from_email, &message_id, &email);
                 smtp_client::remove_spool(&storage_dir, &id);
                 if let Some(reply_id) = reply_to.as_deref() {
                     mail_service::mark_original_replied(&state.db, &app, &account_id, reply_id).await;
@@ -3502,18 +4533,20 @@ async fn flush_outbox(
             Err(e) => {
                 let detail = format!("{:#}", e);
                 log::error!("Outbox retry failed for account {} queue entry {}: {}", account_id, id, detail);
-                let outcome = mail_service::note_send_failure(&state.db, &storage_dir, &account_id, &id, &detail).await;
+                let outcome = mail_service::note_send_failure(&state.db, &id, &detail).await;
                 let (transient, msg) = match outcome {
                     mail_service::FailureOutcome::Retrying =>
                         (true, format!("Sending delayed, will keep trying: {}", detail)),
-                    mail_service::FailureOutcome::MovedToDrafts =>
-                        (false, format!("Couldn't send — moved to Drafts: {}", detail)),
+                    mail_service::FailureOutcome::Failed =>
+                        (false, format!("Couldn't send — kept in the Outbox: {}", detail)),
                 };
                 let seq = state.next_seq();
                 events::emit_mail_send_failed(&app, &account_id, &msg, transient, &subject, seq);
             }
         }
     }
+
+    retry_invitations(&app, &state.db, &account_id, &settings).await;
 
     Ok(sent_count)
 }
@@ -3552,6 +4585,76 @@ async fn test_smtp_connection(settings: sync_state::MailServerSettings) -> Resul
             log::error!("SMTP connection test failed for server {}:{}: {:#}", settings.smtp_server, settings.smtp_port, e);
             format!("SMTP connection failed: {:#}", e)
         })
+}
+
+#[tauri::command]
+fn google_sign_in_available() -> bool {
+    google_oauth::is_configured()
+}
+
+/// Sign in to Google in the browser; returns the value for the password fields.
+#[tauri::command]
+async fn google_sign_in(app: tauri::AppHandle, login_hint: String) -> Result<String, String> {
+    use tauri_plugin_opener::OpenerExt;
+    google_oauth::sign_in(&login_hint, |url| {
+        app.opener().open_url(url, None::<&str>).map_err(|e| anyhow::anyhow!("Could not open the browser: {}", e))
+    })
+    .await
+    .map_err(|e| format!("{:#}", e))
+}
+
+/// The calendars on a CalDAV server, found through its calendar-home-set, for
+/// the setup picker. Nothing is stored.
+#[tauri::command]
+async fn list_caldav_calendars(url: String, username: String, password: String) -> Result<Vec<caldav_client::CalendarInfo>, String> {
+    caldav_client::discover_calendars(&normalize_url(&url), &username, &password)
+        .await
+        .map(|(_, calendars, _)| calendars.into_iter().filter(|c| c.holds("VEVENT")).collect())
+        .map_err(|e| {
+            log::error!("CalDAV calendar discovery failed for {}: {:#}", url, e);
+            format!("CalDAV discovery failed: {:#}", e)
+        })
+}
+
+/// The calendar and contacts addresses of the server at `server`, found with one login. Contacts only that host.
+#[tauri::command]
+async fn discover_dav_services(server: String, username: String, password: String) -> Result<dav_discovery::Discovery, String> {
+    let url = dav_discovery::parse_server(&server)?;
+    let auth = google_oauth::dav_authorisation(url.as_str(), &username, &password).await.map_err(|e| format!("{e:#}"))?;
+    let transport = dav_discovery::Http::new(auth)?;
+    Ok(dav_discovery::discover(&transport, &url).await)
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+struct CalendarChoice {
+    url: String,
+    display_name: String,
+    color: String,
+    visible: bool,
+}
+
+/// Record which server calendars the user picked. The sync keeps the visible
+/// flag, so unpicked calendars stay hidden.
+#[tauri::command]
+fn set_caldav_calendar_choice(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    calendars: Vec<CalendarChoice>,
+) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let lg = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
+    for c in &calendars {
+        // The 'refetch' ctag, not '': sync_calendars deletes empty-ctag rows without events as phantoms.
+        conn.execute(
+            "INSERT INTO caldav_collection_state (account_id, collection_url, ctag, display_name, color, visible, calendar_group)
+             VALUES (?1, ?2, 'refetch', ?3, ?4, ?5, 'my')
+             ON CONFLICT(account_id, collection_url) DO UPDATE SET visible = excluded.visible",
+            rusqlite::params![lg.as_str(), c.url, c.display_name, c.color, c.visible as i32],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -3629,7 +4732,7 @@ async fn sync_calendars(
 
     // Discover calendars
     let caldav_url = normalize_url(&dav_settings.url);
-    let (home_set_url, calendars, default_cal_url) = caldav_client::discover_calendars(
+    let (_home_set_url, calendars, default_cal_url) = caldav_client::discover_calendars(
         &caldav_url, &dav_settings.username, &dav_settings.password,
     )
     .await
@@ -3637,6 +4740,8 @@ async fn sync_calendars(
         log::error!("CalDAV discovery failed for account {}: {}", account_id, e);
         format!("CalDAV discovery failed: {:#}", e)
     })?;
+    // A task list that holds no events belongs to the Tasks view, not the calendar.
+    let calendars: Vec<_> = calendars.into_iter().filter(|c| c.holds("VEVENT")).collect();
 
     // ── Clean up phantom collection rows ──────────────────────────────────
     // These are http-URL rows with empty ctag that were created by a previous MKCALENDAR
@@ -3658,156 +4763,22 @@ async fn sync_calendars(
         ).ok();
     }
 
-    // ── Push local-only collections to the server ─────────────────────────
-    // Local collections have placeholder URLs (not http/https).
-    // For each one, check if the server already has a matching name; if not, create it.
-    // Then update the local collection_url and push all local events.
+    // ── Local calendars are never pushed ──────────────────────────────────
+    // With CalDAV the server's calendars are the account's calendars. A local
+    // calendar stays only while it still holds events.
     {
-        let local_collections: Vec<(String, String, String)> = {
-            let conn = state.db.lock().map_err(|e| e.to_string())?;
-            let mut stmt = conn.prepare(
-                "SELECT collection_url, display_name, color FROM caldav_collection_state
-                 WHERE account_id = ?1 AND collection_url NOT LIKE 'http%'"
-            ).map_err(|e| e.to_string())?;
-            let results: Vec<(String, String, String)> = stmt.query_map(rusqlite::params![account_id], |row| {
-                Ok((row.get::<_,String>(0)?, row.get::<_,String>(1)?, row.get::<_,String>(2)?))
-            })
-            .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
-            results
-        };
-
-        for (local_url, display_name, color) in local_collections {
-            // Check if server already has a calendar with the same name (case-insensitive)
-            let server_match = calendars.iter().find(|c| {
-                c.display_name.to_lowercase() == display_name.to_lowercase()
-            });
-
-            let real_url = match server_match {
-                Some(c) => {
-                    log::info!("CalDAV: local collection \"{}\" matched server calendar {}", display_name, c.url);
-                    c.url.clone()
-                }
-                None => {
-                    // Create it on the server
-                    match caldav_client::create_calendar(
-                        &home_set_url, &display_name, &color,
-                        &dav_settings.username, &dav_settings.password,
-                    ).await {
-                        Ok(_) => {
-                            // Servers typically assign their own canonical URL regardless of
-                            // the path we chose (e.g. /caldav/Y2FsOi8vMC82MQ/ instead of
-                            // /caldav/personal/).  Re-list the home-set to find the real URL.
-                            match caldav_client::list_calendar_collections(
-                                &home_set_url, &dav_settings.username, &dav_settings.password,
-                            ).await {
-                                Ok(refreshed) => {
-                                    match refreshed.into_iter().find(|c| {
-                                        c.display_name.to_lowercase() == display_name.to_lowercase()
-                                    }) {
-                                        Some(c) => {
-                                            log::info!("CalDAV: created calendar \"{}\" — canonical URL = {}", display_name, c.url);
-                                            c.url
-                                        }
-                                        None => {
-                                            log::warn!("CalDAV: created \"{}\" but could not find it in re-discovery — skipping", display_name);
-                                            continue;
-                                        }
-                                    }
-                                }
-                                Err(e) => {
-                                    log::warn!("CalDAV: post-create re-discovery failed: {} — skipping", e);
-                                    continue;
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            log::warn!("CalDAV: could not create calendar \"{}\": {} — keeping local", display_name, e);
-                            continue;
-                        }
-                    }
-                }
-            };
-
-            // Re-home events/resource-state to the server URL, then delete the local
-            // placeholder row.  Server wins on any collision — the regular sync loop
-            // below will upsert the server row with authoritative ctag/color/name.
-            {
-                let conn = state.db.lock().map_err(|e| e.to_string())?;
-                conn.execute(
-                    "UPDATE calendar_events SET calendar_id = ?2 WHERE account_id = ?1 AND calendar_id = ?3",
-                    rusqlite::params![account_id, real_url, local_url],
-                ).ok();
-                conn.execute(
-                    "UPDATE caldav_resource_state SET collection_url = ?2, resource_url = REPLACE(resource_url, 'local://', ?2)
-                     WHERE account_id = ?1 AND collection_url = ?3",
-                    rusqlite::params![account_id, real_url, local_url],
-                ).ok();
-                // DELETE instead of UPDATE — avoids unique-constraint conflict when the
-                // server row already exists.  The server row is authoritative.
-                conn.execute(
-                    "DELETE FROM caldav_collection_state WHERE account_id = ?1 AND collection_url = ?2",
-                    rusqlite::params![account_id, local_url],
-                ).ok();
-            } // conn dropped here
-
-            // Query events to push — separate scope so conn is freed before the for loop's .await
-            let events_to_push: Vec<(String, String, String, String, Option<String>, Option<String>, bool)> = {
-                let conn = state.db.lock().map_err(|e| e.to_string())?;
-                let mut stmt = conn.prepare(
-                    "SELECT e.id, e.title, e.start, e.end, e.location, e.description, e.is_all_day
-                     FROM calendar_events e
-                     WHERE e.account_id = ?1 AND e.calendar_id = ?2"
-                ).map_err(|e| e.to_string())?;
-                let results: Vec<(String, String, String, String, Option<String>, Option<String>, bool)> = stmt.query_map(rusqlite::params![account_id, real_url], |row| {
-                    Ok((
-                        row.get::<_,String>(0)?, row.get::<_,String>(1)?,
-                        row.get::<_,String>(2)?, row.get::<_,String>(3)?,
-                        row.get::<_,Option<String>>(4)?, row.get::<_,Option<String>>(5)?,
-                        row.get::<_,bool>(6)?,
-                    ))
-                })
-                .map_err(|e| e.to_string())?
-                .filter_map(|r| r.ok())
-                .collect();
-                results
-            }; // conn dropped here
-
-            for (eid, title, start, end, location, description, is_all_day) in events_to_push {
-                let parsed = caldav_client::ParsedEvent {
-                    uid: eid.clone(),
-                    summary: title,
-                    dtstart: start,
-                    dtend: end,
-                    location,
-                    description,
-                    is_all_day,
-                    organizer: None,
-                    attendees: vec![],
-                    rrule: None,
-                    exdates: None,
-                    alert_minutes: None,
-                    source_tzid: None,
-                    resource_url: String::new(), // new resource
-                    etag: String::new(),
-                };
-                match caldav_client::put_event(
-                    &real_url, &dav_settings.username, &dav_settings.password, &parsed,
-                ).await {
-                    Ok(new_etag) => {
-                        let new_res_url = format!("{}/{}.ics", real_url.trim_end_matches('/'), eid);
-                        let conn = state.db.lock().map_err(|e| e.to_string())?;
-                        conn.execute(
-                            "UPDATE caldav_resource_state SET resource_url = ?3, etag = ?4, uid = ?5
-                             WHERE account_id = ?1 AND event_id = ?2",
-                            rusqlite::params![account_id, eid, new_res_url, new_etag, eid],
-                        ).ok();
-                    }
-                    Err(e) => log::warn!("CalDAV: push of event {} failed: {}", eid, e),
-                }
-            }
-        }
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM caldav_collection_state
+             WHERE account_id = ?1
+               AND collection_url NOT LIKE 'http%'
+               AND NOT EXISTS (
+                   SELECT 1 FROM calendar_events e
+                   WHERE e.account_id = caldav_collection_state.account_id
+                     AND e.calendar_id = caldav_collection_state.collection_url
+               )",
+            rusqlite::params![account_id],
+        ).ok();
     }
 
     // Classify each calendar into "my" or "other" group.
@@ -3824,6 +4795,8 @@ async fn sync_calendars(
         ["personal", "work", "birthdays", "holidays", "anniversaries", "calendar"].iter().copied().collect();
 
     let mut calendars = calendars;
+    // Meeting requests are filed here at sync; the heuristic below names it when the server does not.
+    let mut default_url = default_cal_url.clone();
     if let Some(ref default_url) = default_cal_url {
         // RFC 6638: use the server-advertised default calendar URL
         for cal in calendars.iter_mut() {
@@ -3848,6 +4821,7 @@ async fn sync_calendars(
                 if !well_known_names.contains(lower.as_str()) && !well_known_other.contains(lower.as_str()) {
                     log::info!("CalDAV: renaming likely default calendar \"{}\" → \"Calendar\" (name heuristic)", cal.display_name);
                     cal.display_name = "Calendar".to_string();
+                    default_url = Some(cal.url.clone());
                 }
             }
         } else if candidate_count > 1 {
@@ -3931,14 +4905,17 @@ async fn sync_calendars(
             for evt in &new_events {
                 let event_id = uuid::Uuid::new_v4().to_string();
                 let exdates_csv = evt.exdates.as_ref().map(|v| v.join(","));
+                let (org_name, org_email) = evt.organizer.clone().unzip();
                 conn.execute(
+                    // No DTSTAMP: a server's copy carries its own revision time, not the organiser's.
                     "INSERT OR IGNORE INTO calendar_events
-                     (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, rrule, exdates, alert_minutes)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12,?13)",
+                     (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, rrule, exdates, alert_minutes, organizer_name, organizer_email, sequence, source_tzid)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12,?13,?14,?15,?16,?17)",
                     rusqlite::params![
                         event_id, account_id, evt.summary, evt.dtstart, evt.dtend,
                         cal.color, evt.location, evt.description, evt.is_all_day as i32, cal.url, evt.rrule,
-                        exdates_csv, evt.alert_minutes,
+                        exdates_csv, evt.alert_minutes, org_name, org_email, evt.sequence,
+                        iana_zone(evt.source_tzid.as_deref()),
                     ],
                 ).ok();
 
@@ -3950,14 +4927,7 @@ async fn sync_calendars(
                 ).ok();
 
                 // Store attendees
-                for (name, email, role) in &evt.attendees {
-                    let initials = make_initials(name, email);
-                    let color = make_avatar_color(email);
-                    conn.execute(
-                        "INSERT INTO event_attendees (event_id, name, email, initials, color, role) VALUES (?1,?2,?3,?4,?5,?6)",
-                        rusqlite::params![event_id, name, email, initials, color, role],
-                    ).ok();
-                }
+                insert_attendees(&conn, &event_id, &evt.attendees);
                 total_new += 1;
             }
 
@@ -3971,9 +4941,10 @@ async fn sync_calendars(
 
                 if let Some(event_id) = event_id {
                     let exdates_csv = evt.exdates.as_ref().map(|v| v.join(","));
+                    let (org_name, org_email) = evt.organizer.clone().unzip();
                     conn.execute(
-                        "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, rrule=?8, exdates=?9, alert_minutes=?10 WHERE id=?1",
-                        rusqlite::params![event_id, evt.summary, evt.dtstart, evt.dtend, evt.location, evt.description, evt.is_all_day as i32, evt.rrule, exdates_csv, evt.alert_minutes],
+                        "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, rrule=?8, exdates=?9, alert_minutes=?10, organizer_name=?11, organizer_email=?12, sequence=MAX(sequence, ?13), source_tzid=?14 WHERE id=?1",
+                        rusqlite::params![event_id, evt.summary, evt.dtstart, evt.dtend, evt.location, evt.description, evt.is_all_day as i32, evt.rrule, exdates_csv, evt.alert_minutes, org_name, org_email, evt.sequence, iana_zone(evt.source_tzid.as_deref())],
                     ).ok();
 
                     conn.execute(
@@ -3983,14 +4954,7 @@ async fn sync_calendars(
 
                     // Refresh attendees
                     conn.execute("DELETE FROM event_attendees WHERE event_id = ?1", rusqlite::params![event_id]).ok();
-                    for (name, email, role) in &evt.attendees {
-                        let initials = make_initials(name, email);
-                        let color = make_avatar_color(email);
-                        conn.execute(
-                            "INSERT INTO event_attendees (event_id, name, email, initials, color, role) VALUES (?1,?2,?3,?4,?5,?6)",
-                            rusqlite::params![event_id, name, email, initials, color, role],
-                        ).ok();
-                    }
+                    insert_attendees(&conn, &event_id, &evt.attendees);
                     total_updated += 1;
                 }
             }
@@ -4023,6 +4987,14 @@ async fn sync_calendars(
                 rusqlite::params![account_id, cal.url, cal.ctag, cal.display_name, cal.color, calendar_group],
             ).ok();
         }
+    }
+
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE caldav_collection_state SET is_default = (collection_url = ?2) WHERE account_id = ?1",
+            rusqlite::params![account_id, default_url.as_deref().unwrap_or("")],
+        ).ok();
     }
 
     log::info!("sync_calendars: done for account {} — {} new, {} updated, {} deleted", account_id, total_new, total_updated, total_deleted);
@@ -4283,15 +5255,19 @@ async fn sync_contacts(
             format!("CardDAV sync failed for {}: {:#}", book.display_name, e)
         })?;
 
-        // Download remote photo URLs as data URIs so they're cached locally
+        // Pictures are stored locally, re-encoded: inline ones decoded here, a URL fetched only
+        // over https from the address book's own host. Anything else is dropped.
         let mut new_contacts = new_contacts;
         let mut updated_contacts = updated_contacts;
         for contact in new_contacts.iter_mut().chain(updated_contacts.iter_mut()) {
-            if let Some(ref url) = contact.photo_url {
-                if url.starts_with("http://") || url.starts_with("https://") {
-                    contact.photo_url = carddav_client::download_photo_as_data_uri(url).await;
-                }
-            }
+            let Some(photo) = contact.photo_url.take() else { continue };
+            contact.photo_url = if photo.starts_with("data:") {
+                contact_photo::normalise_data_uri(&photo)
+            } else {
+                carddav_client::download_photo(&photo, &book.url, &dav_settings.username, &dav_settings.password)
+                    .await
+                    .and_then(|bytes| contact_photo::normalise_bytes(&bytes))
+            };
         }
 
         {
@@ -4544,6 +5520,20 @@ async fn save_calendar_event(
     is_online_meeting: bool,
     meeting_url: Option<String>,
     alert_minutes: Option<i32>,
+    // Someone else's meeting: written with them as ORGANIZER and never mailed
+    // to the attendees. Absent means the user organises it.
+    organizer: Option<AttendeeParam>,
+    // UID to give a new event, so an invitation or imported event keeps its own.
+    uid: Option<String>,
+    // Invitation texts in the app's language; absent means English.
+    texts: Option<invitations::InvitationTexts>,
+    // False files the event without mailing its attendees: an import, a filed invitation, an answer.
+    notify: Option<bool>,
+    // The SEQUENCE an invitation carried, kept for a meeting someone else organises.
+    sequence: Option<u32>,
+    // The organiser's time zone and the invitation's DTSTAMP; absent keeps what the event has.
+    source_tzid: Option<String>,
+    dtstamp: Option<String>,
 ) -> Result<String, String> {
     let seq = state.next_seq();
     let event_requested_id = event_id.clone();
@@ -4562,6 +5552,10 @@ async fn save_calendar_event(
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         let login = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
         let settings = sync_state::load_caldav_settings(&conn, &login).map_err(|e| e.to_string())?;
+        // The account's credentials go only to its own calendars' server.
+        if !calendar_belongs(&conn, login.as_str(), &calendar_id) {
+            return Err("This calendar belongs to another account.".to_string());
+        }
         (settings, login.as_str().to_string())
     };
 
@@ -4578,10 +5572,15 @@ async fn save_calendar_event(
     let is_new = existing.is_none();
     // For updates, use the original CalDAV UID stored at sync time (may differ from our local event_id).
     // For new events, generate a fresh UUID that becomes both the local id and the CalDAV UID.
+    let given_uid = uid.filter(|u| !u.trim().is_empty());
+    let outside_uid = given_uid.is_some();
     let uid = match &existing {
         Some((_, _, stored_uid)) if !stored_uid.is_empty() => stored_uid.clone(),
-        _ => if is_new { uuid::Uuid::new_v4().to_string() } else { event_id.clone() },
+        _ => if is_new { given_uid.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()) } else { event_id.clone() },
     };
+    // A UID from mail or a file may hold `/`, `?` or `..`, or exist in another account: it stays the
+    // iCalendar UID only, and a new event's local id and resource name are a fresh UUID.
+    let new_local_id = if is_new && outside_uid { uuid::Uuid::new_v4().to_string() } else { uid.clone() };
 
     // If CalDAV is configured AND the calendar is a real server collection, push to the server.
     // A PUT failure is non-fatal: log and fall back to local-only storage.
@@ -4591,63 +5590,171 @@ async fn save_calendar_event(
         .map(|v| v.join(","));
     let exdates_vec: Option<Vec<String>> = recurrence.as_ref()
         .and_then(|r| r.exdates.clone());
-    let parsed_attendees: Vec<(String, String, String)> = attendees.iter()
-        .map(|a| (a.name.clone(), a.email.clone(), a.role.clone()))
+    let mut parsed_attendees: Vec<(String, String, String, String)> = attendees.iter()
+        .map(|a| (a.name.clone(), a.email.clone(), a.role.clone(), a.status.clone().unwrap_or_default()))
         .collect();
 
-    // Look up account name/email for ORGANIZER property (needed when attendees exist)
-    let organizer_info: Option<(String, String)> = if !attendees.is_empty() {
+    // An update to someone else's meeting keeps its organiser even when the caller passes none.
+    let stored_foreign_organizer: Option<(String, String)> = if organizer.is_none() && !is_new {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-        let info: Option<(String, String)> = conn.query_row(
-            "SELECT name, email FROM accounts WHERE id = ?1",
-            rusqlite::params![account_id],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        ).ok();
-        info
+        conn.query_row(
+            "SELECT e.organizer_name, e.organizer_email, a.email, COALESCE(a.alias, '') FROM calendar_events e, accounts a
+             WHERE e.id = ?1 AND a.id = ?2",
+            rusqlite::params![event_id, account_id],
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?)),
+        ).ok().and_then(|(name, email, mine, alias)| {
+            let email = email.filter(|e| !e.is_empty())?;
+            let own = email.eq_ignore_ascii_case(&mine) || (!alias.is_empty() && email.eq_ignore_ascii_case(&alias));
+            if own { None } else { Some((name.unwrap_or_default(), email)) }
+        })
+    } else {
+        None
+    };
+    let is_invitation = organizer.is_some() || stored_foreign_organizer.is_some();
+    // Look up account name/email for ORGANIZER property (needed when attendees exist)
+    let organizer_info: Option<(String, String)> = if let Some(o) = &organizer {
+        Some((o.name.clone(), o.email.clone()))
+    } else if stored_foreign_organizer.is_some() {
+        stored_foreign_organizer.clone()
     } else {
         None
     };
 
+    // The user's own name and address: the organiser of a meeting they make, and the sender.
+    let (own_identity, smtp_settings) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let own: Option<(String, String)> = conn.query_row(
+            "SELECT name, email FROM accounts WHERE id = ?1",
+            rusqlite::params![account_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        ).ok();
+        let settings = sync_state::load_mail_settings(&conn, &login::resolve(&conn, &account_id).map_err(|e| e.to_string())?).ok().flatten();
+        (own, settings)
+    };
+    // The saved version, to compare with, and the meeting's SEQUENCE.
+    let (stored_sequence, prev_sent) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        saved_snapshot(&conn, &event_id)
+    };
+    // Someone else's meeting keeps the SEQUENCE its invitation carried, which an answer must echo.
+    let prev_sequence = if is_invitation { stored_sequence.max(sequence.unwrap_or(0)) } else { stored_sequence };
+    let organizer_info = organizer_info.or_else(|| {
+        if !attendees.is_empty() || prev_sent.is_some() { own_identity.clone() } else { None }
+    });
+    // The stored version's DTSTAMP and organiser zone.
+    let (stored_stamp, stored_zone): (Option<String>, Option<String>) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.query_row("SELECT dtstamp, source_tzid FROM calendar_events WHERE id = ?1", rusqlite::params![event_id],
+            |r| Ok((r.get(0)?, r.get(1)?))).unwrap_or((None, None))
+    };
+    // A copy of someone else's invitation older than the stored version is never applied.
+    if let (true, false, Some(given)) = (is_invitation, is_new, sequence) {
+        if invitation_is_older(given, dtstamp.as_deref(), stored_sequence, stored_stamp.as_deref()) {
+            log::info!("save_calendar_event [{}]: older invitation copy ignored", event_id);
+            return Ok(event_id.clone());
+        }
+    }
+    let zone = iana_zone(source_tzid.as_deref()).or(stored_zone);
+    let stamp = dtstamp.clone().or(stored_stamp);
+
+    let mut event_model = caldav_client::ParsedEvent {
+        uid: uid.clone(),
+        summary: title.clone(),
+        dtstart: start.clone(),
+        dtend: end.clone(),
+        location: location.clone(),
+        description: description.clone(),
+        is_all_day,
+        organizer: organizer_info.clone(),
+        attendees: parsed_attendees.clone(),
+        rrule: rrule_str.clone(),
+        exdates: exdates_vec.clone(),
+        alert_minutes,
+        source_tzid: zone.clone(),
+        dtstamp: None,
+        recurrence_id: None,
+        sequence: prev_sequence,
+        resource_url: String::new(),
+        etag: String::new(),
+    };
+
+    // A rule left as it was keeps its stored spelling: the form's model drops COUNT, BYSETPOS and
+    // BYMONTHDAY, and a respelled rule would count as a change attendees are told about. The start
+    // must be unchanged too, since BYMONTHDAY and BYSETPOS follow the date.
+    if let Some(prev) = prev_sent.as_ref() {
+        let draft = invitations::Snapshot::of(&event_model, meeting_url.as_deref());
+        let rebuilt = prev.rrule.as_deref().and_then(parse_rrule_to_recurrence).map(|r| recurrence_to_rrule(&r));
+        if rebuilt.is_some() && rebuilt == event_model.rrule && draft.start == prev.start && draft.all_day == prev.all_day {
+            event_model.rrule = prev.rrule.clone();
+        }
+    }
+    let rrule_str = event_model.rrule.clone();
+
+    // Mail only for a meeting the user organises, and only what an attendee needs to know.
+    let mut outgoing: Vec<invitations::Outgoing> = Vec::new();
+    let mut invalid: Vec<(String, String)> = Vec::new();
+    let mut report: Option<invitations::Report> = None;
+    if let (false, Some(org)) = (is_invitation || notify == Some(false), own_identity.clone()) {
+        let now = invitations::Snapshot::of(&event_model, meeting_url.as_deref());
+        let plan = invitations::plan(prev_sent.as_ref(), &now);
+        if !plan.is_empty() {
+            let sequence = if plan.bump && prev_sent.is_some() { prev_sequence + 1 } else { prev_sequence };
+            plan.reset_answers(&mut event_model.attendees);
+            parsed_attendees = event_model.attendees.clone();
+            let mut ev = event_model.clone();
+            ev.sequence = sequence;
+            ev.organizer = Some(org.clone());
+            let texts = texts.clone().unwrap_or_else(|| invitations::InvitationTexts::english(&ev));
+            let everyone: Vec<_> = plan.invite.iter().chain(&plan.update).chain(&plan.cancel).cloned().collect();
+            match invitations::prepare(&ev, meeting_url.as_deref(), &plan, &texts, &org) {
+                Ok(Ok(prepared)) => {
+                    outgoing = prepared.msgs;
+                    invalid = prepared.invalid;
+                    event_model.sequence = sequence;
+                }
+                Ok(Err(refusal)) => report = Some(invitations::Report::refused(&refusal, &everyone)),
+                Err(e) => report = Some(invitations::Report {
+                    failed: everyone.iter().map(|a| a.0.clone()).collect(),
+                    error: Some(("failed".into(), e.to_string())),
+                    ..Default::default()
+                }),
+            }
+        }
+    }
+    let sequence = event_model.sequence;
+
     let is_server_calendar = calendar_id.starts_with("http://") || calendar_id.starts_with("https://");
-    let caldav_etag: Option<String> = if let Some(dav) = dav_settings {
+    // The new ETag, and the server address when the event had none yet (new, or moved from the local calendar).
+    let caldav_put: Option<(String, Option<String>)> = if let Some(dav) = dav_settings {
         if is_server_calendar {
             let (resource_url, etag, _) = existing.clone().unwrap_or_default();
-            let parsed = caldav_client::ParsedEvent {
-                uid: uid.clone(),
-                summary: title.clone(),
-                dtstart: start.clone(),
-                dtend: end.clone(),
-                location: location.clone(),
-                description: description.clone(),
-                is_all_day,
-                organizer: organizer_info.clone(),
-                attendees: parsed_attendees.clone(),
-                rrule: rrule_str.clone(),
-                exdates: exdates_vec.clone(),
-                alert_minutes,
-                source_tzid: None,
-                resource_url,
-                etag,
+            let rehome = resource_url.is_empty() || resource_url.starts_with("local://");
+            let resource_url = if rehome {
+                format!("{}/{}.ics", calendar_id.trim_end_matches('/'), new_local_id)
+            } else {
+                resource_url
             };
+            let parsed = caldav_client::ParsedEvent { resource_url: resource_url.clone(), etag, ..event_model.clone() };
             match caldav_client::put_event(&calendar_id, &dav.username, &dav.password, &parsed).await {
-                Ok(etag) => Some(etag),
+                Ok(etag) => Some((etag, rehome.then_some(resource_url))),
                 Err(e) => {
                     log::warn!("CalDAV PUT failed (saving locally only): {}", e);
                     None
                 }
             }
         } else {
-            None // local-only calendar (e.g. "personal")
+            None // the local calendar
         }
     } else {
         None
     };
+    let caldav_etag: Option<String> = caldav_put.as_ref().map(|(etag, _)| etag.clone());
 
     // Persist to local DB
     let local_id = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         if is_new {
-            let local_id = uid.clone(); // same UUID as CalDAV UID — keeps local id and server UID in sync
+            let local_id = new_local_id.clone();
             // Look up calendar color from caldav_collection_state (single source of truth)
             let color: String = conn.query_row(
                 "SELECT color FROM caldav_collection_state WHERE account_id = ?1 AND collection_url = ?2",
@@ -4655,27 +5762,20 @@ async fn save_calendar_event(
                 |row| row.get(0),
             ).unwrap_or_else(|_| "#0078d4".to_string());
 
+            let (org_name, org_email) = organizer_info.clone().unzip();
             conn.execute(
-                "INSERT INTO calendar_events (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, meeting_url, rrule, exdates, alert_minutes)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-                rusqlite::params![local_id, login_id, title, start, end, color, location, description, is_all_day as i32, calendar_id, is_online_meeting as i32, meeting_url, rrule_str, exdates_str, alert_minutes],
+                "INSERT INTO calendar_events (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, meeting_url, rrule, exdates, alert_minutes, organizer_name, organizer_email, sequence, source_tzid, dtstamp)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+                rusqlite::params![local_id, login_id, title, start, end, color, location, description, is_all_day as i32, calendar_id, is_online_meeting as i32, meeting_url, rrule_str, exdates_str, alert_minutes, org_name, org_email, sequence, zone, stamp],
             ).map_err(|e| e.to_string())?;
 
-            // Insert attendees
-            for att in &attendees {
-                let initials = make_initials(&att.name, &att.email);
-                let att_color = make_avatar_color(&att.email);
-                conn.execute(
-                    "INSERT INTO event_attendees (event_id, name, email, initials, color, role) VALUES (?1,?2,?3,?4,?5,?6)",
-                    rusqlite::params![local_id, att.name, att.email, initials, att_color, att.role],
-                ).ok();
-            }
+            insert_attendees(&conn, &local_id, &parsed_attendees);
 
             // Always track in caldav_resource_state — local events use a local:// URL with empty etag
             // so they can be identified and pushed when CalDAV is later configured
             let res_url = match &caldav_etag {
-                Some(_) => format!("{}/{}.ics", calendar_id.trim_end_matches('/'), uid),
-                None    => format!("local://{}.ics", uid),
+                Some(_) => format!("{}/{}.ics", calendar_id.trim_end_matches('/'), local_id),
+                None    => format!("local://{}.ics", local_id),
             };
             let etag_val = caldav_etag.as_deref().unwrap_or("");
             conn.execute(
@@ -4686,21 +5786,15 @@ async fn save_calendar_event(
 
             local_id
         } else {
+            let (org_name, org_email) = organizer_info.clone().unzip();
             conn.execute(
-                "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, calendar_id=?8, is_online_meeting=?9, meeting_url=?10, rrule=?11, exdates=?12, alert_minutes=?13 WHERE id=?1",
-                rusqlite::params![event_id, title, start, end, location, description, is_all_day as i32, calendar_id, is_online_meeting as i32, meeting_url, rrule_str, exdates_str, alert_minutes],
+                "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, calendar_id=?8, is_online_meeting=?9, meeting_url=?10, rrule=?11, exdates=?12, alert_minutes=?13, organizer_name=?14, organizer_email=?15, sequence=?16, source_tzid=?17, dtstamp=?18 WHERE id=?1",
+                rusqlite::params![event_id, title, start, end, location, description, is_all_day as i32, calendar_id, is_online_meeting as i32, meeting_url, rrule_str, exdates_str, alert_minutes, org_name, org_email, sequence, zone, stamp],
             ).map_err(|e| e.to_string())?;
 
             // Refresh attendees
             conn.execute("DELETE FROM event_attendees WHERE event_id = ?1", rusqlite::params![event_id]).ok();
-            for att in &attendees {
-                let initials = make_initials(&att.name, &att.email);
-                let att_color = make_avatar_color(&att.email);
-                conn.execute(
-                    "INSERT INTO event_attendees (event_id, name, email, initials, color, role) VALUES (?1,?2,?3,?4,?5,?6)",
-                    rusqlite::params![event_id, att.name, att.email, initials, att_color, att.role],
-                ).ok();
-            }
+            insert_attendees(&conn, &event_id, &parsed_attendees);
 
             if let Some(etag) = caldav_etag {
                 conn.execute(
@@ -4708,62 +5802,27 @@ async fn save_calendar_event(
                     rusqlite::params![login_id, event_id, etag],
                 ).map_err(|e| e.to_string())?;
             }
+            // Moved from the local calendar: the server copy is the event's resource from now on.
+            if let Some((_, Some(resource_url))) = &caldav_put {
+                conn.execute(
+                    "UPDATE caldav_resource_state SET collection_url = ?3, resource_url = ?4 WHERE account_id = ?1 AND event_id = ?2",
+                    rusqlite::params![login_id, event_id, calendar_id, resource_url],
+                ).map_err(|e| e.to_string())?;
+            }
             event_id.clone()
         }
     };
 
-    // Send calendar invitations via SMTP if there are attendees
-    if !attendees.is_empty() {
-        let smtp_info = {
-            let conn = state.db.lock().map_err(|e| e.to_string())?;
-            let settings = sync_state::load_mail_settings(&conn, &login::resolve(&conn, &account_id).map_err(|e| e.to_string())?).ok().flatten();
-            let from_email: Option<String> = conn.query_row(
-                "SELECT email FROM accounts WHERE id = ?1",
-                rusqlite::params![account_id],
-                |row| row.get(0),
-            ).ok();
-            let from_name: Option<String> = conn.query_row(
-                "SELECT name FROM accounts WHERE id = ?1",
-                rusqlite::params![account_id],
-                |row| row.get(0),
-            ).ok();
-            settings.and_then(|s| from_email.zip(from_name).map(|(e, n)| (s, e, n)))
-        };
-        if let Some((smtp_settings, from_email, from_name)) = smtp_info {
-            // Build a ParsedEvent for the iMIP invitation ICS
-            let ics_event = caldav_client::ParsedEvent {
-                uid: uid.clone(),
-                summary: title.clone(),
-                dtstart: start.clone(),
-                dtend: end.clone(),
-                location: location.clone(),
-                description: description.clone(),
-                is_all_day,
-                organizer: Some((from_name.clone(), from_email.clone())),
-                attendees: parsed_attendees.clone(),
-                rrule: rrule_str.clone(),
-                exdates: exdates_vec.clone(),
-                alert_minutes,
-                source_tzid: None,
-                resource_url: String::new(),
-                etag: String::new(),
-            };
-            let ics = caldav_client::build_imip_invitation(&ics_event);
-            let to_list: Vec<String> = attendees.iter().map(|a| {
-                if a.name.is_empty() { a.email.clone() } else { format!("{} <{}>", a.name, a.email) }
-            }).collect();
-            let html_body = format!(
-                "<p>You are invited to: <strong>{}</strong></p><p>Start: {}</p><p>End: {}</p>{}",
-                title, start, end,
-                location.as_deref().map(|l| format!("<p>Location: {}</p>", l)).unwrap_or_default()
-            );
-            if let Err(e) = smtp_client::send_invitation(
-                &smtp_settings, &from_email, &from_name,
-                &to_list, &format!("Invitation: {}", title), &html_body, &ics,
-            ).await {
-                log::warn!("Failed to send calendar invitations: {}", e);
-            }
-        }
+    if !outgoing.is_empty() || !invalid.is_empty() {
+        let from_email = own_identity.as_ref().map(|o| o.1.clone()).unwrap_or_default();
+        let mut r = deliver_and_copy(&state.db, smtp_settings.as_ref(), &account_id, &local_id, &title, &from_email, outgoing).await;
+        r.add_invalid(&invalid);
+        report = Some(r);
+    }
+    if let Some(report) = report {
+        events::emit_calendar_invitation_result(&app, events::CalendarInvitationResultEvent {
+            account_id: account_id.clone(), event_id: local_id.clone(), title: title.clone(), report,
+        });
     }
 
     Ok(local_id)
@@ -4799,11 +5858,16 @@ async fn delete_calendar_event(
     state: tauri::State<'_, AppState>,
     account_id: String,
     event_id: String,
+    // Cancellation texts in the app's language; absent means English.
+    texts: Option<invitations::InvitationTexts>,
 ) -> Result<(), String> {
     let seq = state.next_seq();
     let event_account_id = account_id.clone();
     let event_event_id = event_id.clone();
     let result: Result<(), String> = async {
+    // A meeting the user organised and told attendees about is cancelled for them.
+    let cancellation = cancellation_for(&state, &account_id, &event_id, texts)?;
+
     // Attempt CalDAV server delete if settings + resource state are available (non-fatal)
     // `caldav_resource_state` is keyed by login, not by mailbox view.
     let login_id = {
@@ -4848,6 +5912,20 @@ async fn delete_calendar_event(
         ).ok();
     }
 
+    if let Some((title, from_email, settings, outcome)) = cancellation {
+        let report = match outcome {
+            Ok(prepared) => {
+                let mut r = deliver_and_copy(&state.db, settings.as_ref(), &account_id, &event_id, &title, &from_email, prepared.msgs).await;
+                r.add_invalid(&prepared.invalid);
+                r
+            }
+            Err(report) => report,
+        };
+        events::emit_calendar_invitation_result(&app, events::CalendarInvitationResultEvent {
+            account_id: account_id.clone(), event_id: event_id.clone(), title, report,
+        });
+    }
+
     Ok(())
     }.await;
 
@@ -4855,6 +5933,194 @@ async fn delete_calendar_event(
         events::emit_calendar_event_removed(&app, &event_account_id, &event_event_id, seq);
     }
     result
+}
+
+/// The zone name when it is an IANA zone; a Windows name or an unknown one is not kept.
+fn iana_zone(tzid: Option<&str>) -> Option<String> {
+    tzid.filter(|z| ical_zone::resolve(z).is_some()).map(str::to_string)
+}
+
+type Cancellation = (String, String, Option<sync_state::MailServerSettings>, Result<invitations::Prepared, invitations::Report>);
+
+/// The saved version of an event as attendees see it, and its SEQUENCE; (0, None) for a new event.
+fn saved_snapshot(conn: &Connection, event_id: &str) -> (u32, Option<invitations::Snapshot>) {
+    type Row = (String, String, String, Option<String>, Option<String>, i32, Option<String>, Option<String>, Option<String>, i64);
+    let row: Option<Row> = conn.query_row(
+        "SELECT title, start, end, location, description, is_all_day, rrule, exdates, meeting_url, sequence FROM calendar_events WHERE id = ?1",
+        rusqlite::params![event_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
+    ).ok();
+    let Some((title, start, end, location, description, all_day, rrule, exdates, meeting_url, sequence)) = row else { return (0, None) };
+    let event = caldav_client::ParsedEvent {
+        uid: String::new(),
+        summary: title,
+        dtstart: start,
+        dtend: end,
+        location,
+        description,
+        is_all_day: all_day != 0,
+        organizer: None,
+        attendees: query_event_attendees(conn, event_id).into_iter()
+            .map(|a| (a.name, a.email, a.role, a.status.unwrap_or_default())).collect(),
+        rrule: rrule.filter(|r| !r.is_empty()),
+        exdates: exdates.map(|x| x.split(',').map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect()),
+        alert_minutes: None,
+        source_tzid: None,
+        dtstamp: None,
+        recurrence_id: None,
+        sequence: sequence.max(0) as u32,
+        resource_url: String::new(),
+        etag: String::new(),
+    };
+    (event.sequence, Some(invitations::Snapshot::of(&event, meeting_url.as_deref())))
+}
+
+/// The cancellation a delete sends: only for a meeting the user organises that has attendees,
+/// with the same UID and a higher SEQUENCE. None when nobody is to be told.
+fn cancellation_for(state: &AppState, account_id: &str, event_id: &str, texts: Option<invitations::InvitationTexts>) -> Result<Option<Cancellation>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let own: Option<(String, String, String)> = conn.query_row(
+        "SELECT name, email, COALESCE(alias, '') FROM accounts WHERE id = ?1",
+        rusqlite::params![account_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).ok();
+    let Some((own_name, own_email, alias)) = own else { return Ok(None) };
+    type Row = (String, String, String, Option<String>, Option<String>, i32, Option<String>, Option<String>, Option<String>, Option<String>, i64);
+    let row: Option<Row> = conn.query_row(
+        "SELECT title, start, end, location, description, is_all_day, rrule, exdates, meeting_url, organizer_email, sequence
+         FROM calendar_events WHERE id = ?1",
+        rusqlite::params![event_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?)),
+    ).ok();
+    let Some((title, start, end, location, description, all_day, rrule, exdates, meeting_url, organizer_email, sequence)) = row else { return Ok(None) };
+    let organised_here = organizer_email.as_deref().map_or(true, |e| {
+        e.is_empty() || e.eq_ignore_ascii_case(&own_email) || (!alias.is_empty() && e.eq_ignore_ascii_case(&alias))
+    });
+    let attendees: Vec<(String, String)> = query_event_attendees(&conn, event_id).into_iter().map(|a| (a.name, a.email)).collect();
+    if !organised_here || attendees.is_empty() { return Ok(None) }
+    let uid: String = conn.query_row(
+        "SELECT uid FROM caldav_resource_state WHERE event_id = ?1 AND uid != '' LIMIT 1",
+        rusqlite::params![event_id], |r| r.get(0),
+    ).unwrap_or_else(|_| event_id.to_string());
+    let settings = sync_state::load_mail_settings(&conn, &login::resolve(&conn, account_id).map_err(|e| e.to_string())?).ok().flatten();
+    drop(conn);
+
+    let organizer = (own_name, own_email.clone());
+    let event = caldav_client::ParsedEvent {
+        uid,
+        summary: title.clone(),
+        dtstart: start,
+        dtend: end,
+        location,
+        description,
+        is_all_day: all_day != 0,
+        organizer: Some(organizer.clone()),
+        attendees: attendees.iter().map(|(n, e)| (n.clone(), e.clone(), "required".into(), "NEEDS-ACTION".into())).collect(),
+        rrule: rrule.filter(|r| !r.is_empty()),
+        exdates: exdates.map(|x| x.split(',').map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect()),
+        alert_minutes: None,
+        source_tzid: None,
+        dtstamp: None,
+        recurrence_id: None,
+        sequence: sequence.max(0) as u32 + 1,
+        resource_url: String::new(),
+        etag: String::new(),
+    };
+    let plan = invitations::Plan { cancel: attendees.clone(), bump: true, ..Default::default() };
+    let texts = texts.unwrap_or_else(|| invitations::InvitationTexts::english(&event));
+    let outcome = match invitations::prepare(&event, meeting_url.as_deref(), &plan, &texts, &organizer) {
+        Ok(Ok(prepared)) => Ok(prepared),
+        Ok(Err(refusal)) => Err(invitations::Report::refused(&refusal, &attendees)),
+        Err(e) => Err(invitations::Report { error: Some(("failed".into(), e.to_string())), ..Default::default() }),
+    };
+    Ok(Some((title, own_email, settings, outcome)))
+}
+
+/// Send prepared invitation messages, put a copy of each one that reached anybody in Sent, and keep
+/// each one for the recipients it did not reach, so the outbox retry sends it to them.
+#[allow(clippy::too_many_arguments)]
+async fn deliver_and_copy(
+    db: &Arc<Mutex<Connection>>,
+    settings: Option<&sync_state::MailServerSettings>,
+    account_id: &str,
+    event_id: &str,
+    title: &str,
+    from_email: &str,
+    outgoing: Vec<invitations::Outgoing>,
+) -> invitations::Report {
+    if let Ok(conn) = db.lock() {
+        for msg in &outgoing {
+            if let Err(e) = invitations::supersede(&conn, account_id, event_id, &msg.to) {
+                log::warn!("Invitation record for {}: {:#}", event_id, e);
+            }
+        }
+    }
+    let (report, deliveries) = invitations::deliver(settings, from_email, outgoing).await;
+    for d in deliveries {
+        let copied = !d.delivered.is_empty();
+        if let Ok(conn) = db.lock() {
+            if let Err(e) = invitations::queue(&conn, account_id, event_id, title, from_email, d.msg.kind, &d.pending, &d.msg.raw, copied) {
+                log::warn!("Invitation record for {}: {:#}", event_id, e);
+            }
+        }
+        if let (true, Some(settings)) = (copied, settings) {
+            let (settings, account, raw) = (settings.clone(), account_id.to_string(), d.msg.raw);
+            tauri::async_runtime::spawn(async move { mail_service::save_to_sent(&settings, &account, &raw).await });
+        }
+    }
+    report
+}
+
+/// Send every kept invitation message of the account to the recipients it has not reached, and
+/// report each meeting for which anything changed.
+async fn retry_invitations(app: &tauri::AppHandle, db: &Arc<Mutex<Connection>>, account_id: &str, settings: &sync_state::MailServerSettings) {
+    let kept = match db.lock() {
+        Ok(conn) => {
+            if let Err(e) = invitations::drop_orphans(&conn, account_id) {
+                log::warn!("Invitation records of deleted meetings: {:#}", e);
+            }
+            invitations::queued(&conn, account_id)
+        }
+        Err(_) => return,
+    };
+    for q in kept {
+        let msg = invitations::Outgoing { kind: q.kind, to: q.pending.clone(), raw: q.raw.clone() };
+        let (report, deliveries) = invitations::deliver(Some(settings), &q.from_email, vec![msg]).await;
+        let Some(d) = deliveries.into_iter().next() else { continue };
+        let copied = q.copied || !d.delivered.is_empty();
+        if let Ok(conn) = db.lock() {
+            if let Err(e) = invitations::set_pending(&conn, &q.id, &d.pending, copied) {
+                log::warn!("Invitation record {}: {:#}", q.id, e);
+            }
+        }
+        if copied && !q.copied {
+            mail_service::save_to_sent(settings, account_id, &q.raw).await;
+        }
+        // Still pending for everyone: nothing new to say.
+        if d.pending.len() < q.pending.len() {
+            events::emit_calendar_invitation_result(app, events::CalendarInvitationResultEvent {
+                account_id: account_id.to_string(), event_id: q.event_id.clone(), title: q.title.clone(), report,
+            });
+        }
+    }
+}
+
+/// An invitation copy is older than the stored version when its SEQUENCE is lower, or equal with an
+/// earlier DTSTAMP. Both stamps are UTC in one spelling, so they compare as text.
+fn invitation_is_older(sequence: u32, dtstamp: Option<&str>, stored_sequence: u32, stored_dtstamp: Option<&str>) -> bool {
+    sequence < stored_sequence
+        || (sequence == stored_sequence && matches!((dtstamp, stored_dtstamp), (Some(a), Some(b)) if a < b))
+}
+
+/// A server calendar is one of this login's collections; any other id is a local calendar.
+fn calendar_belongs(conn: &Connection, login_id: &str, calendar_id: &str) -> bool {
+    if !(calendar_id.starts_with("http://") || calendar_id.starts_with("https://")) {
+        return true;
+    }
+    conn.query_row(
+        "SELECT 1 FROM caldav_collection_state WHERE account_id = ?1 AND collection_url = ?2",
+        rusqlite::params![login_id, calendar_id], |_| Ok(()),
+    ).is_ok()
 }
 
 // ── CardDAV CRUD commands ───────────────────────────────
@@ -4881,10 +6147,16 @@ async fn save_contact_entry(
     notes: Option<String>,
     is_favorite: bool,
     photo_url: Option<String>,
+    local_only: Option<bool>,
 ) -> Result<String, String> {
     let seq = state.next_seq();
     let event_account_id = account_id.clone();
     let event_requested_id = contact_id.clone();
+    // A hand-set picture is re-encoded like a synced one; a URL already stored stays as it is.
+    let photo_url = match photo_url {
+        Some(p) if p.starts_with("data:") => contact_photo::normalise_data_uri(&p),
+        other => other,
+    };
     let result: Result<String, String> = async {
     // Per-login, like sync_contacts: `contacts` and `carddav_resource_state` rows
     // are keyed by the LOGIN id, so `account_id` is rebound to it for the whole
@@ -4895,8 +6167,7 @@ async fn save_contact_entry(
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         let login = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
         let settings = sync_state::load_carddav_settings(&conn, &login)
-            .map_err(|e| e.to_string())?
-            .ok_or("No CardDAV settings configured")?;
+            .map_err(|e| e.to_string())?;
         (login.to_string(), settings)
     };
 
@@ -4910,7 +6181,19 @@ async fn save_contact_entry(
         ).ok()
     };
 
-    let is_new = existing.is_none();
+    // A local contact lives only in this app's database: an account without an address book, a
+    // contact that was never on the server, or one created from a picture for a sender.
+    let row_exists: bool = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.query_row("SELECT 1 FROM contacts WHERE id = ?1 AND account_id = ?2", rusqlite::params![contact_id, account_id], |_| Ok(()))
+            .is_ok()
+    };
+    let dav_settings = match dav_settings {
+        Some(s) if !local_only.unwrap_or(false) && !(row_exists && existing.is_none()) => Some(s),
+        _ => None,
+    };
+    let local = dav_settings.is_none();
+    let is_new = if local { !row_exists } else { existing.is_none() };
     // The UID written into the card must be the one the server already holds:
     // Radicale answers 409 to a PUT whose UID differs from the file's, and the
     // local contact id never was that UID (2026-08-30). Rows synced before the
@@ -4925,9 +6208,7 @@ async fn save_contact_entry(
     let uid = if uid.is_empty() { contact_id.clone() } else { uid };
 
     // For new contacts, pick the first address book
-    let book_url = if let Some((_, _, ref coll, _)) = existing {
-        coll.clone()
-    } else {
+    let book_url = if let Some(dav_settings) = dav_settings.as_ref().filter(|_| existing.is_none()) {
         let normalized = normalize_url(&dav_settings.url);
         let (_home, books) = carddav_client::discover_address_books(
             &normalized, &dav_settings.username, &dav_settings.password,
@@ -4935,6 +6216,8 @@ async fn save_contact_entry(
         .await
         .map_err(|e| format!("CardDAV discovery failed: {:#}", e))?;
         books.into_iter().next().map(|b| b.url).ok_or("No address books found")?
+    } else {
+        existing.as_ref().map(|(_, _, coll, _)| coll.clone()).unwrap_or_default()
     };
 
     let (resource_url, etag) = existing.map(|(r, e, _, _)| (r, e)).unwrap_or_default();
@@ -5013,11 +6296,12 @@ async fn save_contact_entry(
         etag,
     };
 
-    let new_etag = carddav_client::put_contact(
-        &book_url, &dav_settings.username, &dav_settings.password, &parsed,
-    )
-    .await
-    .map_err(|e| format!("CardDAV PUT failed: {}", e))?;
+    let new_etag = match &dav_settings {
+        Some(dav) => carddav_client::put_contact(&book_url, &dav.username, &dav.password, &parsed)
+            .await
+            .map_err(|e| format!("CardDAV PUT failed: {}", e))?,
+        None => String::new(),
+    };
 
     // Persist to local DB
     let local_id = {
@@ -5033,6 +6317,9 @@ async fn save_contact_entry(
             ).map_err(|e| e.to_string())?;
 
             write_contact_children_local(&conn, &local_id, &emails, &phones, &addresses);
+            if local {
+                return Ok(local_id);
+            }
 
             let res_url = format!("{}/{}.vcf", book_url.trim_end_matches('/'), uid);
             conn.execute(
@@ -5049,6 +6336,9 @@ async fn save_contact_entry(
             ).map_err(|e| e.to_string())?;
 
             write_contact_children_local(&conn, &contact_id, &emails, &phones, &addresses);
+            if local {
+                return Ok(contact_id.clone());
+            }
 
             conn.execute(
                 "UPDATE carddav_resource_state SET etag = ?3 WHERE account_id = ?1 AND contact_id = ?2",
@@ -5216,25 +6506,28 @@ async fn delete_contact_entry(
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         let login = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
         let settings = sync_state::load_carddav_settings(&conn, &login)
-            .map_err(|e| e.to_string())?
-            .ok_or("No CardDAV settings configured")?;
+            .map_err(|e| e.to_string())?;
         (login.to_string(), settings)
     };
 
-    let (resource_url, etag): (String, String) = {
+    // A local contact has no server copy: only the database row goes.
+    let remote: Option<(String, String)> = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         conn.query_row(
             "SELECT resource_url, etag FROM carddav_resource_state WHERE account_id = ?1 AND contact_id = ?2",
             rusqlite::params![account_id, contact_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
-        ).map_err(|e| format!("Contact not found in CardDAV state: {}", e))?
+        ).ok()
     };
 
-    carddav_client::delete_contact(
-        &resource_url, &dav_settings.username, &dav_settings.password, &etag,
-    )
-    .await
-    .map_err(|e| format!("CardDAV DELETE failed: {}", e))?;
+    if let Some((resource_url, etag)) = remote {
+        let dav_settings = dav_settings.ok_or("No CardDAV settings configured")?;
+        carddav_client::delete_contact(
+            &resource_url, &dav_settings.username, &dav_settings.password, &etag,
+        )
+        .await
+        .map_err(|e| format!("CardDAV DELETE failed: {}", e))?;
+    }
 
     {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
@@ -5549,7 +6842,7 @@ fn make_avatar_color(email: &str) -> String {
 /// filtered `emails` array, not from here.
 fn query_folders(conn: &Connection, login: &login::LoginId) -> Vec<Folder> {
     let mut stmt = conn
-        .prepare("SELECT id, name, icon, is_favorite FROM folders WHERE account_id = ?1 ORDER BY rowid")
+        .prepare("SELECT id, name, icon, is_favorite, parent, selectable FROM folders WHERE account_id = ?1 ORDER BY rowid")
         .unwrap();
     stmt.query_map(rusqlite::params![login.as_str()], |row| {
         Ok(Folder {
@@ -5557,11 +6850,43 @@ fn query_folders(conn: &Connection, login: &login::LoginId) -> Vec<Folder> {
             name: row.get(1)?,
             icon: row.get(2)?,
             is_favorite: row.get::<_, i32>(3)? != 0,
+            parent_id: row.get(4)?,
+            selectable: row.get::<_, i32>(5)? != 0,
         })
     })
     .unwrap()
     .filter_map(|r| r.ok())
     .collect()
+}
+
+/// Write the server's user folders; a folder gone from the server takes its mail with it.
+fn store_own_folders(conn: &mut Connection, login: &str, nodes: &[imap_client::FolderNode]) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    for n in nodes {
+        tx.execute(
+            "INSERT INTO folders (id, account_id, name, icon, is_favorite, parent, selectable) VALUES (?1, ?2, ?3, 'folder', 0, ?4, ?5)
+             ON CONFLICT(id, account_id) DO UPDATE SET name = ?3, parent = ?4, selectable = ?5",
+            rusqlite::params![n.id, login, n.name, n.parent, n.selectable as i32],
+        )?;
+    }
+    let keep: std::collections::HashSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
+    let stored: Vec<String> = tx
+        .prepare("SELECT id FROM folders WHERE account_id = ?1 AND id LIKE 'imap:%'")?
+        .query_map(rusqlite::params![login], |r| r.get(0))?
+        .filter_map(|r| r.ok())
+        .collect();
+    for id in stored.iter().filter(|id| !keep.contains(id.as_str())) {
+        let p = rusqlite::params![login, id];
+        tx.execute("DELETE FROM imap_uid_map WHERE account_id = ?1 AND folder = ?2", p)?;
+        tx.execute(
+            "UPDATE emails SET folder = (SELECT m.folder FROM imap_uid_map m WHERE m.email_id = emails.id LIMIT 1)
+             WHERE account_id = ?1 AND folder = ?2 AND EXISTS (SELECT 1 FROM imap_uid_map m WHERE m.email_id = emails.id)", p)?;
+        tx.execute("DELETE FROM email_recipients WHERE email_id IN (SELECT id FROM emails WHERE account_id = ?1 AND folder = ?2)", p)?;
+        tx.execute("DELETE FROM emails WHERE account_id = ?1 AND folder = ?2", p)?;
+        tx.execute("DELETE FROM imap_folder_state WHERE account_id = ?1 AND folder = ?2", p)?;
+        tx.execute("DELETE FROM folders WHERE account_id = ?1 AND id = ?2", p)?;
+    }
+    tx.commit()
 }
 
 /// Mail visible to one account.
@@ -5605,6 +6930,7 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
     let mut recipients_by_email = query_recipients_for(conn, &in_view, params.as_slice());
     let mut attachments_by_email = query_attachments_for(conn, &in_view, params.as_slice());
     let mut labels_by_email = query_user_labels_for(conn, &in_view, params.as_slice());
+    let mut label_folders_by_email = query_label_folders_for(conn, &in_view, params.as_slice());
     let reply_verdicts = query_reply_verdicts_for(conn, &in_view, params.as_slice());
 
     // `body` is read to derive `search_text` and is not sent. The frontend only
@@ -5616,7 +6942,7 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
         "SELECT id, from_name, from_email, from_initials, from_color, subject, preview, body, date,
                 is_read, is_starred, has_attachment, folder, is_pinned, is_focused,
                 COALESCE(reply_to, ''), COALESCE(message_id, ''), COALESCE(auth_results, ''),
-                is_replied, replied_at, draft_data
+                is_replied, replied_at, draft_data, in_reply_to, thread_refs, thread_index, list_unsubscribe != ''
          FROM emails WHERE account_id = ?1{mailbox_clause}
          ORDER BY is_pinned DESC, date DESC",
     );
@@ -5629,15 +6955,18 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
             row.get::<_, i32>(9)?, row.get::<_, i32>(10)?, row.get::<_, i32>(11)?,
             row.get(12)?, row.get::<_, i32>(13)?, row.get::<_, i32>(14)?,
             row.get(15)?, row.get(16)?, row.get(17)?, row.get::<_, i32>(18)?,
-            row.get::<_, Option<String>>(19)?, row.get::<_, Option<String>>(20)?))
+            row.get::<_, Option<String>>(19)?, row.get::<_, Option<String>>(20)?,
+            row.get::<_, String>(21)?, row.get::<_, String>(22)?, row.get::<_, String>(23)?, row.get::<_, bool>(24)?))
     })
     .unwrap()
     .filter_map(|r| r.ok())
-    .map(|(id, fn_, fe, fi, fc, subj, prev, body, date, read, star, att, folder, pinned, focused, reply_to, message_id, auth_results, replied, replied_at, draft_data): (String, String, String, String, String, String, String, String, String, i32, i32, i32, String, i32, i32, String, String, String, i32, Option<String>, Option<String>)| {
+    .map(|(id, fn_, fe, fi, fc, subj, prev, body, date, read, star, att, folder, pinned, focused, reply_to, message_id, auth_results, replied, replied_at, draft_data, in_reply_to, references, thread_index, can_unsubscribe): (String, String, String, String, String, String, String, String, String, i32, i32, i32, String, i32, i32, String, String, String, i32, Option<String>, Option<String>, String, String, String, bool)| {
         let (to_recipients, cc_recipients) = recipients_by_email.remove(&id).unwrap_or_default();
         let photo_url = contact_photos.get(&fe.to_lowercase()).cloned();
         let attachments = attachments_by_email.remove(&id).unwrap_or_default();
         let labels = labels_by_email.remove(&id).unwrap_or_default();
+        let mut label_folders = label_folders_by_email.remove(&id).unwrap_or_default();
+        label_folders.retain(|f| *f != folder);
         let search_text = search_text::build(&body);
         let no_reply = reply_verdicts
             .get(&id)
@@ -5662,9 +6991,14 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
             has_attachment: att != 0,
             attachments,
             folder,
+            label_folders,
             reply_to,
             no_reply,
             message_id,
+            in_reply_to,
+            references,
+            thread_index,
+            can_unsubscribe,
             auth_results,
             labels,
             draft_data: draft_data.and_then(|s| serde_json::from_str(&s).ok()),
@@ -5780,6 +7114,31 @@ fn query_user_labels_for(
             continue;
         }
         by_email.entry(email_id).or_default().push(label.trim_start_matches('\\').to_string());
+    }
+    by_email
+}
+
+/// The user folders holding a server copy of every message matching `in_view`.
+fn query_label_folders_for(
+    conn: &Connection,
+    in_view: &str,
+    params: &[&dyn rusqlite::ToSql],
+) -> std::collections::HashMap<String, Vec<String>> {
+    let mut by_email: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    let sql = format!(
+        "SELECT DISTINCT email_id, folder FROM imap_uid_map
+         WHERE email_id IN {in_view} ORDER BY email_id, folder"
+    );
+    let Ok(mut stmt) = conn.prepare(&sql) else { return by_email };
+    let rows = stmt.query_map(params, |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    });
+    let Ok(rows) = rows else { return by_email };
+    for (email_id, folder) in rows.filter_map(|r| r.ok()) {
+        if folder.starts_with(imap_client::OWN_FOLDER_PREFIX) {
+            by_email.entry(email_id).or_default().push(folder);
+        }
     }
     by_email
 }
@@ -5960,22 +7319,30 @@ fn search_recipients(
         }
     }
 
-    // 4. Previous recipients from sent emails
+    // 4. Everyone this account has written to, most recently written first.
     {
-        let mut stmt = conn
-            .prepare(
-                "SELECT DISTINCT r.name, r.email, r.initials, r.color
-                 FROM email_recipients r
-                 INNER JOIN emails e ON e.id = r.email_id
-                 WHERE e.folder = 'sent'
-                   AND (LOWER(r.name) LIKE ?1 OR LOWER(r.email) LIKE ?1)
-                   AND LOWER(r.email) NOT IN (SELECT email FROM ignored_addresses)
-                 ORDER BY r.name
-                 LIMIT 20",
-            )
-            .map_err(|e| e.to_string())?;
+        // Mail is stored under the login, so the Sent folder belongs to it.
+        let login = account_id.as_deref().and_then(|id| login::resolve(&conn, id).ok());
+        let sql = format!(
+            // MAX() in the select list makes SQLite take the name from the newest message.
+            "SELECT r.name, r.email, r.initials, r.color, MAX(e.date) AS last_sent
+             FROM email_recipients r
+             INNER JOIN emails e ON e.id = r.email_id
+             WHERE e.folder = 'sent' {}
+               AND (LOWER(r.name) LIKE ?1 OR LOWER(r.email) LIKE ?1)
+               AND LOWER(r.email) NOT IN (SELECT email FROM ignored_addresses)
+             GROUP BY LOWER(r.email)
+             ORDER BY last_sent DESC
+             LIMIT 20",
+            if login.is_some() { "AND e.account_id = ?2" } else { "" }
+        );
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let params: Vec<&dyn rusqlite::ToSql> = match &login {
+            Some(l) => vec![&pattern, l],
+            None => vec![&pattern],
+        };
         let rows = stmt
-            .query_map(rusqlite::params![pattern], |row| {
+            .query_map(params.as_slice(), |row| {
                 Ok(RecipientSuggestion {
                     name: row.get(0)?,
                     email: row.get(1)?,
@@ -6223,7 +7590,7 @@ fn query_contact_addresses(conn: &Connection, contact_id: &str, legacy: &Option<
 
 fn query_cal_categories(conn: &Connection, view: &login::View) -> Vec<CalendarCategory> {
     let sql = format!(
-        "SELECT cs.collection_url, cs.display_name, cs.color, cs.visible, cs.calendar_group
+        "SELECT cs.collection_url, cs.display_name, cs.color, cs.visible, cs.calendar_group, cs.is_default
          FROM caldav_collection_state cs
          WHERE cs.account_id = ?1{}
          ORDER BY
@@ -6239,6 +7606,7 @@ fn query_cal_categories(conn: &Connection, view: &login::View) -> Vec<CalendarCa
             color: row.get(2)?,
             visible: row.get::<_, i32>(3)? != 0,
             group: row.get(4)?,
+            is_default: row.get::<_, i32>(5)? != 0,
         })
     })
     .unwrap()
@@ -6255,7 +7623,10 @@ pub fn query_events(conn: &Connection, view: &login::View) -> Vec<CalendarEvent>
                 e.location, e.description,
                 e.is_all_day, e.calendar_id, e.is_online_meeting,
                 COALESCE(cs.display_name, e.calendar_id) AS calendar_name,
-                e.rrule, e.exdates, e.alert_minutes, e.meeting_url
+                e.rrule, e.exdates, e.alert_minutes, e.meeting_url,
+                e.organizer_name, e.organizer_email,
+                (SELECT rs.uid FROM caldav_resource_state rs WHERE rs.account_id = e.account_id AND rs.event_id = e.id LIMIT 1) AS uid,
+                e.source_tzid
          FROM calendar_events e
          LEFT JOIN caldav_collection_state cs
            ON cs.account_id = e.account_id AND cs.collection_url = e.calendar_id
@@ -6268,12 +7639,13 @@ pub fn query_events(conn: &Connection, view: &login::View) -> Vec<CalendarEvent>
         Ok((event_id, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?,
             row.get(5)?, row.get(6)?, row.get::<_, i32>(7)?, row.get(8)?,
             row.get::<_, i32>(9)?, row.get::<_, String>(10)?, row.get::<_, Option<String>>(11)?,
-            row.get::<_, Option<String>>(12)?, row.get::<_, Option<i32>>(13)?, row.get::<_, Option<String>>(14)?))
+            row.get::<_, Option<String>>(12)?, row.get::<_, Option<i32>>(13)?, row.get::<_, Option<String>>(14)?,
+            (row.get::<_, Option<String>>(15)?, row.get::<_, Option<String>>(16)?, row.get::<_, Option<String>>(17)?, row.get::<_, Option<String>>(18)?)))
     })
     .unwrap()
     .filter_map(|r| r.ok())
-    .map(|(id, title, start, end, color, location, description, all_day, cal_id, online, cal_name, rrule, exdates_raw, alert_mins, meeting_url):
-         (String, String, String, String, String, Option<String>, Option<String>, i32, String, i32, String, Option<String>, Option<String>, Option<i32>, Option<String>)| {
+    .map(|(id, title, start, end, color, location, description, all_day, cal_id, online, cal_name, rrule, exdates_raw, alert_mins, meeting_url, (org_name, org_email, uid, source_tzid)):
+         (String, String, String, String, String, Option<String>, Option<String>, i32, String, i32, String, Option<String>, Option<String>, Option<i32>, Option<String>, (Option<String>, Option<String>, Option<String>, Option<String>))| {
         let attendees_list = query_event_attendees(conn, &id);
         let attendees = if attendees_list.is_empty() { None } else { Some(attendees_list) };
         let is_online = if online != 0 { Some(true) } else { None };
@@ -6300,14 +7672,28 @@ pub fn query_events(conn: &Connection, view: &login::View) -> Vec<CalendarEvent>
             is_online_meeting: is_online,
             meeting_url,
             alert_minutes: alert_mins,
+            organizer: org_email.filter(|e| !e.is_empty())
+                .map(|email| invite_attendee(org_name.as_deref().unwrap_or(""), &email, "required", None)),
+            uid: uid.filter(|u| !u.is_empty()),
+            source_tzid,
         }
     })
     .collect()
 }
 
+/// Write `attendees` (name, email, role, PARTSTAT) for `event_id`.
+fn insert_attendees(conn: &Connection, event_id: &str, attendees: &[(String, String, String, String)]) {
+    for (name, email, role, partstat) in attendees {
+        conn.execute(
+            "INSERT INTO event_attendees (event_id, name, email, initials, color, role, partstat) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            rusqlite::params![event_id, name, email, make_initials(name, email), make_avatar_color(email), role, caldav_client::ical_partstat(partstat)],
+        ).ok();
+    }
+}
+
 fn query_event_attendees(conn: &Connection, event_id: &str) -> Vec<EventAttendee> {
     let mut stmt = conn
-        .prepare("SELECT name, email, initials, color, role FROM event_attendees WHERE event_id = ?1")
+        .prepare("SELECT name, email, initials, color, role, partstat FROM event_attendees WHERE event_id = ?1")
         .unwrap();
     stmt.query_map(rusqlite::params![event_id], |row| {
         Ok(EventAttendee {
@@ -6316,6 +7702,7 @@ fn query_event_attendees(conn: &Connection, event_id: &str) -> Vec<EventAttendee
             initials: row.get(2)?,
             color: row.get(3)?,
             role: row.get::<_, String>(4).unwrap_or_else(|_| "required".to_string()),
+            status: row.get::<_, Option<String>>(5).unwrap_or(None),
         })
     })
     .unwrap()
@@ -6347,7 +7734,7 @@ fn parse_rrule_to_recurrence(rrule: &str) -> Option<RecurrenceParam> {
                 }
                 "UNTIL" => {
                     // "20261231T235959Z" → "2026-12-31"
-                    if v.len() >= 8 {
+                    if v.len() >= 8 && v.is_ascii() {
                         end_date = Some(format!("{}-{}-{}", &v[0..4], &v[4..6], &v[6..8]));
                     }
                 }
@@ -6661,17 +8048,36 @@ fn list_dav_users(state: tauri::State<'_, AppState>) -> Result<Vec<(String, Stri
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // Focus the existing window when a second instance is launched
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_focus();
             }
+            // A second launch by opening an .ics file hands the file to this one.
+            if let Some(path) = calendar_file_arg(args.clone().into_iter()) {
+                let _ = tauri::Emitter::emit(app, "calendar:open-file", path);
+            }
+            mail_window::open_mail_arg(app, args);
         }))
+        .manage(mail_window::MailWindowRequests::default())
+        // Size, position and maximised state only: the window draws its own title bar, so decorations stay off.
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::SIZE
+                        | tauri_plugin_window_state::StateFlags::POSITION
+                        | tauri_plugin_window_state::StateFlags::MAXIMIZED,
+                )
+                .with_filter(|label| label == "main")
+                .build(),
+        )
         .plugin(tauri_plugin_log::Builder::new().level(LevelFilter::Info).build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
+            // Leftovers from a run that ended without a clean exit.
+            std::thread::spawn(clear_opened_attachments);
             let storage_dir = resolve_storage_dir(app);
             migrate_legacy_database(app, &storage_dir);
             std::fs::create_dir_all(&storage_dir).expect("failed to create storage dir");
@@ -6684,6 +8090,9 @@ pub fn run() {
             sync_state::init_sync_tables(&conn).expect("failed to initialize sync tables");
             ai_config::init_ai_tables(&conn).expect("failed to initialize AI tables");
             db::run_migrations(&conn).expect("failed to run database migrations");
+            settings_sync_local::init_tables(&conn).expect("failed to initialize settings sync tables");
+            tasks::init_tables(&conn).expect("failed to initialize task tables");
+            star_reminders::init_tables(&conn).expect("failed to initialize star reminder table");
 
             // Only seed mock data in debug builds (tauri dev).
             // Release builds (tauri build) start with an empty database.
@@ -6701,6 +8110,7 @@ pub fn run() {
                 offline_workers: Mutex::new(std::collections::HashMap::new()),
                 event_seq: AtomicU64::new(0),
                 syncing_logins: Mutex::new(std::collections::HashSet::new()),
+                inbox_watchers: Mutex::new(std::collections::HashMap::new()),
             });
 
             // Resume offline-download workers for any accounts that had the
@@ -6716,7 +8126,13 @@ pub fn run() {
             bench::bench_sample,
             bench::bench_append,
             get_all_accounts,
+            mail_window::open_mail_window,
+            mail_window::take_mail_window_request,
+            mail_window::launch_mail_arg,
+            mail_window::read_eml_file,
             window_chrome,
+            regional_settings,
+            user_display_name,
             get_setting,
             set_setting,
             get_storage_info,
@@ -6734,11 +8150,22 @@ pub fn run() {
             set_account_positions,
             update_email_read,
             update_email_starred,
+            star_reminders::star_reminders_list,
+            star_reminders::star_reminder_set,
             update_email_replied,
             update_email_pinned,
             update_email_focused,
             delete_email,
             empty_folder,
+            create_folder,
+            relocate_folder,
+            move_emails,
+            delete_emails,
+            set_read_many,
+            mark_folder_read,
+            delete_folder,
+            standard_folder_choices,
+            set_standard_folder,
             move_email,
             save_draft,
             delete_draft,
@@ -6749,19 +8176,43 @@ pub fn run() {
             save_carddav_settings,
             load_carddav_settings,
             sync_mail,
+            watch_inbox,
+            unsubscribe,
+            unsubscribe_target,
             fetch_email_body,
             fetch_previews_around,
             open_attachment,
+            copy_attachment,
+            attachment_content,
+            save_all_attachments,
             open_draft_attachment,
             save_attachment,
             preview_calendar_attachment,
+            filed_meeting_requests,
+            sender_signature_inputs,
+            store_sender_signature,
+            mark_meeting_requests_filed,
             respond_to_calendar_invite,
+            respond_to_calendar_event,
+            read_calendar_file,
+            read_calendar_attachment,
+            launch_calendar_file,
             send_email,
             flush_outbox,
+            list_outbox,
+            retry_outbox_message,
+            delete_outbox_message,
+            queue_delayed_email,
+            reschedule_outbox_message,
             discover_mail_settings,
             test_imap_connection,
+            google_sign_in_available,
+            google_sign_in,
             test_smtp_connection,
             test_caldav_connection,
+            list_caldav_calendars,
+            discover_dav_services,
+            set_caldav_calendar_choice,
             test_carddav_connection,
             sync_calendars,
             sync_contacts,
@@ -6795,20 +8246,73 @@ pub fn run() {
             get_sender_blocklist,
             get_ai_config,
             set_ai_config,
+            remove_decision_key,
             test_ai_config,
             test_decision_config,
             get_account_ai_features,
             set_account_ai_features,
             classify_inbox,
             ai_draft_reply,
+            settings_sync_local::settings_sync_profiles,
+            settings_sync_local::settings_sync_create_profile,
+            settings_sync_local::settings_sync_add_account,
+            settings_sync_local::settings_sync_set_carrier,
+            settings_sync_local::settings_sync_forget,
+            settings_sync_local::settings_sync_export,
+            settings_sync_local::settings_sync_import,
+            settings_sync_local::settings_sync_discover,
+            settings_sync_local::settings_sync_stored,
+            settings_sync_local::settings_sync_run,
+            tasks::get_tasks,
+            tasks::sync_tasks,
+            tasks::save_task,
+            tasks::delete_task,
+            tasks::set_task_list_visible,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                clear_opened_attachments();
+            }
+        });
+}
+
+/// Attachments opened from mail are written here so the desktop can open them.
+fn opened_attachments_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("mail_attachments")
+}
+
+/// Deletes opened attachments file by file, so one still held open by another
+/// program is left for the next run instead of stopping the rest.
+fn clear_opened_attachments() {
+    let Ok(dirs) = std::fs::read_dir(opened_attachments_dir()) else { return };
+    for dir in dirs.flatten() {
+        if let Ok(files) = std::fs::read_dir(dir.path()) {
+            for f in files.flatten() {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+        let _ = std::fs::remove_dir(dir.path());
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Standard folders and the settings folder are never moved, renamed or deleted, and no folder goes into itself.
+    #[test]
+    fn standard_folders_stay_and_no_folder_moves_into_itself() {
+        for id in ["inbox", "sent", "drafts", "deleted", "junk", "archive", "imap:Simple Mail Settings"] {
+            assert!(own_folder_path(id).is_err(), "{id} must not move");
+        }
+        assert_eq!(own_folder_path("imap:Reise"), Ok("Reise"));
+        assert!(imap_client::relocated_name("Reise", "Reise/Italia", "Reise", "/").is_err());
+        assert!(imap_client::relocated_name("Reise", "Reise", "Reise", "/").is_err());
+        assert_eq!(imap_client::relocated_name("Reise", "INBOX", "Reise", "/").unwrap(), "INBOX/Reise");
+        assert_eq!(imap_client::relocated_name("Reise", "Reiser", "Reise", "/").unwrap(), "Reiser/Reise");
+    }
 
     /// An Outlook meeting request, trimmed to the properties the preview reads.
     const OUTLOOK_INVITE: &str = "BEGIN:VCALENDAR\r\n\
@@ -7056,6 +8560,50 @@ SUMMARY:Planning Review\r\n",
         assert!(build_calendar_invite("just some text", "notes.txt".into()).is_err());
     }
 
+    /// A Teams cancellation and a request carry METHOD in any case and each
+    /// attendee's answer; the card shows both, so a slip shows a person the
+    /// wrong answer or offers to accept a cancelled meeting.
+    #[test]
+    fn an_invitation_carries_its_method_and_each_attendees_answer() {
+        let ical = OUTLOOK_INVITE
+            .replace("METHOD:REQUEST", "METHOD:cancel")
+            .replace("ATTENDEE;ROLE=REQ-PARTICIPANT;CN=Shaw Tan", "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=accepted;CN=Shaw Tan")
+            .replace("ATTENDEE;ROLE=OPT-PARTICIPANT;CN=Sam Patel", "ATTENDEE;PARTSTAT=DECLINED;ROLE=OPT-PARTICIPANT;CN=Sam Patel")
+            .replace("DESCRIPTION:", "ATTENDEE;CN=Kim:mailto:kim@partner.example\r\nDESCRIPTION:");
+        let invite = build_calendar_invite(&ical, "invite.ics".into()).unwrap();
+
+        assert_eq!(invite.method, "CANCEL");
+        let status: Vec<_> = invite.attendees.iter().map(|a| a.status.as_deref().unwrap_or("")).collect();
+        assert_eq!(status, ["ACCEPTED", "DECLINED", "NEEDS-ACTION"]);
+    }
+
+    /// A file of several events lists each one; a change to one occurrence
+    /// folds into its series, and an event with no readable start is marked
+    /// so the import refuses the whole selection rather than half of it.
+    #[test]
+    fn a_calendar_file_lists_every_event_and_marks_the_unreadable_one() {
+        let ev = |uid: &str, extra: &str| format!(
+            "BEGIN:VEVENT\r\nUID:{uid}\r\nSUMMARY:{uid}\r\nDTSTART:20261201T090000Z\r\nDTEND:20261201T100000Z\r\n{extra}END:VEVENT\r\n");
+        let ical = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{}{}{}{}{}{}END:VCALENDAR\r\n",
+            ev("one", ""),
+            ev("series", "RRULE:FREQ=WEEKLY\r\nX-UNKNOWN-PROP:ignored\r\n"),
+            ev("series", "RECURRENCE-ID:20261208T090000Z\r\n"),
+            ev("three", "ATTACH:https://example.invalid/never-fetched\r\n"),
+            ev("four", ""),
+            "BEGIN:VEVENT\r\nUID:broken\r\nSUMMARY:broken\r\nDTSTART:not-a-date\r\nEND:VEVENT\r\n",
+        );
+        let invites = build_calendar_invites(&ical, "five.ics").unwrap();
+
+        let uids: Vec<_> = invites.iter().map(|i| i.uid.as_str()).collect();
+        assert_eq!(uids, ["one", "series", "three", "four", "broken"]);
+        assert!(invites[1].has_changed_occurrences);
+        assert!(invites[1].recurrence.is_some());
+        let refused: Vec<_> = invites.iter().filter(|i| i.problem.is_some()).map(|i| i.uid.as_str()).collect();
+        assert_eq!(refused, ["broken"]);
+        assert!(build_calendar_invites("not a calendar", "x.ics").is_err());
+    }
+
     #[test]
     fn method_defaults_to_empty_when_absent() {
         assert_eq!(ical_method("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"), "");
@@ -7069,5 +8617,137 @@ SUMMARY:Planning Review\r\n",
         assert_eq!(sanitize_attachment_filename("report.pdf"), "report.pdf");
         assert_eq!(sanitize_attachment_filename(".."), "attachment");
         assert_eq!(sanitize_attachment_filename("  "), "attachment");
+    }
+
+    #[test]
+    fn dangerous_attachments_cannot_be_opened() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)").unwrap();
+        let default = blocked_extensions(&conn);
+        for name in ["invoice.exe", "invoice.exe.", "invoice.EXE . .", "help.chm", "page.html", "disk.vhdx", "app.msix", "add.xll", "snap.msc", "x.tar.gz"] {
+            let safe = sanitize_attachment_filename(name);
+            assert!(is_blocked_for_open(&safe, &default), "{name} opened as {safe}");
+            assert!(is_blocked_for_open(name, &default), "{name} opened unsanitised");
+        }
+        assert_eq!(sanitize_attachment_filename("invoice.pdf:x.exe"), "invoice.pdf");
+        assert!(!is_blocked_for_open(&sanitize_attachment_filename("report.pdf."), &default));
+
+        // A user-edited list replaces the default; an empty one means the default again.
+        conn.execute("INSERT INTO settings VALUES (?1, ?2)", [BLOCKED_TYPES_KEY, r#"[".PDF", "exe"]"#]).unwrap();
+        let edited = blocked_extensions(&conn);
+        assert!(is_blocked_for_open("report.pdf. ", &edited));
+        assert!(is_blocked_for_open("invoice.exe.", &edited));
+        assert!(!is_blocked_for_open("archive.zip", &edited));
+        conn.execute("UPDATE settings SET value = '[]' WHERE key = ?1", [BLOCKED_TYPES_KEY]).unwrap();
+        assert!(is_blocked_for_open("archive.zip", &blocked_extensions(&conn)));
+    }
+
+    #[test]
+    fn moving_a_meeting_asks_again_and_other_changes_keep_answers() {
+        let snap = |start: &str, location: &str, description: &str| invitations::Snapshot {
+            title: "Plan".into(), start: start.into(), end: "2026-12-01T10:00:00Z".into(),
+            location: Some(location.into()), description: Some(description.into()),
+            attendees: vec![("Ann".into(), "ann@example.com".into())], ..Default::default()
+        };
+        let answered = || vec![("Ann".to_string(), "ann@example.com".to_string(), "required".to_string(), "ACCEPTED".to_string())];
+        let prev = snap("2026-12-01T09:00:00Z", "Room 1", "Agenda");
+        let answers_after = |now: invitations::Snapshot| {
+            let mut a = answered();
+            invitations::plan(Some(&prev), &now).reset_answers(&mut a);
+            a[0].3.clone()
+        };
+        assert_eq!(answers_after(snap("2026-12-01T08:30:00Z", "Room 1", "Agenda")), "NEEDS-ACTION");
+        assert_eq!(answers_after(invitations::Snapshot { rrule: Some("FREQ=WEEKLY".into()), ..prev.clone() }), "NEEDS-ACTION");
+        assert_eq!(answers_after(snap("2026-12-01T09:00:00Z", "Room 2", "New agenda")), "ACCEPTED");
+    }
+
+    fn calendar_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_db(&conn).unwrap();
+        sync_state::init_sync_tables(&conn).unwrap();
+        db::run_migrations(&conn).unwrap();
+        conn
+    }
+
+    #[test]
+    fn a_calendar_of_another_login_gets_no_credentials() {
+        let conn = calendar_db();
+        for (id, login) in [("first", "first"), ("second", "second")] {
+            conn.execute("INSERT INTO accounts (id, name, email, initials, color, login_id) VALUES (?1, ?1, ?1, 'A', '#000', ?2)",
+                rusqlite::params![id, login]).unwrap();
+        }
+        conn.execute("INSERT INTO caldav_collection_state (account_id, collection_url) VALUES ('first', 'https://dav.first.example/cal/')", []).unwrap();
+        assert!(calendar_belongs(&conn, "first", "https://dav.first.example/cal/"));
+        assert!(!calendar_belongs(&conn, "second", "https://dav.first.example/cal/"));
+        assert!(calendar_belongs(&conn, "second", "personal"));
+    }
+
+    #[test]
+    fn an_older_invitation_copy_is_never_applied() {
+        assert!(invitation_is_older(1, None, 2, None));
+        assert!(invitation_is_older(2, Some("2026-11-01T10:00:00Z"), 2, Some("2026-11-02T10:00:00Z")));
+        assert!(!invitation_is_older(2, Some("2026-11-03T10:00:00Z"), 2, Some("2026-11-02T10:00:00Z")));
+        assert!(!invitation_is_older(2, None, 2, Some("2026-11-02T10:00:00Z")));
+        assert!(!invitation_is_older(3, Some("2026-11-01T10:00:00Z"), 2, Some("2026-11-02T10:00:00Z")));
+    }
+
+    #[test]
+    fn a_cancellation_with_one_bad_address_reaches_the_others() {
+        let event = caldav_client::ParsedEvent {
+            uid: "u1".into(), summary: "Review".into(), dtstart: "2026-12-01T09:00:00Z".into(), dtend: "2026-12-01T10:00:00Z".into(),
+            location: None, description: None, is_all_day: false, organizer: Some(("Org".into(), "org@example.org".into())),
+            attendees: vec![], rrule: None, exdates: None, alert_minutes: None, source_tzid: None, dtstamp: None,
+            recurrence_id: None, sequence: 1, resource_url: String::new(), etag: String::new(),
+        };
+        let plan = invitations::Plan {
+            cancel: vec![("Ann".into(), "ann@example.org".into()), ("Bad".into(), "not an address".into())],
+            bump: true, ..Default::default()
+        };
+        let organizer = ("Org".to_string(), "org@example.org".to_string());
+        let texts = invitations::InvitationTexts::english(&event);
+        let prepared = invitations::prepare(&event, None, &plan, &texts, &organizer).unwrap().unwrap();
+        assert_eq!(prepared.msgs.len(), 1);
+        assert_eq!(prepared.msgs[0].to, vec![("Ann".to_string(), "ann@example.org".to_string())]);
+        assert!(prepared.invalid.is_empty());
+    }
+
+    #[test]
+    fn the_delivery_record_keeps_only_undelivered_recipients() {
+        use invitations::Kind;
+        let conn = calendar_db();
+        let ann = ("Ann".to_string(), "ann@example.org".to_string());
+        let bob = ("Bob".to_string(), "bob@example.org".to_string());
+        invitations::queue(&conn, "acct", "ev1", "Review", "org@example.org", Kind::Invitation, &[ann.clone(), bob.clone()], b"raw", false).unwrap();
+        invitations::queue(&conn, "acct", "ev1", "Review", "org@example.org", Kind::Update, &[], b"raw", true).unwrap();
+        let kept = invitations::queued(&conn, "acct");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].pending, vec![ann.clone(), bob.clone()]);
+        assert!(invitations::queued(&conn, "other").is_empty());
+
+        // A newer message to Ann takes her off the older one; another meeting's message changes nothing.
+        invitations::supersede(&conn, "acct", "ev2", &[bob.clone()]).unwrap();
+        invitations::supersede(&conn, "acct", "ev1", &[("ANN".into(), "ANN@example.org".into())]).unwrap();
+        assert_eq!(invitations::queued(&conn, "acct")[0].pending, vec![bob.clone()]);
+
+        // Delivered to everyone left: the record is gone.
+        let id = invitations::queued(&conn, "acct")[0].id.clone();
+        invitations::set_pending(&conn, &id, &[], true).unwrap();
+        assert!(invitations::queued(&conn, "acct").is_empty());
+    }
+
+    #[test]
+    fn a_deleted_meeting_drops_its_kept_invitation_but_not_its_cancellation() {
+        use invitations::Kind;
+        let conn = calendar_db();
+        let ann = [("Ann".to_string(), "ann@example.org".to_string())];
+        conn.execute("INSERT INTO accounts (id, name, email, initials, color, login_id) VALUES ('acct', 'acct', 'acct', 'A', '#000', 'acct')", []).unwrap();
+        conn.execute("INSERT INTO calendar_events (id, account_id, title, start, end, color, calendar_id)
+                      VALUES ('live', 'acct', 'Kept', '2026-12-01T10:00:00Z', '2026-12-01T11:00:00Z', '#000', 'cal')", []).unwrap();
+        for (event, kind) in [("live", Kind::Invitation), ("gone", Kind::Invitation), ("gone", Kind::Update), ("gone", Kind::Cancel)] {
+            invitations::queue(&conn, "acct", event, "Review", "org@example.org", kind, &ann, b"raw", false).unwrap();
+        }
+        invitations::drop_orphans(&conn, "acct").unwrap();
+        let left: Vec<_> = invitations::queued(&conn, "acct").into_iter().map(|q| (q.event_id, q.kind.as_str())).collect();
+        assert_eq!(left, vec![("live".to_string(), "invitation"), ("gone".to_string(), "cancel")]);
     }
 }

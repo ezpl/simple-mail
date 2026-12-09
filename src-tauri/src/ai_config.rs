@@ -38,7 +38,7 @@ pub struct AiConfig {
     pub draft_model: String,
     pub max_tokens: i32,
     pub temperature: f64,
-    /// Decision model API root, e.g. `https://api.typesafe.ai/v1`. Empty = unset.
+    /// Decision model API root; empty means `DEFAULT_DECISION_BASE_URL`.
     #[serde(default)]
     pub decision_base_url: String,
     /// Same keep-on-empty contract as `api_key`.
@@ -47,6 +47,8 @@ pub struct AiConfig {
     #[serde(default = "default_decision_model")]
     pub decision_model: String,
 }
+
+pub const DEFAULT_DECISION_BASE_URL: &str = "https://api.typesafe.ai/v1";
 
 fn default_decision_model() -> String {
     "jev-latest".to_string()
@@ -75,9 +77,18 @@ impl AiConfig {
         !self.base_url.trim().is_empty()
     }
 
-    /// A decision model is configured — it answers every decision.
+    /// A decision model is configured — it answers every decision. Its key is what turns it on;
+    /// removing the key turns it off.
     pub fn has_decision_model(&self) -> bool {
-        !self.decision_base_url.trim().is_empty()
+        !self.decision_api_key.is_empty()
+    }
+
+    /// The decision model's address, the TypeSafe one when none is stored.
+    pub fn decision_url(&self) -> &str {
+        match self.decision_base_url.trim() {
+            "" => DEFAULT_DECISION_BASE_URL,
+            url => url,
+        }
     }
 
     /// Some model can answer decisions (the decision model, else the language

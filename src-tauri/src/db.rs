@@ -230,6 +230,9 @@ pub fn init_db(conn: &Connection) -> Result<()> {
     // Composer state (ComposeDraft JSON) for locally saved drafts, so a draft
     // reopens with Bcc/attachments intact after a restart. NULL for synced mail.
     conn.execute("ALTER TABLE emails ADD COLUMN draft_data TEXT", []).ok();
+    // User IMAP folders: parent folder's local id, and whether the folder holds mail.
+    conn.execute("ALTER TABLE folders ADD COLUMN parent TEXT NOT NULL DEFAULT ''", []).ok();
+    conn.execute("ALTER TABLE folders ADD COLUMN selectable INTEGER NOT NULL DEFAULT 1", []).ok();
 
     // Multi-value contact child tables (vCard 3.0 / CardDAV-aligned)
     conn.execute_batch("
@@ -440,6 +443,42 @@ mod tests {
             "second run minted a login for a view-only account"
         );
     }
+
+    /// A placeholder calendar holding events must survive; empty ones go, and a
+    /// login left with nothing and no CalDAV gets its one local calendar.
+    #[test]
+    fn placeholder_calendars_with_events_are_kept() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        crate::sync_state::init_sync_tables(&conn).unwrap();
+        for login in ["kept", "bare"] {
+            conn.execute("INSERT INTO logins (id) VALUES (?1)", [login]).unwrap();
+            conn.execute(
+                "INSERT INTO accounts (id, name, email, initials, color, login_id) VALUES (?1, ?1, 'a@example.org', 'A', '#000', ?1)",
+                [login],
+            ).unwrap();
+            for slug in ["personal", "work", "birthdays", "holidays"] {
+                conn.execute(
+                    "INSERT INTO caldav_collection_state (account_id, collection_url, ctag, display_name, color, visible) VALUES (?1, ?2, '', ?2, '#000', 1)",
+                    [login, slug],
+                ).unwrap();
+            }
+        }
+        conn.execute(
+            "INSERT INTO calendar_events (id, account_id, title, start, end, color, is_all_day, calendar_id)
+             VALUES ('ev', 'kept', 'Dentist', '2026-01-01T09:00', '2026-01-01T10:00', '#000', 0, 'work')",
+            [],
+        ).unwrap();
+
+        migrate_drop_placeholder_calendars(&conn);
+
+        let urls = |login: &str| -> Vec<String> {
+            let mut stmt = conn.prepare("SELECT collection_url FROM caldav_collection_state WHERE account_id = ?1 ORDER BY collection_url").unwrap();
+            stmt.query_map([login], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+        };
+        assert_eq!(urls("kept"), vec!["work"]);
+        assert_eq!(urls("bare"), vec!["local"]);
+    }
 }
 
 /// Check whether a sender is blocked for a given account.
@@ -499,6 +538,65 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     // Add meeting_url column to calendar_events (idempotent)
     conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN meeting_url TEXT").ok();
 
+    // Meeting invitations: who organised the event, and each attendee's answer (idempotent)
+    conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN organizer_name TEXT").ok();
+    conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN organizer_email TEXT").ok();
+    conn.execute_batch("ALTER TABLE event_attendees ADD COLUMN partstat TEXT").ok();
+
+    // The SEQUENCE of a meeting the user organises, raised on each change attendees must hear about (idempotent)
+    conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN sequence INTEGER NOT NULL DEFAULT 0").ok();
+
+    // The organiser's time zone, and the DTSTAMP that orders two copies of one SEQUENCE (idempotent)
+    conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN source_tzid TEXT").ok();
+    conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN dtstamp TEXT").ok();
+
+    // query_events looks up each event's resource and attendees; without these it is quadratic.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_caldav_resource_event ON caldav_resource_state(account_id, event_id)", []).ok();
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_event_attendees_event ON event_attendees(event_id)", []).ok();
+
+    // Invitation messages not yet delivered to some attendees, retried with the outbox.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS invitation_outbox (
+            id         TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            event_id   TEXT NOT NULL,
+            title      TEXT NOT NULL DEFAULT '',
+            kind       TEXT NOT NULL,
+            from_email TEXT NOT NULL,
+            pending    TEXT NOT NULL,
+            raw        BLOB NOT NULL,
+            copied     INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )",
+    ).ok();
+
+    // The server's default calendar, where meeting requests are filed at sync (idempotent)
+    conn.execute_batch("ALTER TABLE caldav_collection_state ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0").ok();
+    // Inbox messages already looked at for a meeting request, so a removed or declined one is not filed again.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS filed_meeting_requests (
+            account_id TEXT NOT NULL,
+            email_id   TEXT NOT NULL,
+            PRIMARY KEY (account_id, email_id)
+        )",
+    ).ok();
+
+    // The run of lines each sender ends their messages with, learned from stored mail; `basis` names
+    // the messages it was learned from, so it is learned again once a newer one is stored.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sender_signatures (
+            address TEXT PRIMARY KEY,
+            basis   TEXT NOT NULL,
+            tail    TEXT NOT NULL
+        )",
+    ).ok();
+
+    // Messages with a winmail.dat are read again once, so they show as converted mail (one-time, flagged)
+    migrate_winmail_bodies(conn);
+
+    // Meetings stored before these columns are read again from the server once (one-time, flagged)
+    migrate_calendar_refetch(conn);
+
     // Add auth_results column to emails (idempotent)
     conn.execute_batch("ALTER TABLE emails ADD COLUMN auth_results TEXT NOT NULL DEFAULT ''").ok();
 
@@ -506,6 +604,37 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     // spam / phishing / replyability judgments. Empty for mail synced before
     // this column existed.
     conn.execute_batch("ALTER TABLE emails ADD COLUMN raw_headers TEXT NOT NULL DEFAULT ''").ok();
+
+    // Conversation headers (idempotent). When the columns are new, every
+    // folder's envelopes are fetched again from its lowest stored UID, so
+    // stored mail gains them and mail never stored is not downloaded whole.
+    let thread_columns_added = conn
+        .execute_batch("ALTER TABLE emails ADD COLUMN in_reply_to TEXT NOT NULL DEFAULT ''")
+        .is_ok();
+    conn.execute_batch("ALTER TABLE emails ADD COLUMN thread_refs TEXT NOT NULL DEFAULT ''").ok();
+    let thread_columns_added = conn
+        .execute_batch("ALTER TABLE emails ADD COLUMN thread_index TEXT NOT NULL DEFAULT ''")
+        .is_ok() || thread_columns_added;
+    // List-Unsubscribe (RFC 2369) and its One-Click flag (RFC 8058); stored mail gains them the same way.
+    let unsubscribe_columns_added = conn
+        .execute_batch("ALTER TABLE emails ADD COLUMN list_unsubscribe TEXT NOT NULL DEFAULT ''")
+        .is_ok();
+    conn.execute_batch("ALTER TABLE emails ADD COLUMN list_unsubscribe_post INTEGER NOT NULL DEFAULT 0").ok();
+    if thread_columns_added || unsubscribe_columns_added {
+        conn.execute(
+            "UPDATE imap_folder_state SET uid_next = COALESCE(
+                 (SELECT MIN(m.uid) FROM imap_uid_map m
+                  WHERE m.account_id = imap_folder_state.account_id AND m.folder = imap_folder_state.folder),
+                 uid_next)",
+            [],
+        ).ok();
+    }
+
+    // Attachment rows from an earlier extractor are listed again once (one-time, flagged)
+    migrate_relist_attachments(conn);
+
+    // Stored authentication summaries are read again from the stored headers (one-time, flagged)
+    migrate_auth_results(conn);
 
     // Add message_id column to outbox_queue (idempotent) — used to reconcile
     // "sending"-state rows after a crash by searching the Sent folder.
@@ -517,6 +646,8 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     // (possibly a retry, possibly next launch) set \Answered on the original.
     conn.execute_batch("ALTER TABLE outbox_queue ADD COLUMN first_failed_at TEXT").ok();
     conn.execute_batch("ALTER TABLE outbox_queue ADD COLUMN reply_to_email_id TEXT").ok();
+    // Delayed send: the row is not flushed before this moment (RFC 3339, UTC).
+    conn.execute_batch("ALTER TABLE outbox_queue ADD COLUMN send_after TEXT").ok();
 
     // Add position column to accounts (idempotent) and seed it from rowid
     // so existing accounts keep their current insertion order.
@@ -541,6 +672,9 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     // prefetch re-fetches them with the improved extractor.
     migrate_clear_spacer_previews(conn);
 
+    // Previews joined lines without a space ("HeiDa"); rebuild them from stored bodies.
+    migrate_space_preview_line_breaks(conn);
+
     // Normalize double-escaped IMAP quoted-string labels stored before the
     // unescape fix.
     migrate_normalize_escaped_labels(conn);
@@ -553,7 +687,64 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     // establishes accounts.login_id.
     migrate_relink_calendar_logins(conn);
 
+    // Placeholder calendars go; a login without CalDAV keeps one local calendar.
+    migrate_drop_placeholder_calendars(conn);
+
     Ok(())
+}
+
+/// The one local calendar of a login without CalDAV. It is never pushed to a server.
+pub fn insert_local_calendar(conn: &Connection, login_id: &str) -> rusqlite::Result<usize> {
+    conn.execute(
+        "INSERT OR IGNORE INTO caldav_collection_state (account_id, collection_url, ctag, display_name, color, visible, calendar_group)
+         VALUES (?1, 'local', '', 'Calendar', '#0078d4', 1, 'my')",
+        rusqlite::params![login_id],
+    )
+}
+
+/// One-time: remove the four placeholder calendars an older database holds
+/// for each account, keeping any that hold events, then give each login left
+/// with no calendar and no CalDAV its one local calendar.
+fn migrate_drop_placeholder_calendars(conn: &Connection) {
+    let already = conn
+        .query_row("SELECT value FROM settings WHERE key = 'placeholder_calendars_dropped'", [], |row| row.get::<_, String>(0))
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    if already {
+        return;
+    }
+
+    let removed = conn.execute(
+        "DELETE FROM caldav_collection_state
+         WHERE collection_url IN ('personal', 'work', 'birthdays', 'holidays')
+           AND NOT EXISTS (
+               SELECT 1 FROM calendar_events e
+               WHERE e.account_id = caldav_collection_state.account_id
+                 AND e.calendar_id = caldav_collection_state.collection_url
+           )",
+        [],
+    ).unwrap_or(0);
+
+    let bare: Vec<String> = conn
+        .prepare(
+            "SELECT l.id FROM logins l
+             WHERE NOT EXISTS (SELECT 1 FROM caldav_collection_state cs WHERE cs.account_id = l.id)
+               AND NOT EXISTS (SELECT 1 FROM caldav_settings s WHERE s.account_id = l.id AND s.url != '')",
+        )
+        .and_then(|mut stmt| stmt.query_map([], |row| row.get(0))?.collect())
+        .unwrap_or_default();
+    for login_id in &bare {
+        insert_local_calendar(conn, login_id).ok();
+    }
+
+    log::info!(
+        "migrate_drop_placeholder_calendars: removed {} empty placeholder calendar(s), added {} local calendar(s)",
+        removed, bare.len()
+    );
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('placeholder_calendars_dropped', '1')",
+        [],
+    ).ok();
 }
 
 /// Re-key calendar rows saved under an account id instead of its login id.
@@ -698,6 +889,31 @@ fn migrate_normalize_escaped_labels(conn: &Connection) {
         "INSERT OR REPLACE INTO settings (key, value) VALUES ('labels_unescape_normalized', '1')",
         [],
     ).ok();
+}
+
+/// One-time, per PC: rebuild the previews of messages with a stored body, so line breaks and block
+/// boundaries read as spaces. Messages without a stored body keep their preview.
+fn migrate_space_preview_line_breaks(conn: &Connection) {
+    const FLAG: &str = "preview_line_breaks_spaced";
+    if conn.query_row("SELECT value FROM settings WHERE key = ?1", [FLAG], |r| r.get::<_, String>(0)).is_ok_and(|v| v == "1") {
+        return;
+    }
+    let rows: Vec<(String, String, String)> = conn
+        .prepare("SELECT id, body, preview FROM emails WHERE body != '' AND preview != ''")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap_or_default();
+    let mut changed = 0usize;
+    for (id, body, old) in rows {
+        if let Some(new) = crate::imap_client::preview_of_html(&body) {
+            if new != old && conn.execute("UPDATE emails SET preview = ?1 WHERE id = ?2", rusqlite::params![new, id]).is_ok() {
+                changed += 1;
+            }
+        }
+    }
+    log::info!("migrate_space_preview_line_breaks: rebuilt {} preview(s)", changed);
+    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, '1')", [FLAG]).ok();
 }
 
 /// One-time: clear cached preview strings that contain fewer than three
@@ -917,6 +1133,105 @@ fn migrate_cid_bodies(conn: &Connection) {
 
     conn.execute(
         "INSERT OR REPLACE INTO settings (key, value) VALUES ('cid_bodies_cleared', '1')",
+        [],
+    ).ok();
+}
+
+fn migrate_winmail_bodies(conn: &Connection) {
+    let done = conn
+        .query_row("SELECT value FROM settings WHERE key = 'winmail_bodies_cleared'", [], |row| row.get::<_, String>(0))
+        .map(|v| v == "2")
+        .unwrap_or(false);
+    if done { return; }
+    // Bodies converted by an earlier reader start with tnef::CONVERTED_MARK; read them again too.
+    conn.execute(
+        "UPDATE emails SET body = '' WHERE body LIKE '<!--simple-mail:winmail-converted-->%'
+         OR id IN (SELECT email_id FROM email_attachments
+         WHERE mime_type = 'application/ms-tnef' OR lower(filename) = 'winmail.dat')",
+        [],
+    ).ok();
+    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('winmail_bodies_cleared', '2')", []).ok();
+}
+
+/// One-time migration: every server calendar is read again on its next sync, so meetings stored
+/// before the organiser, answer and SEQUENCE columns gain them and their text is stored unescaped.
+/// The ctag gets a sentinel rather than '': an empty ctag marks a phantom collection for deletion.
+fn migrate_calendar_refetch(conn: &Connection) {
+    let done: bool = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'calendar_refetched_for_organiser'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    if done {
+        return;
+    }
+    conn.execute("UPDATE caldav_collection_state SET ctag = 'refetch' WHERE collection_url LIKE 'http%'", []).ok();
+    conn.execute("UPDATE caldav_resource_state SET etag = '' WHERE resource_url LIKE 'http%'", []).ok();
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('calendar_refetched_for_organiser', '1')",
+        [],
+    ).ok();
+}
+
+/// One-time migration: the authentication summary of every message with stored headers is derived
+/// again, so only the receiving server's results count. Messages stored without their headers keep
+/// the summary they have.
+fn migrate_auth_results(conn: &Connection) {
+    let done = conn
+        .query_row("SELECT value FROM settings WHERE key = 'auth_results_receiving_side'", [], |row| row.get::<_, String>(0))
+        .is_ok_and(|v| v == "1");
+    if done { return; }
+    let rows: rusqlite::Result<Vec<(String, String, String)>> = conn
+        .prepare(
+            "SELECT e.id, e.raw_headers, COALESCE(m.incoming_server, l.incoming_server, '')
+             FROM emails e
+             LEFT JOIN mail_server_settings m ON m.account_id = e.account_id
+             LEFT JOIN accounts a ON a.id = e.account_id
+             LEFT JOIN mail_server_settings l ON l.account_id = a.login_id
+             WHERE e.raw_headers != ''",
+        )
+        .and_then(|mut stmt| {
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect();
+            rows
+        });
+    let Ok(rows) = rows else { return };
+    let Ok(tx) = conn.unchecked_transaction() else { return };
+    for (id, headers, host) in &rows {
+        let summary = crate::imap_client::extract_auth_results(headers, host);
+        tx.execute("UPDATE emails SET auth_results = ?2 WHERE id = ?1", rusqlite::params![id, summary]).ok();
+    }
+    tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('auth_results_receiving_side', '1')", []).ok();
+    if tx.commit().is_ok() {
+        log::info!("migrate_auth_results: derived {} summaries again from stored headers", rows.len());
+    }
+}
+
+/// One-time migration: attachment rows of messages holding a winmail.dat (listed whole, not its
+/// files) or an image (the body may show it, which shifts every later index) are dropped, so the
+/// next open lists them again (a message with has_attachment and no rows is fetched again).
+fn migrate_relist_attachments(conn: &Connection) {
+    let done: bool = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'attachment_rows_relisted'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    if done {
+        return;
+    }
+    conn.execute(
+        "DELETE FROM email_attachments WHERE email_id IN
+             (SELECT email_id FROM email_attachments
+              WHERE lower(filename) = 'winmail.dat' OR lower(mime_type) LIKE 'image/%')",
+        [],
+    ).ok();
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('attachment_rows_relisted', '1')",
         [],
     ).ok();
 }

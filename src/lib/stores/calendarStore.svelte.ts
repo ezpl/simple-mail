@@ -10,6 +10,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from './safeListen';
 import { incNetwork, decNetwork, type Activity } from '$lib/networkActivity.svelte';
 import type { CalendarEvent } from '$lib/types';
+import { invitationTexts } from '$lib/inviteText';
 
 export interface CalendarEventUpsertedEvent {
   accountId: string;
@@ -22,6 +23,25 @@ export interface CalendarEventRemovedEvent {
   accountId: string;
   eventId: string;
   seq: number;
+}
+
+/** What a save, delete or retry sent to a meeting's attendees, and what it could not send. */
+export interface CalendarInvitationResultEvent {
+  accountId: string;
+  eventId: string;
+  title: string;
+  invited: string[];
+  updated: string[];
+  cancelled: string[];
+  failed: string[];
+  /** Those of `failed` whose message is sent again with the outbox. */
+  retrying?: string[];
+  /** [code, detail]: invalidAddress, lineBreak, notConfigured, unreachable, rejected, failed. */
+  error: [string, string] | null;
+}
+
+export async function subscribeInvitationResult(handler: (ev: CalendarInvitationResultEvent) => void): Promise<UnlistenFn> {
+  return listen<CalendarInvitationResultEvent>('calendar:invitation-result', (event) => handler(event.payload));
 }
 
 export interface CalendarSyncCompletedEvent {
@@ -103,11 +123,22 @@ export interface SaveCalendarEventArgs {
   description?: string;
   isAllDay: boolean;
   calendarId: string;
-  attendees: { name: string; email: string; initials: string; color: string; role: string }[];
+  attendees: { name: string; email: string; initials: string; color: string; role: string; status?: string }[];
   recurrence?: { freq: string; interval: number; endDate?: string; byDay?: string; exdates?: string[] };
   isOnlineMeeting: boolean;
   meetingUrl?: string;
   alertMinutes?: number;
+  /** Someone else's meeting: saved with them as organiser, never mailed to the attendees. */
+  organizer?: { name: string; email: string; initials: string; color: string; role: string };
+  /** UID for a new event, so an invitation or imported event keeps its own. */
+  uid?: string;
+  /** False files the event without mailing its attendees (an import, a filed invitation, an answer). */
+  notify?: boolean;
+  /** The SEQUENCE a filed invitation carried. */
+  sequence?: number;
+  /** The organiser's time zone and a filed invitation's DTSTAMP; absent keeps the stored ones. */
+  sourceTzid?: string;
+  dtstamp?: string | null;
 }
 
 export function fireSaveCalendarEvent(args: SaveCalendarEventArgs): void {
@@ -128,16 +159,25 @@ export function fireSaveCalendarEvent(args: SaveCalendarEventArgs): void {
     isOnlineMeeting: args.isOnlineMeeting,
     meetingUrl: args.meetingUrl ?? null,
     alertMinutes: args.alertMinutes ?? null,
+    organizer: args.organizer ?? null,
+    uid: args.uid ?? null,
+    notify: args.notify ?? null,
+    sequence: args.sequence ?? null,
+    sourceTzid: args.sourceTzid ?? null,
+    dtstamp: args.dtstamp ?? null,
+    texts: invitationTexts({ start: new Date(args.start), end: new Date(args.end), isAllDay: args.isAllDay, recurrence: args.recurrence as CalendarEvent['recurrence'] }),
   }).catch((err) => {
     console.error('save_calendar_event rejected:', err);
     decOp(k);
   });
 }
 
-export function fireDeleteCalendarEvent(accountId: string, eventId: string): void {
+/** `event` gives the cancellation its texts; without it the cancellation is in English. */
+export function fireDeleteCalendarEvent(accountId: string, eventId: string, event?: CalendarEvent): void {
   const k = seqKey('event', eventId);
   incOp(k, { kind: 'caldav', accountId });
-  invoke('delete_calendar_event', { accountId, eventId }).catch((err) => {
+  const texts = event ? invitationTexts(event) : null;
+  invoke('delete_calendar_event', { accountId, eventId, texts }).catch((err) => {
     console.error('delete_calendar_event rejected:', err);
     decOp(k);
   });
@@ -151,3 +191,4 @@ export function fireSyncCalendars(accountId: string): void {
     decOp(k);
   });
 }
+

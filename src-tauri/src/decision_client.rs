@@ -79,6 +79,8 @@ impl DecisionClient {
             // A decision is one forward pass; a slow reply means the server is
             // down or overloaded, and the caller has a fallback.
             .timeout(Duration::from_secs(30))
+            // Cloudflare-fronted providers answer 403 to requests without one.
+            .user_agent(crate::identity::http_user_agent())
             .build()
             .map_err(|e| format!("failed to build HTTP client: {e}"))?;
         Ok(DecisionClient {
@@ -111,7 +113,7 @@ impl DecisionClient {
         let status = resp.status();
         let text = resp.text().await.map_err(|e| format!("failed to read decision response: {e}"))?;
         if !status.is_success() {
-            return Err(format!("decision API error {}: {}", status.as_u16(), text));
+            return Err(format!("decision API error {}: {}", status.as_u16(), crate::llm_client::error_detail(status, &text)));
         }
         let parsed: Response = serde_json::from_str(&text)
             .map_err(|e| format!("failed to parse decision response: {e} — body: {text}"))?;

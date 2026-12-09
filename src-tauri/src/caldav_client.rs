@@ -23,6 +23,15 @@ pub struct CalendarInfo {
     pub display_name: String,
     pub color: String,
     pub ctag: String,
+    /// supported-calendar-component-set, such as VEVENT and VTODO; empty when the server does not say.
+    pub components: Vec<String>,
+}
+
+impl CalendarInfo {
+    /// A collection that names no component set is taken to hold anything.
+    pub fn holds(&self, component: &str) -> bool {
+        self.components.is_empty() || self.components.iter().any(|c| c.eq_ignore_ascii_case(component))
+    }
 }
 
 /// A parsed calendar event from an iCalendar resource.
@@ -37,13 +46,20 @@ pub struct ParsedEvent {
     pub description: Option<String>,
     pub is_all_day: bool,
     pub organizer: Option<(String, String)>, // (name, email) of the account owner
-    pub attendees: Vec<(String, String, String)>, // (name, email, role: "required"/"optional")
+    /// (name, email, role "required"/"optional", PARTSTAT such as "ACCEPTED" or "NEEDS-ACTION")
+    pub attendees: Vec<(String, String, String, String)>,
     pub rrule: Option<String>,
     pub exdates: Option<Vec<String>>,  // exception dates, e.g. ["2026-04-15"]
     pub alert_minutes: Option<i32>,
     /// TZID the start time was written in, kept only so the UI can name the
     /// organiser's zone. `dtstart`/`dtend` are already resolved to UTC.
     pub source_tzid: Option<String>,
+    /// RECURRENCE-ID: set on a VEVENT that changes one occurrence of a series.
+    pub recurrence_id: Option<String>,
+    /// SEQUENCE: the version of the meeting, raised by the organiser on each significant change.
+    pub sequence: u32,
+    /// DTSTAMP in UTC, which orders two copies of one SEQUENCE.
+    pub dtstamp: Option<String>,
     pub resource_url: String,
     pub etag: String,
 }
@@ -56,12 +72,6 @@ fn build_client() -> Result<Client> {
         .user_agent(crate::identity::http_user_agent())
         .build()
         .context("Failed to build HTTP client")
-}
-
-fn basic_auth(username: &str, password: &str) -> String {
-    use base64::Engine;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", username, password));
-    format!("Basic {}", encoded)
 }
 
 // ── Calendar discovery ──────────────────────────────────
@@ -158,58 +168,11 @@ pub async fn discover_calendars(
     Ok((home_url, cals, default_cal_url))
 }
 
-/// Create a new calendar collection at `{home_set_url}/{slug}/`.
-/// Returns the URL of the created collection, or an error.
-pub async fn create_calendar(
-    home_set_url: &str,
-    display_name: &str,
-    color: &str,
-    username: &str,
-    password: &str,
-) -> Result<String> {
-    let client = build_client()?;
-    let auth = basic_auth(username, password);
-
-    let slug = slugify(display_name);
-    let new_url = format!("{}/{}/", home_set_url.trim_end_matches('/'), slug);
-
-    let body = format!(
-        r#"<?xml version="1.0" encoding="utf-8"?>
-<c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:ic="http://apple.com/ns/ical/">
-  <d:set>
-    <d:prop>
-      <d:displayname>{}</d:displayname>
-      <ic:calendar-color>{}</ic:calendar-color>
-    </d:prop>
-  </d:set>
-</c:mkcalendar>"#,
-        xml_escape(display_name),
-        xml_escape(color),
-    );
-
-    let resp = client
-        .request(reqwest::Method::from_bytes(b"MKCALENDAR").unwrap(), &new_url)
-        .header("Authorization", &auth)
-        .header("Content-Type", "application/xml; charset=utf-8")
-        .body(body)
-        .send()
-        .await
-        .context("MKCALENDAR request failed")?;
-
-    let status = resp.status().as_u16();
-    if status == 201 || status == 200 {
-        log::info!("CalDAV: created calendar \"{}\" at {}", display_name, new_url);
-        Ok(new_url)
-    } else {
-        bail!("MKCALENDAR returned {}", status);
-    }
-}
-
 /// Locate the CalDAV principal URL for the authenticated user.
 /// Tries /.well-known/caldav (following redirects) then the base URL itself.
 async fn find_caldav_principal(base_url: &str, username: &str, password: &str) -> Result<String> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorisation(base_url, username, password).await?;
 
     // HEAD /.well-known/caldav — reqwest follows 301/302 redirects and returns the final URL.
     let well_known = format!("{}/.well-known/caldav", base_url.trim_end_matches('/'));
@@ -255,7 +218,7 @@ async fn find_caldav_principal(base_url: &str, username: &str, password: &str) -
 /// Returns (calendar_home_set_url, Option<default_calendar_url>).
 async fn find_calendar_home_set(principal_url: &str, username: &str, password: &str) -> Result<(String, Option<String>)> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorisation(principal_url, username, password).await?;
 
     // Fetch both calendar-home-set and schedule-default-calendar-URL in one PROPFIND.
     // schedule-default-calendar-URL (RFC 6638) is the most reliable way to
@@ -300,7 +263,7 @@ async fn find_calendar_home_set(principal_url: &str, username: &str, password: &
 /// List all calendar collections under a home-set URL (Depth:1 PROPFIND).
 pub async fn list_calendar_collections(home_url: &str, username: &str, password: &str) -> Result<Vec<CalendarInfo>> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorisation(home_url, username, password).await?;
 
     let propfind_body = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:cs="http://calendarserver.org/ns/" xmlns:ic="http://apple.com/ns/ical/">
@@ -309,6 +272,7 @@ pub async fn list_calendar_collections(home_url: &str, username: &str, password:
     <d:displayname/>
     <cs:getctag/>
     <ic:calendar-color/>
+    <c:supported-calendar-component-set/>
   </d:prop>
 </d:propfind>"#;
 
@@ -333,7 +297,7 @@ pub async fn list_calendar_collections(home_url: &str, username: &str, password:
 
 /// Extract the first `<d:href>` value nested inside a named property.
 /// Works for `current-user-principal`, `calendar-home-set`, `addressbook-home-set`, etc.
-fn parse_single_href_prop(xml: &str, prop_name: &str) -> Option<String> {
+pub(crate) fn parse_single_href_prop(xml: &str, prop_name: &str) -> Option<String> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     let mut in_target = false;
@@ -376,6 +340,7 @@ fn parse_calendar_propfind(xml: &str, base_url: &str) -> Result<Vec<CalendarInfo
     let mut current_name = String::new();
     let mut current_ctag = String::new();
     let mut current_color = String::new();
+    let mut current_components: Vec<String> = Vec::new();
     let mut is_calendar = false;
     let mut current_tag = String::new();
     let mut buf = Vec::new();
@@ -393,10 +358,16 @@ fn parse_calendar_propfind(xml: &str, base_url: &str) -> Result<Vec<CalendarInfo
                         current_name.clear();
                         current_ctag.clear();
                         current_color.clear();
+                        current_components.clear();
                         is_calendar = false;
                     }
                     "prop" => in_prop = true,
                     "calendar" if in_prop => is_calendar = true,
+                    "comp" if in_prop => {
+                        if let Some(name) = e.try_get_attribute("name").ok().flatten() {
+                            current_components.push(String::from_utf8_lossy(&name.value).to_string());
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -422,6 +393,7 @@ fn parse_calendar_propfind(xml: &str, base_url: &str) -> Result<Vec<CalendarInfo
                                 display_name: if current_name.is_empty() { "Calendar".to_string() } else { current_name.clone() },
                                 color,
                                 ctag: current_ctag.clone(),
+                                components: current_components.clone(),
                             });
                         }
                         in_response = false;
@@ -467,7 +439,7 @@ pub async fn sync_calendar(
 
     log::info!("CalDAV: syncing calendar {} (ctag {} -> {})", calendar_url, known_ctag, current_ctag);
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorisation(calendar_url, username, password).await?;
 
     // Step 1: REPORT to get all etags
     let report_body = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -492,6 +464,10 @@ pub async fn sync_calendar(
         .await
         .context("CalDAV REPORT failed")?;
 
+    // An error reply lists no events; read as the calendar's contents it would delete them all.
+    if !response.status().is_success() {
+        bail!("CalDAV REPORT returned status {}", response.status());
+    }
     let body = response.text().await?;
     let server_etags = parse_etag_report(&body, calendar_url)?;
 
@@ -557,7 +533,7 @@ async fn fetch_events_multiget(
     resource_urls: &[String],
 ) -> Result<Vec<ParsedEvent>> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorisation(calendar_url, username, password).await?;
 
     // Build href list for multiget
     let hrefs: String = resource_urls
@@ -588,16 +564,29 @@ async fn fetch_events_multiget(
         .await
         .context("CalDAV multiget failed")?;
 
+    if !response.status().is_success() {
+        bail!("CalDAV multiget returned status {}", response.status());
+    }
     let body = response.text().await?;
     parse_multiget_response(&body, calendar_url)
 }
 
 // ── iCalendar parsing ───────────────────────────────────
 
-/// Parse iCalendar data (VCALENDAR/VEVENT) into our event model.
+/// Parse iCalendar data (VCALENDAR/VEVENT) into our event model: the first
+/// event that is not a change to one occurrence, else the first event.
 fn parse_ical_event(ical_data: &str, resource_url: &str, etag: &str) -> Option<ParsedEvent> {
+    let mut all = parse_ical_events(ical_data, resource_url, etag);
+    let at = all.iter().position(|e| e.recurrence_id.is_none()).unwrap_or(0);
+    if all.is_empty() { None } else { Some(all.swap_remove(at)) }
+}
+
+/// Every VEVENT with a UID in the data, in file order. Unknown properties are
+/// ignored; nothing is fetched (ATTACH and URL values stay unread text).
+pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec<ParsedEvent> {
     use ical::parser::ical::IcalParser;
 
+    let mut out = Vec::new();
     let parser = IcalParser::new(ical_data.as_bytes());
     for calendar in parser {
         let calendar = match calendar {
@@ -621,6 +610,11 @@ fn parse_ical_event(ical_data: &str, resource_url: &str, etag: &str) -> Option<P
             let mut exdates: Vec<String> = Vec::new();
             let mut alert_minutes: Option<i32> = None;
             let mut source_tzid: Option<String> = None;
+            let mut recurrence_id: Option<String> = None;
+            let mut sequence: u32 = 0;
+            let mut dtstamp: Option<String> = None;
+            let mut duration: Option<i32> = None;
+            let mut malformed: Option<String> = None;
 
             // Parse VALARM from alarms sub-components
             for alarm in &event.alarms {
@@ -637,7 +631,8 @@ fn parse_ical_event(ical_data: &str, resource_url: &str, etag: &str) -> Option<P
             for prop in &event.properties {
                 match prop.name.as_str() {
                     "UID" => uid = prop.value.clone().unwrap_or_default(),
-                    "SUMMARY" => summary = prop.value.clone().unwrap_or_default(),
+                    "SEQUENCE" => sequence = prop.value.as_deref().and_then(|v| v.trim().parse().ok()).unwrap_or(0),
+                    "SUMMARY" => summary = ical_unescape(&prop.value.clone().unwrap_or_default()),
                     "DTSTART" => {
                         let val = prop.value.clone().unwrap_or_default();
                         // Check if it's a date-only value (all-day event) — by value format or VALUE=DATE param
@@ -649,30 +644,46 @@ fn parse_ical_event(ical_data: &str, resource_url: &str, etag: &str) -> Option<P
                             is_all_day = true;
                         }
                         source_tzid = tzid_param(prop);
-                        dtstart = normalize_ical_datetime(&val, source_tzid.as_deref(), &zones);
+                        match normalize_ical_datetime(&val, source_tzid.as_deref(), &zones) {
+                            Some(v) => dtstart = v,
+                            None => malformed = Some(val),
+                        }
                     }
+                    "DTSTAMP" => dtstamp = prop.value.as_deref().and_then(normalize_ical_date).filter(|v| !v.is_empty()),
+                    // Minutes; read with the trigger parser, which returns a duration negated.
+                    "DURATION" => duration = prop.value.as_deref().and_then(parse_trigger_to_minutes).map(|m| -m),
                     "DTEND" => {
                         let val = prop.value.clone().unwrap_or_default();
-                        dtend = normalize_ical_datetime(&val, tzid_param(prop).as_deref(), &zones);
+                        match normalize_ical_datetime(&val, tzid_param(prop).as_deref(), &zones) {
+                            Some(v) => dtend = v,
+                            None => malformed = Some(val),
+                        }
                     }
-                    "LOCATION" => location = prop.value.clone().filter(|s| !s.is_empty()),
-                    "DESCRIPTION" => description = prop.value.clone().filter(|s| !s.is_empty()),
+                    "LOCATION" => location = prop.value.as_deref().filter(|s| !s.is_empty()).map(ical_unescape),
+                    "DESCRIPTION" => description = prop.value.as_deref().filter(|s| !s.is_empty()).map(ical_unescape),
                     "RRULE" => {
                         rrule = prop.value.clone().filter(|s| !s.is_empty());
+                    }
+                    "RECURRENCE-ID" => {
+                        let val = prop.value.clone().unwrap_or_default();
+                        match normalize_ical_datetime(&val, tzid_param(prop).as_deref(), &zones) {
+                            Some(v) => recurrence_id = Some(v),
+                            None => malformed = Some(val),
+                        }
                     }
                     "EXDATE" => {
                         if let Some(ref val) = prop.value {
                             for part in val.split(',') {
-                                let d = normalize_ical_date(part.trim());
-                                if d.len() >= 10 {
-                                    exdates.push(d[..10].to_string());
+                                match normalize_ical_date(part.trim()) {
+                                    Some(d) if d.len() >= 10 => exdates.push(d[..10].to_string()),
+                                    Some(_) => {}
+                                    None => malformed = Some(part.to_string()),
                                 }
                             }
                         }
                     }
                     "ORGANIZER" => {
-                        let org_email = prop.value.clone().unwrap_or_default()
-                            .replace("mailto:", "");
+                        let org_email = strip_mailto(prop.value.as_deref().unwrap_or_default());
                         let org_name = prop.params.as_ref()
                             .and_then(|p| p.iter().find(|(k, _)| k == "CN"))
                             .map(|(_, v)| v.join(","))
@@ -680,8 +691,7 @@ fn parse_ical_event(ical_data: &str, resource_url: &str, etag: &str) -> Option<P
                         organizer = Some((org_name, org_email));
                     }
                     "ATTENDEE" => {
-                        let email = prop.value.clone().unwrap_or_default()
-                            .replace("mailto:", "");
+                        let email = strip_mailto(prop.value.as_deref().unwrap_or_default());
                         let name = prop.params.as_ref()
                             .and_then(|p| p.iter().find(|(k, _)| k == "CN"))
                             .map(|(_, v)| v.join(","))
@@ -696,14 +706,30 @@ fn parse_ical_event(ical_data: &str, resource_url: &str, etag: &str) -> Option<P
                         } else {
                             "required".to_string()
                         };
-                        attendees.push((name, email, role));
+                        let partstat = prop.params.as_ref()
+                            .and_then(|p| p.iter().find(|(k, _)| k == "PARTSTAT"))
+                            .map(|(_, v)| v.join(",").trim().to_uppercase())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "NEEDS-ACTION".to_string());
+                        attendees.push((name, email, role, partstat));
                     }
                     _ => {}
                 }
             }
 
+            if let Some(bad) = malformed {
+                log::warn!("Skipping calendar entry {} in {}: malformed date {:?}", uid, resource_url, bad);
+                continue;
+            }
+
+            // No DTEND: the end follows from DURATION, else one day for a date and none for a time (RFC 5545 §3.6.1).
+            if dtend.is_empty() && !dtstart.is_empty() {
+                let minutes = duration.unwrap_or(if is_all_day { 1440 } else { 0 });
+                dtend = add_minutes(&dtstart, minutes).unwrap_or_default();
+            }
+
             if !uid.is_empty() {
-                return Some(ParsedEvent {
+                out.push(ParsedEvent {
                     uid,
                     summary,
                     dtstart,
@@ -717,13 +743,16 @@ fn parse_ical_event(ical_data: &str, resource_url: &str, etag: &str) -> Option<P
                     exdates: if exdates.is_empty() { None } else { Some(exdates) },
                     alert_minutes,
                     source_tzid,
+                    recurrence_id,
+                    sequence,
+                    dtstamp,
                     resource_url: resource_url.to_string(),
                     etag: etag.to_string(),
                 });
             }
         }
     }
-    None
+    out
 }
 
 // ── Time zones ──────────────────────────────────────────
@@ -943,6 +972,23 @@ fn unquote_param(val: &str) -> String {
 }
 
 /// The TZID parameter of a property, unquoted.
+/// An ISO time as parsed here ("…T10:00:00", with or without "Z") moved by `minutes`, in the same form.
+fn add_minutes(iso: &str, minutes: i32) -> Option<String> {
+    let utc = iso.ends_with('Z');
+    let t = chrono::NaiveDateTime::parse_from_str(iso.trim_end_matches('Z'), "%Y-%m-%dT%H:%M:%S").ok()?;
+    let moved = t + chrono::Duration::minutes(minutes as i64);
+    Some(format!("{}{}", moved.format("%Y-%m-%dT%H:%M:%S"), if utc { "Z" } else { "" }))
+}
+
+/// A cal-address without its scheme; URI schemes are case-insensitive (RFC 3986 §3.1).
+fn strip_mailto(v: &str) -> String {
+    let v = v.trim();
+    match v.get(..7) {
+        Some(p) if p.eq_ignore_ascii_case("mailto:") => v[7..].trim().to_string(),
+        _ => v.to_string(),
+    }
+}
+
 fn tzid_param(prop: &ical::property::Property) -> Option<String> {
     prop.params.as_ref()?
         .iter()
@@ -960,7 +1006,7 @@ fn normalize_ical_datetime(
     val: &str,
     tzid: Option<&str>,
     zones: &std::collections::HashMap<String, TimeZoneDef>,
-) -> String {
+) -> Option<String> {
     let clean = val.trim();
     if clean.ends_with('Z') || clean.len() < 15 {
         return normalize_ical_date(clean);
@@ -977,15 +1023,19 @@ fn normalize_ical_datetime(
     };
 
     let utc = local - chrono::Duration::seconds(zone.offset_at(local) as i64);
-    utc.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+    Some(utc.format("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
-/// Normalize iCalendar date formats to ISO 8601.
-fn normalize_ical_date(val: &str) -> String {
+/// Normalize iCalendar date formats to ISO 8601; None for a non-ASCII value,
+/// which the byte slicing below cannot cut safely.
+fn normalize_ical_date(val: &str) -> Option<String> {
     // "20260310T140000Z" → "2026-03-10T14:00:00Z"
     // "20260310" → "2026-03-10T00:00:00"
     let clean = val.trim();
-    if clean.len() >= 15 {
+    if !clean.is_ascii() {
+        return None;
+    }
+    Some(if clean.len() >= 15 {
         format!(
             "{}-{}-{}T{}:{}:{}{}",
             &clean[0..4], &clean[4..6], &clean[6..8],
@@ -996,7 +1046,7 @@ fn normalize_ical_date(val: &str) -> String {
         format!("{}-{}-{}T00:00:00", &clean[0..4], &clean[4..6], &clean[6..8])
     } else {
         clean.to_string()
-    }
+    })
 }
 
 // ── XML response parsers ────────────────────────────────
@@ -1051,6 +1101,14 @@ fn parse_etag_report(xml: &str, base_url: &str) -> Result<Vec<(String, String)>>
 }
 
 fn parse_multiget_response(xml: &str, base_url: &str) -> Result<Vec<ParsedEvent>> {
+    Ok(parse_multiget_raw(xml, base_url)?
+        .into_iter()
+        .filter_map(|(url, etag, data)| parse_ical_event(&data, &url, &etag))
+        .collect())
+}
+
+/// Each resource in a multiget reply as (url, etag, calendar data).
+fn parse_multiget_raw(xml: &str, base_url: &str) -> Result<Vec<(String, String, String)>> {
     let mut events = Vec::new();
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
@@ -1087,9 +1145,7 @@ fn parse_multiget_response(xml: &str, base_url: &str) -> Result<Vec<ParsedEvent>
                 if local_name(e.name().as_ref()) == "response" && in_response {
                     if !current_cal_data.is_empty() {
                         let url = resolve_url(base_url, &current_href);
-                        if let Some(evt) = parse_ical_event(&current_cal_data, &url, &current_etag) {
-                            events.push(evt);
-                        }
+                        events.push((url, current_etag.clone(), current_cal_data.clone()));
                     }
                     in_response = false;
                 }
@@ -1113,19 +1169,21 @@ pub async fn put_event(
     password: &str,
     event: &ParsedEvent,
 ) -> Result<String> {
-    let client = build_client()?;
-    let auth = basic_auth(username, password);
-
     let resource_url = if event.resource_url.is_empty() {
         format!("{}{}.ics", calendar_url.trim_end_matches('/'), format!("/{}", event.uid))
     } else {
         event.resource_url.clone()
     };
+    put_ical(&resource_url, username, password, build_ical_event(event)).await
+}
 
-    let ical = build_ical_event(event);
+/// PUT one iCalendar resource; returns the server's new etag.
+pub async fn put_ical(resource_url: &str, username: &str, password: &str, ical: String) -> Result<String> {
+    let client = build_client()?;
+    let auth = crate::google_oauth::dav_authorisation(resource_url, username, password).await?;
 
     let req = client
-        .put(&resource_url)
+        .put(resource_url)
         .header("Authorization", &auth)
         .header("Content-Type", "text/calendar; charset=utf-8")
         .body(ical);
@@ -1152,6 +1210,69 @@ pub async fn put_event(
     Ok(new_etag)
 }
 
+/// Every resource holding `component` (VEVENT, VTODO) in a collection, as (url, etag).
+pub async fn report_etags(collection_url: &str, username: &str, password: &str, component: &str) -> Result<Vec<(String, String)>> {
+    let client = build_client()?;
+    let auth = crate::google_oauth::dav_authorisation(collection_url, username, password).await?;
+    let body = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:prop>
+    <d:getetag/>
+  </d:prop>
+  <c:filter>
+    <c:comp-filter name="VCALENDAR">
+      <c:comp-filter name="{component}"/>
+    </c:comp-filter>
+  </c:filter>
+</c:calendar-query>"#
+    );
+    let response = client
+        .request(reqwest::Method::from_bytes(b"REPORT").unwrap(), collection_url)
+        .header("Authorization", &auth)
+        .header("Depth", "1")
+        .header("Content-Type", "application/xml; charset=utf-8")
+        .body(body)
+        .send()
+        .await
+        .context("CalDAV REPORT failed")?;
+    // An error reply lists nothing; read as the collection's contents it would delete everything.
+    if !response.status().is_success() {
+        bail!("CalDAV REPORT returned status {}", response.status());
+    }
+    parse_etag_report(&response.text().await?, collection_url)
+}
+
+/// Fetch resources by URL, as (url, etag, calendar data).
+pub async fn multiget_raw(collection_url: &str, username: &str, password: &str, resource_urls: &[String]) -> Result<Vec<(String, String, String)>> {
+    let client = build_client()?;
+    let auth = crate::google_oauth::dav_authorisation(collection_url, username, password).await?;
+    let hrefs: String = resource_urls.iter().map(|u| format!("<d:href>{}</d:href>", u)).collect::<Vec<_>>().join("\n    ");
+    let body = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:prop>
+    <d:getetag/>
+    <c:calendar-data/>
+  </d:prop>
+  {hrefs}
+</c:calendar-multiget>"#
+    );
+    let response = client
+        .request(reqwest::Method::from_bytes(b"REPORT").unwrap(), collection_url)
+        .header("Authorization", &auth)
+        .header("Depth", "1")
+        .header("Content-Type", "application/xml; charset=utf-8")
+        .body(body)
+        .send()
+        .await
+        .context("CalDAV multiget failed")?;
+    if !response.status().is_success() {
+        bail!("CalDAV multiget returned status {}", response.status());
+    }
+    parse_multiget_raw(&response.text().await?, collection_url)
+}
+
 /// Delete a calendar event on the server via DELETE.
 pub async fn delete_event(
     resource_url: &str,
@@ -1160,7 +1281,7 @@ pub async fn delete_event(
     _etag: &str,
 ) -> Result<()> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorisation(resource_url, username, password).await?;
 
     let req = client
         .delete(resource_url)
@@ -1177,55 +1298,177 @@ pub async fn delete_event(
     Ok(())
 }
 
-/// Build an iCalendar VCALENDAR/VEVENT string from our event model.
-fn build_ical_event(event: &ParsedEvent) -> String {
-    let mut ical = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Mail//CalDAV//EN\r\nBEGIN:VEVENT\r\n");
-    ical.push_str(&format!("UID:{}\r\n", event.uid));
-    ical.push_str(&format!("SUMMARY:{}\r\n", event.summary));
+/// RFC 5545 §3.3.11 TEXT escaping, so a value cannot end its line or add properties.
+pub(crate) fn ical_text(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace(';', "\\;")
+        .replace(',', "\\,")
+        .replace("\r\n", "\\n")
+        .replace(['\r', '\n'], "\\n")
+}
 
-    if event.is_all_day {
-        let ds = event.dtstart.replace("-", "").replace("T00:00:00", "");
-        let de = event.dtend.replace("-", "").replace("T00:00:00", "").replace("T23:59:59", "");
-        ical.push_str(&format!("DTSTART;VALUE=DATE:{}\r\n", &ds[..8.min(ds.len())]));
-        if !de.is_empty() {
-            ical.push_str(&format!("DTEND;VALUE=DATE:{}\r\n", &de[..8.min(de.len())]));
+/// Reverse of `ical_text`; the ical crate hands TEXT values over still escaped.
+pub(crate) fn ical_unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
         }
+        match chars.next() {
+            Some('n') | Some('N') => out.push('\n'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// RFC 5545 §3.2 parameter value, quoted when it holds `;`, `:` or `,`.
+/// A DQUOTE or control character has no escape there and is dropped.
+fn ical_param(s: &str) -> String {
+    let clean: String = s.chars().filter(|c| *c != '"' && !c.is_control()).collect();
+    if clean.contains([';', ':', ',']) { format!("\"{}\"", clean) } else { clean }
+}
+
+/// A mailto address has no escape mechanism; control characters are dropped.
+fn ical_addr(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
+}
+
+/// A PARTSTAT value safe to write: one of the RFC 5545 tokens, else NEEDS-ACTION.
+pub fn ical_partstat(s: &str) -> &'static str {
+    match s.trim().to_uppercase().as_str() {
+        "ACCEPTED" => "ACCEPTED",
+        "DECLINED" => "DECLINED",
+        "TENTATIVE" => "TENTATIVE",
+        "DELEGATED" => "DELEGATED",
+        _ => "NEEDS-ACTION",
+    }
+}
+
+/// Build an iCalendar VCALENDAR/VEVENT string from our event model, as stored on CalDAV.
+fn build_ical_event(event: &ParsedEvent) -> String {
+    build_ical(event, None, true)
+}
+
+/// Local wall-clock reading of an ISO value: in `tz` when known, else in the computer's zone.
+fn local_reading(iso: &str, tz: Option<chrono_tz::Tz>) -> Option<chrono::NaiveDateTime> {
+    match tz {
+        Some(tz) => crate::ical_zone::local_time(iso, tz),
+        None => match chrono::DateTime::parse_from_rfc3339(iso.trim()) {
+            Ok(dt) => Some(dt.with_timezone(&chrono::Local).naive_local()),
+            Err(_) => crate::ical_zone::local_time(iso, chrono_tz::UTC),
+        },
+    }
+}
+
+/// An all-day event's first day and its exclusive end day. The form sends local midnight as
+/// UTC and the last day's 23:59, a synced event floating midnights; both read as local dates.
+pub(crate) fn all_day_dates(event: &ParsedEvent, tz: Option<chrono_tz::Tz>) -> Option<(chrono::NaiveDate, chrono::NaiveDate)> {
+    use chrono::Timelike;
+    let start = local_reading(&event.dtstart, tz)?.date();
+    let end = local_reading(&event.dtend, tz).map(|e| {
+        if e.hour() == 0 && e.minute() == 0 { e.date() } else { e.date() + chrono::Duration::days(1) }
+    });
+    let end = end.filter(|e| *e > start).unwrap_or(start + chrono::Duration::days(1));
+    Some((start, end))
+}
+
+/// Last year a recurrence rule reaches, for the VTIMEZONE range: its UNTIL, else a year on.
+fn rrule_last_year(rule: &str, start_year: i32) -> i32 {
+    rule.split(';')
+        .find_map(|p| p.strip_prefix("UNTIL="))
+        .and_then(|u| u.get(..4)?.parse().ok())
+        .unwrap_or(start_year + 1)
+        .max(start_year)
+}
+
+/// The iCalendar data for an event. `method` (REQUEST or CANCEL) makes it an iTIP message for
+/// attendees, which never carries the organiser's own reminder; `with_alarm` keeps it otherwise.
+pub fn build_ical(event: &ParsedEvent, method: Option<&str>, with_alarm: bool) -> String {
+    let zone_name = event.source_tzid.clone()
+        .filter(|z| crate::ical_zone::resolve(z).is_some())
+        .or_else(crate::ical_zone::system_zone);
+    let tz = zone_name.as_deref().and_then(crate::ical_zone::resolve);
+    let rule = event.rrule.clone().filter(|r| !r.is_empty());
+    // A recurring timed event keeps its wall-clock time across daylight-saving changes only when
+    // written in its zone; a one-off event is written in UTC, which every client reads alike.
+    let local_zone = if !event.is_all_day && rule.is_some() { zone_name.as_deref().zip(tz) } else { None };
+    let start_local = local_zone.and_then(|(_, tz)| crate::ical_zone::local_time(&event.dtstart, tz));
+    let end_local = local_zone.and_then(|(_, tz)| crate::ical_zone::local_time(&event.dtend, tz));
+
+    let mut ical = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Mail//CalDAV//EN\r\n");
+    if let Some(m) = method {
+        ical.push_str(&format!("METHOD:{}\r\n", m));
+    }
+    if let (Some((name, _)), Some(start)) = (local_zone, start_local) {
+        use chrono::Datelike;
+        let last = rrule_last_year(rule.as_deref().unwrap_or(""), start.year());
+        if let Some(v) = crate::ical_zone::vtimezone(name, start.year(), last) {
+            ical.push_str(&v);
+        }
+    }
+    ical.push_str("BEGIN:VEVENT\r\n");
+    ical.push_str(&format!("UID:{}\r\n", event.uid));
+    ical.push_str(&format!("SEQUENCE:{}\r\n", event.sequence));
+    ical.push_str(&format!("SUMMARY:{}\r\n", ical_text(&event.summary)));
+
+    let mut start_time_of_day: Option<String> = None;
+    if event.is_all_day {
+        if let Some((s, e)) = all_day_dates(event, tz) {
+            ical.push_str(&format!("DTSTART;VALUE=DATE:{}\r\n", s.format("%Y%m%d")));
+            ical.push_str(&format!("DTEND;VALUE=DATE:{}\r\n", e.format("%Y%m%d")));
+        }
+    } else if let (Some((name, _)), Some(s)) = (local_zone, start_local) {
+        ical.push_str(&format!("DTSTART;TZID={}:{}\r\n", name, s.format("%Y%m%dT%H%M%S")));
+        if let Some(e) = end_local {
+            ical.push_str(&format!("DTEND;TZID={}:{}\r\n", name, e.format("%Y%m%dT%H%M%S")));
+        }
+        start_time_of_day = Some(s.format("T%H%M%S").to_string());
     } else {
         let ds = compact_ical_datetime(&event.dtstart);
-        let de = compact_ical_datetime(&event.dtend);
         ical.push_str(&format!("DTSTART:{}\r\n", ds));
-        ical.push_str(&format!("DTEND:{}\r\n", de));
+        ical.push_str(&format!("DTEND:{}\r\n", compact_ical_datetime(&event.dtend)));
+        start_time_of_day = ds.find('T').map(|i| ds[i..].to_string());
     }
 
     if let Some(ref loc) = event.location {
-        ical.push_str(&format!("LOCATION:{}\r\n", loc));
+        ical.push_str(&format!("LOCATION:{}\r\n", ical_text(loc)));
     }
     if let Some(ref desc) = event.description {
-        ical.push_str(&format!("DESCRIPTION:{}\r\n", desc));
+        ical.push_str(&format!("DESCRIPTION:{}\r\n", ical_text(desc)));
     }
     if let Some((ref org_name, ref org_email)) = event.organizer {
-        ical.push_str(&format!("ORGANIZER;CN={}:mailto:{}\r\n", org_name, org_email));
+        ical.push_str(&format!("ORGANIZER;CN={}:mailto:{}\r\n", ical_param(org_name), ical_addr(org_email)));
     }
-    for (name, email, role) in &event.attendees {
+    for (name, email, role, partstat) in &event.attendees {
         let role_param = if role == "optional" { "OPT-PARTICIPANT" } else { "REQ-PARTICIPANT" };
-        ical.push_str(&format!("ATTENDEE;ROLE={};PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN={}:mailto:{}\r\n", role_param, name, email));
+        let partstat = ical_partstat(partstat);
+        let rsvp = if partstat == "NEEDS-ACTION" { ";RSVP=TRUE" } else { "" };
+        ical.push_str(&format!("ATTENDEE;ROLE={};PARTSTAT={}{};CN={}:mailto:{}\r\n", role_param, partstat, rsvp, ical_param(name), ical_addr(email)));
     }
-    if let Some(ref rule) = event.rrule {
-        if !rule.is_empty() {
-            ical.push_str(&format!("RRULE:{}\r\n", rule));
-        }
+    if let Some(ref rule) = rule {
+        ical.push_str(&format!("RRULE:{}\r\n", rule));
     }
+    // An excluded date matches an occurrence only when it carries that occurrence's own start.
     if let Some(ref exdates) = event.exdates {
         for exd in exdates {
-            let compact = exd.replace('-', "");
+            let compact = exd.get(..10).unwrap_or(exd).replace('-', "");
             if event.is_all_day {
                 ical.push_str(&format!("EXDATE;VALUE=DATE:{}\r\n", compact));
+            } else if let Some((name, _)) = local_zone {
+                ical.push_str(&format!("EXDATE;TZID={}:{}{}\r\n", name, compact, start_time_of_day.as_deref().unwrap_or("T000000")));
             } else {
-                ical.push_str(&format!("EXDATE:{}T000000Z\r\n", compact));
+                ical.push_str(&format!("EXDATE:{}{}\r\n", compact, start_time_of_day.as_deref().unwrap_or("T000000Z")));
             }
         }
     }
-    if let Some(mins) = event.alert_minutes {
+    if method == Some("CANCEL") {
+        ical.push_str("STATUS:CANCELLED\r\n");
+    }
+    if let (true, Some(mins)) = (with_alarm && method.is_none(), event.alert_minutes) {
         ical.push_str("BEGIN:VALARM\r\n");
         if mins == 0 {
             ical.push_str("TRIGGER:PT0S\r\n");
@@ -1255,22 +1498,6 @@ fn compact_ical_datetime(s: &str) -> String {
 
 // ── Utilities ───────────────────────────────────────────
 
-/// Convert a display name to a URL-safe slug.
-fn slugify(name: &str) -> String {
-    name.chars()
-        .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
-        .collect::<String>()
-        .split('-')
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("-")
-}
-
-/// Escape special XML characters.
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
-
 /// Get the local name from a potentially namespaced XML tag.
 fn local_name(name: &[u8]) -> String {
     let s = String::from_utf8_lossy(name).to_string();
@@ -1278,7 +1505,7 @@ fn local_name(name: &[u8]) -> String {
 }
 
 /// Resolve a potentially relative href against a base URL.
-fn resolve_url(base_url: &str, href: &str) -> String {
+pub(crate) fn resolve_url(base_url: &str, href: &str) -> String {
     if href.starts_with("http://") || href.starts_with("https://") {
         return href.to_string();
     }
@@ -1339,7 +1566,7 @@ fn normalize_color(color: &str) -> String {
 /// Test CalDAV connection. Returns Ok(()) if authentication succeeds.
 pub async fn test_connection(url: &str, username: &str, password: &str) -> Result<()> {
     let client = build_client()?;
-    let auth = basic_auth(username, password);
+    let auth = crate::google_oauth::dav_authorisation(url, username, password).await?;
 
     let response = client
         .request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), url)
@@ -1387,18 +1614,30 @@ pub fn build_imip_reply(
     ical.push_str(&format!("DTSTAMP:{}Z\r\n", chrono::Utc::now().format("%Y%m%dT%H%M%S")));
 
     if let Some((ref org_name, ref org_email)) = event.organizer {
-        ical.push_str(&format!("ORGANIZER;CN={}:mailto:{}\r\n", org_name, org_email));
+        ical.push_str(&format!("ORGANIZER;CN={}:mailto:{}\r\n", ical_param(org_name), ical_addr(org_email)));
     }
     ical.push_str(&format!(
         "ATTENDEE;CN={};PARTSTAT={}:mailto:{}\r\n",
-        attendee_name, partstat, attendee_email
+        ical_param(attendee_name), partstat, ical_addr(attendee_email)
     ));
+
+    // An answer to one occurrence names it, so the organiser records it for that occurrence only.
+    if let Some(rid) = event.recurrence_id.as_deref() {
+        let compact = compact_ical_datetime(rid);
+        if event.is_all_day {
+            ical.push_str(&format!("RECURRENCE-ID;VALUE=DATE:{}\r\n", compact.get(..8).unwrap_or(&compact)));
+        } else {
+            ical.push_str(&format!("RECURRENCE-ID:{}\r\n", compact));
+        }
+    }
 
     // The times are echoed back so a calendar that never saw the request can
     // still place the reply; they are written in UTC, which needs no VTIMEZONE.
+    // An all-day date is the local one, as `build_ical` writes it.
     if event.is_all_day {
-        let ds = event.dtstart.replace('-', "").replace("T00:00:00", "");
-        ical.push_str(&format!("DTSTART;VALUE=DATE:{}\r\n", &ds[..8.min(ds.len())]));
+        if let Some((day, _)) = all_day_dates(event, None) {
+            ical.push_str(&format!("DTSTART;VALUE=DATE:{}\r\n", day.format("%Y%m%d")));
+        }
     } else {
         ical.push_str(&format!("DTSTART:{}\r\n", compact_ical_datetime(&event.dtstart)));
         if !event.dtend.is_empty() {
@@ -1406,17 +1645,45 @@ pub fn build_imip_reply(
         }
     }
 
-    ical.push_str(&format!("SUMMARY:{}\r\n", event.summary));
+    ical.push_str(&format!("SUMMARY:{}\r\n", ical_text(&event.summary)));
     ical.push_str("END:VEVENT\r\nEND:VCALENDAR\r\n");
     ical
 }
 
-/// Build an iMIP invitation ICS with METHOD:REQUEST for sending via email.
-pub fn build_imip_invitation(event: &ParsedEvent) -> String {
-    let base = build_ical_event(event);
-    // Insert METHOD:REQUEST after PRODID line
-    base.replace(
-        "BEGIN:VEVENT\r\n",
-        "METHOD:REQUEST\r\nBEGIN:VEVENT\r\n",
-    )
+/// Build an iMIP message (METHOD:REQUEST or CANCEL) for attendees, without the organiser's reminder.
+pub fn build_imip(event: &ParsedEvent, method: &str) -> String {
+    build_ical(event, Some(method), false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An all-day meeting keeps its local date; a removed occurrence carries the series' local start.
+    #[test]
+    fn all_day_date_and_exdate_basis() {
+        let mut e = ParsedEvent {
+            uid: "u".into(), summary: "s".into(), location: None, description: None, organizer: None,
+            dtstart: "2026-12-03T23:00:00.000Z".into(), dtend: "2026-12-04T22:59:00.000Z".into(), is_all_day: true,
+            attendees: vec![], rrule: None, exdates: None, alert_minutes: None, source_tzid: Some("Europe/Oslo".into()), dtstamp: None,
+            recurrence_id: None, sequence: 0, resource_url: String::new(), etag: String::new(),
+        };
+        assert!(build_imip(&e, "REQUEST").contains("DTSTART;VALUE=DATE:20261204\r\nDTEND;VALUE=DATE:20261205\r\n"));
+        e.is_all_day = false;
+        e.dtstart = "2026-12-03T09:00:00.000Z".into();
+        e.rrule = Some("FREQ=WEEKLY".into());
+        e.exdates = Some(vec!["2026-12-10".into()]);
+        assert!(build_imip(&e, "REQUEST").contains("EXDATE;TZID=Europe/Oslo:20261210T100000\r\n"));
+    }
+
+    /// A date cut inside a multi-byte character drops that entry and keeps the rest.
+    #[test]
+    fn malformed_date_skips_only_its_entry() {
+        let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n\
+            BEGIN:VEVENT\r\nUID:bad\r\nDTSTART:2026031\u{e9}\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:good\r\nDTSTART:20260310T140000Z\r\nEND:VEVENT\r\n\
+            END:VCALENDAR\r\n";
+        let uids: Vec<_> = parse_ical_events(ics, "", "").into_iter().map(|e| e.uid).collect();
+        assert_eq!(uids, vec!["good"]);
+    }
 }

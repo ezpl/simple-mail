@@ -7,7 +7,7 @@ use anyhow::{Result, Context};
 use lettre::{
     AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
     message::{header::ContentType, MultiPart, SinglePart, Attachment, Mailbox},
-    transport::smtp::authentication::Credentials,
+    transport::smtp::authentication::{Credentials, Mechanism, DEFAULT_MECHANISMS},
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,32 @@ pub struct OutboundEmail {
     /// once SMTP has actually accepted the reply, which may be a retry hours later.
     #[serde(default)]
     pub reply_to_email_id: Option<String>,
+    /// In-Reply-To and References for a reply, filled from the original by
+    /// [`with_thread_headers`]; empty for a new message.
+    #[serde(default)]
+    pub in_reply_to: String,
+    #[serde(default)]
+    pub references: String,
+}
+
+/// The email with In-Reply-To and References taken from the message it
+/// replies to: the original's Message-ID, appended to its own References.
+pub fn with_thread_headers(conn: &Connection, email: &OutboundEmail) -> OutboundEmail {
+    let mut out = email.clone();
+    let Some(original) = email.reply_to_email_id.as_deref() else { return out };
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT COALESCE(message_id, ''), COALESCE(thread_refs, '') FROM emails WHERE id = ?1",
+            rusqlite::params![original],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    if let Some((mid, refs)) = row.filter(|(mid, _)| !mid.trim().is_empty()) {
+        let mid = mid.trim().to_string();
+        out.references = if refs.trim().is_empty() { mid.clone() } else { format!("{} {}", refs.trim(), mid) };
+        out.in_reply_to = mid;
+    }
+    out
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,10 +66,13 @@ pub struct AttachmentInfo {
 
 /// Build the SMTP transport from server settings.
 async fn build_transport(settings: &MailServerSettings) -> Result<AsyncSmtpTransport<Tokio1Executor>> {
-    let creds = Credentials::new(
-        settings.smtp_username.clone(),
-        settings.smtp_password.clone(),
-    );
+    // A Google sign-in sends an access token over XOAUTH2 instead of a password.
+    let (secret, mechanisms) = if settings.smtp_password.starts_with(crate::google_oauth::TOKEN_PREFIX) {
+        (crate::google_oauth::access_token_for(&settings.smtp_server, &settings.smtp_password).await?, vec![Mechanism::Xoauth2])
+    } else {
+        (settings.smtp_password.clone(), DEFAULT_MECHANISMS.to_vec())
+    };
+    let creds = Credentials::new(settings.smtp_username.clone(), secret);
 
     let transport = match settings.smtp_security.as_str() {
         "ssl" => {
@@ -51,6 +80,7 @@ async fn build_transport(settings: &MailServerSettings) -> Result<AsyncSmtpTrans
                 .context("Failed to build SMTP relay")?
                 .port(settings.smtp_port as u16)
                 .credentials(creds)
+                .authentication(mechanisms)
                 .build()
         }
         "tls" => {
@@ -59,15 +89,19 @@ async fn build_transport(settings: &MailServerSettings) -> Result<AsyncSmtpTrans
                 .context("Failed to build SMTP STARTTLS relay")?
                 .port(settings.smtp_port as u16)
                 .credentials(creds)
+                .authentication(mechanisms)
                 .build()
         }
-        _ => {
+        "none" => {
             // No encryption (not recommended)
             AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&settings.smtp_server)
                 .port(settings.smtp_port as u16)
                 .credentials(creds)
+                .authentication(mechanisms)
                 .build()
         }
+        // Only an explicit "none" may send the password unencrypted.
+        other => anyhow::bail!("Unsupported SMTP security mode '{}' for {}:{}", other, settings.smtp_server, settings.smtp_port),
     };
 
     Ok(transport)
@@ -94,6 +128,12 @@ pub async fn build_message(
         .message_id(message_id.map(|s| s.to_string()))
         .user_agent(crate::identity::mail_user_agent())
         .subject(&email.subject);
+    if !email.in_reply_to.is_empty() {
+        builder = builder.in_reply_to(email.in_reply_to.clone());
+    }
+    if !email.references.is_empty() {
+        builder = builder.references(email.references.clone());
+    }
 
     // Add To recipients
     for addr in &email.to {
@@ -114,19 +154,31 @@ pub async fn build_message(
         }
     }
 
+    // Pasted pictures travel as inline parts: most mail apps do not show data: images.
+    let (body_html, inline_images) = extract_inline_images(&email.body_html);
+    let html_part = SinglePart::builder()
+        .header(ContentType::TEXT_HTML)
+        .body(body_html.clone());
+    let related = (!inline_images.is_empty()).then(|| {
+        inline_images.into_iter().fold(MultiPart::related().singlepart(html_part.clone()), |m, (cid, bytes, ct)| {
+            m.singlepart(Attachment::new_inline(cid).body(bytes, ct))
+        })
+    });
+    // Every message carries a plain-text alternative for clients that do not show HTML.
+    let text_part = SinglePart::builder()
+        .header(ContentType::TEXT_PLAIN)
+        .body(html_to_text(&body_html));
+    let alternative = match related {
+        Some(related) => MultiPart::alternative().singlepart(text_part).multipart(related),
+        None => MultiPart::alternative().singlepart(text_part).singlepart(html_part),
+    };
+
     // Build the message body with optional attachments
     let message = if email.attachments.is_empty() {
-        builder
-            .header(ContentType::TEXT_HTML)
-            .body(email.body_html.clone())
-            .context("Failed to build email message")?
+        builder.multipart(alternative).context("Failed to build email message")?
     } else {
-        // Multipart message with HTML body + attachments
-        let html_part = SinglePart::builder()
-            .header(ContentType::TEXT_HTML)
-            .body(email.body_html.clone());
-
-        let mut multipart = MultiPart::mixed().singlepart(html_part);
+        // Multipart message with the body + attachments
+        let mut multipart = MultiPart::mixed().multipart(alternative);
 
         for att in &email.attachments {
             let file_bytes = tokio::fs::read(&att.path)
@@ -150,6 +202,91 @@ pub async fn build_message(
     };
 
     Ok(message)
+}
+
+/// The plain-text alternative of an HTML body: one line per line break or block,
+/// list items marked, code kept as written, entities decoded, pictures dropped. A block drawn with
+/// a top border (the line above a quoted original) becomes a line of underscores, as Outlook writes it.
+fn html_to_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    let mut skip = 0usize; // inside <style>, <script> or <head>
+    let mut pre = 0usize;
+    while let Some(lt) = rest.find('<') {
+        let text = &rest[..lt];
+        if skip == 0 {
+            if pre > 0 {
+                out.push_str(text);
+            } else {
+                // HTML whitespace collapses to one space, and none at the start of a line.
+                for c in text.chars() {
+                    if c.is_whitespace() {
+                        if !out.is_empty() && !out.ends_with(' ') && !out.ends_with('\n') { out.push(' '); }
+                    } else {
+                        out.push(c);
+                    }
+                }
+            }
+        }
+        let Some(gt) = rest[lt..].find('>') else { rest = ""; break };
+        let tag = rest[lt + 1..lt + gt].trim().to_ascii_lowercase();
+        rest = &rest[lt + gt + 1..];
+        let closing = tag.starts_with('/');
+        let name: String = tag.trim_start_matches('/').chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        match name.as_str() {
+            "style" | "script" | "head" => { if closing { skip = skip.saturating_sub(1) } else { skip += 1 } }
+            "pre" => { if closing { pre = pre.saturating_sub(1) } else { pre += 1 } newline(&mut out); }
+            "br" => out.push('\n'),
+            "li" if !closing => { newline(&mut out); out.push_str("- "); }
+            "div" if !closing && tag.contains("border-top:1px solid") => { newline(&mut out); out.push_str(&"_".repeat(32)); out.push('\n'); }
+            "div" | "p" | "li" | "ul" | "ol" | "blockquote" | "tr" | "table" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => newline(&mut out),
+            _ => {}
+        }
+    }
+    if skip == 0 { out.push_str(rest); }
+    let decoded = out
+        .replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">")
+        .replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
+    let mut text = decoded.lines().map(|l| l.trim_end()).collect::<Vec<_>>().join("\r\n");
+    while text.contains("\r\n\r\n\r\n") { text = text.replace("\r\n\r\n\r\n", "\r\n\r\n"); }
+    text.trim().to_string()
+}
+
+fn newline(out: &mut String) {
+    if !out.is_empty() && !out.ends_with('\n') { out.push('\n'); }
+}
+
+/// Swap each base64 `src="data:image/…"` in the body for a `cid:` reference and
+/// return the decoded pictures with their content ids and types.
+fn extract_inline_images(html: &str) -> (String, Vec<(String, Vec<u8>, ContentType)>) {
+    use base64::Engine;
+    const NEEDLE: &str = "src=\"data:image/";
+    let mut out = String::with_capacity(html.len());
+    let mut images = Vec::new();
+    let mut rest = html;
+    while let Some(i) = rest.find(NEEDLE) {
+        let start = i + "src=\"".len();
+        let Some(len) = rest[start..].find('"') else { break };
+        let uri = &rest[start..start + len];
+        let parsed = uri["data:".len()..].split_once(',').and_then(|(meta, data)| {
+            let mime = meta.strip_suffix(";base64")?;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).ok()?;
+            Some((bytes, ContentType::parse(mime).ok()?))
+        });
+        out.push_str(&rest[..start]);
+        match parsed {
+            Some((bytes, ct)) => {
+                let cid = format!("{}@simple-mail", uuid::Uuid::new_v4());
+                out.push_str("cid:");
+                out.push_str(&cid);
+                images.push((cid, bytes, ct));
+            }
+            None => out.push_str(uri),
+        }
+        rest = &rest[start + len..];
+    }
+    out.push_str(rest);
+    (out, images)
 }
 
 /// Parse a composer recipient string ("Name <a@b>; c@d, e@f") into entries
@@ -192,8 +329,8 @@ pub async fn send_email(
     // per-user connection cap is hit) hangs this future forever — the send
     // spinner never resolves and nothing is ever logged.
     log::info!(
-        "SMTP: sending via {}:{} ({}) from {}",
-        settings.smtp_server, settings.smtp_port, settings.smtp_security, from_email
+        "SMTP: sending via {}:{} ({})",
+        settings.smtp_server, settings.smtp_port, settings.smtp_security
     );
     tokio::time::timeout(std::time::Duration::from_secs(60), transport.send(message))
         .await
@@ -204,17 +341,18 @@ pub async fn send_email(
     Ok(raw)
 }
 
-/// Send a calendar invitation email with the ICS embedded as a text/calendar part.
-pub async fn send_invitation(
-    settings: &MailServerSettings,
-    from_email: &str,
-    from_name: &str,
-    to_addresses: &[String],
-    subject: &str,
-    html_body: &str,
-    ics_data: &str,
-) -> Result<()> {
-    send_calendar_message(settings, from_email, from_name, to_addresses, subject, html_body, ics_data, "REQUEST").await
+/// Send an already formatted message, so a retry and the Sent copy are the same bytes.
+pub async fn send_raw(settings: &MailServerSettings, from_email: &str, to: &[String], raw: &[u8]) -> Result<()> {
+    let from: lettre::Address = from_email.parse().context("Invalid from email address")?;
+    let to = to.iter().map(|a| a.parse::<lettre::Address>().with_context(|| format!("Invalid To address: {}", a)))
+        .collect::<Result<Vec<_>>>()?;
+    let envelope = lettre::address::Envelope::new(Some(from), to).context("Invalid envelope")?;
+    let transport = build_transport(settings).await?;
+    tokio::time::timeout(std::time::Duration::from_secs(60), transport.send_raw(&envelope, raw))
+        .await
+        .map_err(|_| anyhow::anyhow!("SMTP timed out after 60s (server or connection-limit stall)"))?
+        .context("SMTP send failed")?;
+    Ok(())
 }
 
 /// Send an iTIP reply (an RSVP) to a meeting organiser.
@@ -354,7 +492,7 @@ pub fn queue_email(
     let message_id = format!("<{}@{}>", uuid::Uuid::new_v4(), domain);
     let now = chrono::Utc::now().to_rfc3339();
 
-    let email = spool_attachments(storage_dir, &id, email)?;
+    let email = with_thread_headers(conn, &spool_attachments(storage_dir, &id, email)?);
 
     conn.execute(
         "INSERT INTO outbox_queue (id, account_id, to_addrs, cc_addrs, bcc_addrs, subject, body_html, attachments, created_at, status, message_id, reply_to_email_id)
@@ -377,8 +515,8 @@ pub fn queue_email(
     Ok((id, message_id, email))
 }
 
-/// The message as RFC 822 bytes, without sending it. Used to hand a message
-/// that could not be sent back to the Drafts folder with its attachments intact.
+/// The message as RFC 822 bytes, without sending it; the tests read what would be sent.
+#[cfg(test)]
 pub async fn render_message(
     from_email: &str,
     from_name: &str,
@@ -437,7 +575,7 @@ pub async fn reconcile_sending(
         }
     };
 
-    let remote_folders = crate::imap_client::list_folders(&mut session).await.unwrap_or_default();
+    let remote_folders = crate::imap_client::list_folders(&mut session, &settings.folder_roles).await.unwrap_or_default();
     let sent_folder = remote_folders
         .iter()
         .find(|(_, mapped)| mapped == "sent")
@@ -478,8 +616,17 @@ pub async fn reconcile_sending(
 /// Test SMTP connection with the given settings. Returns Ok(()) if successful.
 pub async fn test_connection(settings: &MailServerSettings) -> Result<()> {
     let transport = build_transport(settings).await?;
-    transport.test_connection().await.context("SMTP connection test failed")?;
-    Ok(())
+    match transport.test_connection().await {
+        Ok(_) => Ok(()),
+        // 535 and 534 are the replies for refused credentials (RFC 4954); the
+        // bare reply text does not say the connection itself worked.
+        Err(e) if e.status().is_some_and(|c| matches!(c.to_string().as_str(), "535" | "534")) => anyhow::bail!(
+            "SMTP server {}:{} rejected the credentials for '{}' ({}). The connection itself \
+             succeeded, so this is an authentication failure, not a connection failure.",
+            settings.smtp_server, settings.smtp_port, settings.smtp_username, e
+        ),
+        Err(e) => Err(e).context("SMTP connection test failed"),
+    }
 }
 
 #[cfg(test)]
@@ -500,6 +647,7 @@ mod send_tests {
             smtp_password: "pw".into(),
             smtp_security: "none".into(),
             sync_interval_minutes: 5,
+            folder_roles: Default::default(),
         }
     }
 
@@ -518,6 +666,8 @@ mod send_tests {
             body_html: "<p>hello</p>".into(),
             attachments: vec![],
             reply_to_email_id: None,
+            in_reply_to: String::new(),
+            references: String::new(),
         };
         let raw = send_email(
             &local_settings(),
@@ -529,5 +679,47 @@ mod send_tests {
         .await
         .expect("send through local SMTP should succeed");
         assert!(!raw.is_empty());
+    }
+
+    #[tokio::test]
+    async fn reply_carries_in_reply_to_and_references() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE emails (id TEXT, message_id TEXT, thread_refs TEXT);
+             INSERT INTO emails VALUES ('orig', '<b@example.test>', '<a@example.test>');",
+        ).unwrap();
+        let reply = OutboundEmail {
+            to: vec!["bob@example.test".into()], cc: vec![], bcc: vec![],
+            subject: "Re: Plan".into(), body_html: "<p>ok</p>".into(), attachments: vec![],
+            reply_to_email_id: Some("orig".into()), in_reply_to: String::new(), references: String::new(),
+        };
+        let reply = with_thread_headers(&conn, &reply);
+        let raw = render_message("me@example.test", "Me", &reply, Some("<c@example.test>")).await.unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        assert!(text.contains("In-Reply-To: <b@example.test>\r\n"), "{text}");
+        assert!(text.contains("References: <a@example.test> <b@example.test>\r\n"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn pasted_picture_is_sent_as_an_inline_part() {
+        let email = OutboundEmail {
+            to: vec!["bob@example.test".into()], cc: vec![], bcc: vec![],
+            subject: "Picture".into(), body_html: "<p>see <img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"\"></p>".into(), attachments: vec![],
+            reply_to_email_id: None, in_reply_to: String::new(), references: String::new(),
+        };
+        let raw = render_message("me@example.test", "Me", &email, None).await.unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        let cid = text.split("cid:").nth(1).and_then(|s| s.split('"').next()).unwrap_or_else(|| panic!("no cid reference in {text}"));
+        assert!(text.contains("multipart/related"), "{text}");
+        assert!(text.contains(&format!("Content-ID: <{cid}>")), "{text}");
+        assert!(!text.contains("data:image"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn unknown_security_mode_is_refused() {
+        for mode in ["", "plain", "starttls"] {
+            let settings = MailServerSettings { smtp_security: mode.into(), ..local_settings() };
+            assert!(build_transport(&settings).await.is_err(), "{mode:?} must not fall back to plaintext");
+        }
     }
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { CalendarEvent, CalendarCategory, CalendarViewMode, EventAttendee, EventRecurrence, FullContact } from '$lib/types';
+  import { contactColour } from '$lib/contactColour';
   import {
     getWeekDays,
     getMonthGrid,
@@ -8,9 +9,17 @@
     formatTimeRange,
     formatDayHeader,
     formatMonthYear,
+    formatRegional,
+    formatShortDate,
+    weekdayNames,
+    weekNumber,
   } from '$lib/utils';
+  import { draggedStartMinutes, endAfterStartChange, minutesAtY, oneHourFrom, occurrenceInZone } from '$lib/calendarTime';
+  import { clockNow, clockToday } from '$lib/clock.svelte';
+  import { flushSync, untrack } from 'svelte';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { t, locale } from '$lib/i18n/index.svelte';
+  import { firstDayOfWeek, firstWeekRule, showWeekNumbers, formatLocale } from '$lib/regional.svelte';
   import DatePicker from './DatePicker.svelte';
   import Select from './Select.svelte';
   import TimePicker from './TimePicker.svelte';
@@ -31,9 +40,40 @@
     calFocusedPane?: 'none' | 'cal-sidebar' | 'cal-main';
     calInnerPane?: 'none' | 'cal-list-inner' | 'cal-mini-inner' | 'cal-main-inner';
     onFocusPaneRequest?: (pane: 'cal-list-inner'| 'cal-mini-inner' | 'cal-main') => void;
+    /** Change the user's answer to someone else's meeting. */
+    onRespondEvent?: (event: CalendarEvent, response: 'accepted' | 'declined' | 'tentative') => void;
+    /** A calendar was shown or hidden. */
+    onVisibilityChange?: () => void;
+    /** The account's own addresses, lower case: an organiser not among them makes an event an invitation. */
+    ownAddresses?: string[];
   }
 
-  let { events, categories, viewMode, contacts = [], onSaveEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', onClearSearch, calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest }: Props = $props();
+  let { events, categories, viewMode, contacts = [], onSaveEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', onClearSearch, calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest, onRespondEvent, onVisibilityChange, ownAddresses = [] }: Props = $props();
+
+  /** Someone else organised it: only the user's own answer can change. */
+  function isInvitation(e: CalendarEvent): boolean {
+    return !!e.organizer && !ownAddresses.includes(e.organizer.email.toLowerCase());
+  }
+
+  /** A task shown from the Tasks view: read here, changed there. */
+  function isTask(e: CalendarEvent): boolean {
+    return e.id.startsWith('task:');
+  }
+
+  function ownStatus(e: CalendarEvent): string | undefined {
+    return e.attendees?.find((a) => ownAddresses.includes(a.email.toLowerCase()))?.status;
+  }
+
+  /** Someone else's meeting not yet accepted: unanswered or tentatively accepted. */
+  function isTentative(e: CalendarEvent): boolean {
+    if (!isInvitation(e)) return false;
+    const status = ownStatus(e);
+    return !status || status === 'NEEDS-ACTION' || status === 'TENTATIVE';
+  }
+
+  function statusLabel(status?: string): string {
+    return t(`invite.status.${status || 'NEEDS-ACTION'}`);
+  }
 
   const CALENDAR_NAME_KEYS: Record<string, string> = {
     'Calendar': 'calendar.calPersonal',
@@ -50,18 +90,20 @@
   }
 
   const HOUR_HEIGHT = 48;
+  const SLOT_MINUTES = 15;
   const START_HOUR = 0;
   const END_HOUR = 24;
   const hours = Array.from({ length: END_HOUR - START_HOUR }, (_, i) => i + START_HOUR);
-  const today = new Date();
+  // Today follows the clock, so the app left open overnight moves to the new day.
+  let today = $derived(clockToday());
 
   let currentDate = $state(new Date());
   let selectedEvent = $state<CalendarEvent | null>(null);
-  let miniCalMonth = $state(today.getMonth());
-  let miniCalYear = $state(today.getFullYear());
+  let miniCalMonth = $state(new Date().getMonth());
+  let miniCalYear = $state(new Date().getFullYear());
 
-  let weekDays = $derived(getWeekDays(currentDate));
-  let miniCalGrid = $derived(getMonthGrid(miniCalYear, miniCalMonth));
+  let weekDays = $derived(getWeekDays(currentDate, firstDayOfWeek()));
+  let miniCalGrid = $derived(getMonthGrid(miniCalYear, miniCalMonth, firstDayOfWeek()));
   let visibleCategories = $derived(categories.filter((c) => c.visible).map((c) => c.id));
 
   // ── Keyboard nav state ──
@@ -73,13 +115,17 @@
 
   $effect(() => {
     if (selectedEvent) {
-      // Focus the Edit button once the card renders
-      setTimeout(() => detailEditBtnEl?.focus(), 0);
+      // Focus the Edit button once the card renders; someone else's meeting has none, and focus on an
+      // answer button would let Enter mail a reply, so the card itself takes it.
+      setTimeout(() => (detailEditBtnEl ?? document.querySelector<HTMLElement>('.event-detail-card'))?.focus(), 0);
     }
   });
 
   let filteredEvents = $derived(
-    events.filter((e) => visibleCategories.includes(e.calendarId))
+    events.filter((e) => visibleCategories.includes(e.calendarId) || isTask(e)).map((e) => {
+      const moved = drag?.moved && !drag.cancelled && drag.id === e.id ? drag : pendingMoves[e.id];
+      return moved ? { ...e, start: moved.start, end: moved.end } : e;
+    })
   );
 
   // ── Search results ──
@@ -89,7 +135,7 @@
   let searchResults = $derived.by(() => {
     if (!isSearching) return { upcoming: [] as CalendarEvent[], past: [] as CalendarEvent[] };
     const q = searchQuery.trim().toLowerCase();
-    const now = new Date();
+    const now = clockNow();
 
     // Filter events matching query
     const matched = filteredEvents.filter(e =>
@@ -244,15 +290,15 @@
     miniCalYear = date.getFullYear();
   }
 
-  /** Check whether a date falls in the same week (Mon–Sun) as currentDate */
+  /** Check whether a date falls in the same week as currentDate */
   function isInSelectedWeek(date: Date): boolean {
-    const week = getWeekDays(currentDate);
+    const week = getWeekDays(currentDate, firstDayOfWeek());
     return week.some((d) => isSameDay(d, date));
   }
 
   function getEventTooltip(event: CalendarEvent): string {
     let tip = event.title;
-    tip += '\n' + formatTimeRange(event.start, event.end, locale());
+    tip += '\n' + formatTimeRange(event.start, event.end);
     if (event.location) tip += '\n' + event.location;
     return tip;
   }
@@ -315,8 +361,9 @@
     }
 
     const duration = event.end.getTime() - event.start.getTime();
-    const instStart = new Date(targetDate);
-    instStart.setHours(base.getHours(), base.getMinutes(), base.getSeconds(), 0);
+    const local = new Date(targetDate);
+    local.setHours(base.getHours(), base.getMinutes(), base.getSeconds(), 0);
+    const instStart = event.isAllDay ? local : occurrenceInZone(local, base, event.sourceTzid);
     const instEnd = new Date(instStart.getTime() + duration);
 
     return { ...event, start: instStart, end: instEnd };
@@ -446,22 +493,21 @@
 
   function getHeaderLabel(): string {
     if (viewMode === 'day') {
-      return currentDate.toLocaleDateString(locale(), { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+      return formatRegional(currentDate, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
     }
     if (viewMode === 'month') {
-      return formatMonthYear(currentDate, locale());
+      return formatMonthYear(currentDate);
     }
-    const week = getWeekDays(currentDate);
-    const first = week[0];
-    const last = week[6];
-    if (first.getMonth() === last.getMonth()) {
-      return `${first.toLocaleDateString(locale(), { month: 'long' })} ${first.getDate()}–${last.getDate()}, ${first.getFullYear()}`;
-    }
-    return `${first.toLocaleDateString(locale(), { month: 'short' })} ${first.getDate()} – ${last.toLocaleDateString(locale(), { month: 'short' })} ${last.getDate()}, ${last.getFullYear()}`;
+    const week = getWeekDays(currentDate, firstDayOfWeek());
+    return new Intl.DateTimeFormat(formatLocale(), { month: 'long', day: 'numeric', year: 'numeric' }).formatRange(week[0], week[6]);
+  }
+
+  function weekLabel(day: Date): string {
+    return t('calendar.weekNumber', { number: weekNumber(day, firstDayOfWeek(), firstWeekRule()) });
   }
 
   function getMonthViewGrid(): Date[] {
-    return getMonthGrid(currentDate.getFullYear(), currentDate.getMonth());
+    return getMonthGrid(currentDate.getFullYear(), currentDate.getMonth(), firstDayOfWeek());
   }
 
   let timeGridScrollEl = $state<HTMLDivElement | null>(null);
@@ -470,16 +516,94 @@
   // null means nothing selected; minutes=null means date-only (month view)
   let selectedSlot = $state<{ date: Date; minutes: number | null } | null>(null);
 
+  // ── Selected period: dragged over empty space or extended with Shift+Up/Down, one day column only ──
+  let selection = $state<{ date: Date; anchor: number; from: number; to: number } | null>(null);
+  let selectionDrag: { date: Date; anchor: number; y: number; moved: boolean } | null = null;
+  let clearSelectionTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function columnMinutes(e: MouseEvent, col: HTMLElement): number {
+    // getBoundingClientRect().top is already scroll-adjusted (viewport coords)
+    return minutesAtY(e.clientY - col.getBoundingClientRect().top, HOUR_HEIGHT);
+  }
+
+  function selectBetween(date: Date, anchor: number, slot: number) {
+    selection = { date, anchor, from: Math.min(anchor, slot), to: Math.max(anchor, slot) + SLOT_MINUTES };
+  }
+
+  function inSelection(date: Date, minutes: number): boolean {
+    return !!selection && isSameDay(selection.date, date) && minutes >= selection.from && minutes < selection.to;
+  }
+
+  export function clearSelection(): boolean {
+    if (!selection) return false;
+    selection = null;
+    return true;
+  }
+
+  function startSelect(e: PointerEvent, day: Date) {
+    if (e.button !== 0 || (e.target as HTMLElement).closest('.event-block')) return;
+    const col = e.currentTarget as HTMLElement;
+    selectionDrag = { date: day, anchor: columnMinutes(e, col), y: e.clientY, moved: false };
+    const move = (ev: PointerEvent) => {
+      if (!selectionDrag) return;
+      if (!selectionDrag.moved && Math.abs(ev.clientY - selectionDrag.y) < 4) return;
+      selectionDrag.moved = true;
+      selectBetween(selectionDrag.date, selectionDrag.anchor, columnMinutes(ev, col));
+    };
+    const finish = (ev: Event) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('keydown', escape, true);
+      if (selectionDrag?.moved && ev.type === 'pointerup') swallowNextClick();
+      selectionDrag = null;
+    };
+    const escape = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      selection = null;
+      finish(ev);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('keydown', escape, true);
+  }
+
   function handleDayColumnClick(e: MouseEvent, day: Date) {
     const target = e.target as HTMLElement;
     if (target.closest('.event-block')) return;
-    const col = e.currentTarget as HTMLElement;
-    // getBoundingClientRect().top is already scroll-adjusted (viewport coords)
-    const y = e.clientY - col.getBoundingClientRect().top;
-    const rawMinutes = (y / HOUR_HEIGHT) * 60;
-    const snapped = Math.round(rawMinutes / 30) * 30;
-    const minutes = Math.max(0, Math.min(snapped, 23 * 60 + 30));
+    const minutes = columnMinutes(e, e.currentTarget as HTMLElement);
     selectedSlot = { date: day, minutes };
+    // A click inside the selection may be the first half of a double-click that uses it.
+    clearTimeout(clearSelectionTimer);
+    if (e.detail === 1 && inSelection(day, minutes)) clearSelectionTimer = setTimeout(() => (selection = null), 400);
+    else if (e.detail === 1) selection = null;
+  }
+
+  function handleDayColumnDblClick(e: MouseEvent, day: Date) {
+    if ((e.target as HTMLElement).closest('.event-block')) return;
+    clearTimeout(clearSelectionTimer);
+    createAt(day, columnMinutes(e, e.currentTarget as HTMLElement));
+  }
+
+  function atMinutes(day: Date, minutes: number): Date {
+    return new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, minutes);
+  }
+
+  let gridStatus = $derived.by(() => {
+    const longDay = (d: Date) => formatRegional(d, { weekday: 'long', day: 'numeric', month: 'long' });
+    if (selection) {
+      return t('calendar.selectedPeriod', { date: longDay(selection.date), start: formatTime(atMinutes(selection.date, selection.from)), end: formatTime(atMinutes(selection.date, selection.to)) });
+    }
+    if (selectedSlot?.minutes != null) return t('calendar.focusedSlot', { date: longDay(selectedSlot.date), time: formatTime(atMinutes(selectedSlot.date, selectedSlot.minutes)) });
+    return '';
+  });
+
+  /** Double-click and Enter both land here: the selected period when `minutes` falls inside it, otherwise one hour from `minutes`. */
+  function createAt(date: Date, minutes: number) {
+    const range = inSelection(date, minutes) ? { from: selection!.from, to: selection!.to } : oneHourFrom(minutes);
+    selectedSlot = { date, minutes };
+    openNewEvent({ date, ...range });
   }
 
   function handleMonthCellClick(e: MouseEvent, day: Date) {
@@ -489,13 +613,115 @@
     selectedSlot = null;
   }
 
+  // ── Drag an event to a new time or day ──
+  // Recurring events are not dragged: the edit path saves the whole series, with no single-occurrence edit.
+  type DragKind = 'timed' | 'allDay' | 'month';
+  let drag = $state<{
+    id: string; kind: DragKind; x: number; y: number; origStart: Date; origEnd: Date;
+    start: Date; end: Date; moved: boolean; cancelled: boolean;
+  } | null>(null);
+  /** Dropped events shown at their new place until the saved copy comes back from the server. */
+  let pendingMoves = $state<Record<string, { start: Date; end: Date }>>({});
+
+  $effect(() => {
+    for (const [id, m] of Object.entries(pendingMoves)) {
+      const e = events.find((ev) => ev.id === id);
+      if (!e || e.start.getTime() === m.start.getTime()) delete pendingMoves[id];
+    }
+  });
+
+  function dayKey(d: Date): string {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  // At a new day, a view that showed the old today moves to the new one; a view the person
+  // navigated elsewhere stays. Waits while an event is dragged; selection and forms are untouched.
+  let shownToday = new Date().toDateString();
+  $effect(() => {
+    const now = today;
+    if (drag || now.toDateString() === shownToday) return;
+    const old = new Date(shownToday);
+    shownToday = now.toDateString();
+    const showedOld = untrack(() =>
+      viewMode === 'day' ? isSameDay(currentDate, old)
+      : viewMode === 'week' ? getWeekDays(currentDate, firstDayOfWeek()).some((d) => isSameDay(d, old))
+      : currentDate.getFullYear() === old.getFullYear() && currentDate.getMonth() === old.getMonth());
+    if (!showedOld) return;
+    currentDate = now;
+    miniCalMonth = now.getMonth();
+    miniCalYear = now.getFullYear();
+  });
+
+  function startDrag(e: PointerEvent, event: CalendarEvent, kind: DragKind) {
+    if (e.button !== 0 || event.recurrence || isInvitation(event) || isTask(event)) return;
+    drag = { id: event.id, kind, x: e.clientX, y: e.clientY, origStart: event.start, origEnd: event.end, start: event.start, end: event.end, moved: false, cancelled: false };
+    window.addEventListener('pointermove', moveDrag);
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('keydown', dragKeydown, true);
+  }
+
+  function moveDrag(e: PointerEvent) {
+    if (!drag || drag.cancelled) return;
+    if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) return;
+    const key = (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)?.closest<HTMLElement>('[data-drop-day]')?.dataset.dropDay;
+    const [y, m, d] = key ? key.split('-').map(Number) : [drag.start.getFullYear(), drag.start.getMonth() + 1, drag.start.getDate()];
+    const o = drag.origStart;
+    const duration = drag.origEnd.getTime() - o.getTime();
+    const start = drag.kind === 'timed'
+      ? new Date(y, m - 1, d, 0, draggedStartMinutes(o.getHours() * 60 + o.getMinutes(), e.clientY - drag.y, HOUR_HEIGHT, duration / 60000))
+      : new Date(y, m - 1, d, o.getHours(), o.getMinutes(), o.getSeconds());
+    drag.start = start;
+    // A whole-day move shifts both ends by calendar days, so a clock change on the way adds no day.
+    const days = Math.round((new Date(y, m - 1, d).getTime() - new Date(o.getFullYear(), o.getMonth(), o.getDate()).getTime()) / 86400000);
+    const oe = drag.origEnd;
+    drag.end = drag.kind === 'timed'
+      ? new Date(start.getTime() + duration)
+      : new Date(oe.getFullYear(), oe.getMonth(), oe.getDate() + days, oe.getHours(), oe.getMinutes(), oe.getSeconds());
+    drag.moved = true;
+  }
+
+  function endDrag() {
+    const d = drag;
+    stopDrag();
+    if (!d?.moved) return;
+    swallowNextClick();
+    if (d.cancelled || d.start.getTime() === d.origStart.getTime()) return;
+    const original = events.find((ev) => ev.id === d.id);
+    if (!original) return;
+    pendingMoves[d.id] = { start: d.start, end: d.end };
+    onSaveEvent?.({ ...original, start: d.start, end: d.end });
+  }
+
+  function dragKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || !drag) return;
+    e.preventDefault();
+    e.stopPropagation();
+    drag.cancelled = true;
+  }
+
+  function stopDrag() {
+    drag = null;
+    window.removeEventListener('pointermove', moveDrag);
+    window.removeEventListener('pointerup', endDrag);
+    window.removeEventListener('keydown', dragKeydown, true);
+  }
+
+  /** The click that ends a drag neither opens the event nor selects a slot. */
+  function swallowNextClick() {
+    const stop = (ev: Event) => { ev.stopPropagation(); ev.preventDefault(); };
+    window.addEventListener('click', stop, { capture: true, once: true });
+    setTimeout(() => window.removeEventListener('click', stop, true), 0);
+  }
+
   // Auto-scroll Day/Week view to earliest event or 6 AM (minus 15 min gap)
+  let lastAutoScroll = '';
   $effect(() => {
     if (!timeGridScrollEl || viewMode === 'month') return;
 
-    // Access reactive deps
+    // Track the view, the dates and the stored events only: a drag's state must not scroll the grid.
     const days = viewMode === 'day' ? [currentDate] : weekDays;
-    const dayEvents = days.flatMap((d) => getEventsForDay(d));
+    void events; void visibleCategories;
+    const dayEvents = untrack(() => days.flatMap((d) => getEventsForDay(d)));
 
     // Earliest event start in minutes from midnight
     let earliestMinutes = 6 * 60; // default 6:00 AM
@@ -507,6 +733,10 @@
     // Subtract 15 min gap, clamp to 0
     const scrollMinutes = Math.max(0, earliestMinutes - 15);
     const scrollPx = (scrollMinutes / 60) * HOUR_HEIGHT;
+    // A save that leaves the target unchanged keeps the user's own scroll position.
+    const key = `${viewMode}|${days[0]?.toDateString()}|${scrollPx}`;
+    if (key === lastAutoScroll) return;
+    lastAutoScroll = key;
 
     // Use tick-like delay so DOM is ready
     requestAnimationFrame(() => {
@@ -524,6 +754,32 @@
   let evDate = $state('');
   let evStartTime = $state('09:00');
   let evEndTime = $state('10:00');
+  /** Whole days from the start date to the end date; the form has one date field, so a multi-day span lives here. */
+  let evEndDays = $state(0);
+
+  const toMinutes = (hhmm: string) => { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; };
+  const fromMinutes = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+
+  /** A new start time moves the end by the same amount, so the duration standing now is kept. */
+  function setStartTime(v: string) {
+    const end = endAfterStartChange(toMinutes(evStartTime), evEndDays * 1440 + toMinutes(evEndTime), toMinutes(v));
+    evStartTime = v;
+    evEndDays = Math.floor(end / 1440);
+    evEndTime = fromMinutes(end % 1440);
+  }
+
+  /** Within a span under a day, an end time before the start falls on the next day, any other on the start day. */
+  function setEndTime(v: string) {
+    const start = toMinutes(evStartTime);
+    if (evEndDays * 1440 + toMinutes(evEndTime) - start < 1440) evEndDays = toMinutes(v) < start ? 1 : 0;
+    evEndTime = v;
+  }
+
+  let evEndDate = $derived.by(() => {
+    if (!evDate) return null;
+    const [y, m, d] = evDate.split('-').map(Number);
+    return new Date(y, m - 1, d + evEndDays);
+  });
   let evLocation = $state('');
   let evDescription = $state('');
   let evCalendarId = $state('');
@@ -532,7 +788,7 @@
   let evMeetingUrl = $state('');
 
   // Attendees
-  type AttendeeForm = { name: string; email: string; initials: string; color: string; role: 'required' | 'optional'; photoUrl?: string };
+  type AttendeeForm = { name: string; email: string; initials: string; color: string; role: 'required' | 'optional'; photoUrl?: string; status?: string };
   let evAttendees = $state<AttendeeForm[]>([]);
   let evAttendeeQuery = $state('');
   let evAttendeeDropdownOpen = $state(false);
@@ -634,6 +890,7 @@
   }
 
   function confirmDeleteEvent(event: CalendarEvent) {
+    if (isTask(event)) return;
     if (event.recurrence) {
       pendingDeleteEvent = event;
       pendingDeleteInstanceDate = `${event.start.getFullYear()}-${String(event.start.getMonth() + 1).padStart(2, '0')}-${String(event.start.getDate()).padStart(2, '0')}`;
@@ -710,16 +967,14 @@
     }
   }
 
-  function openNewEvent() {
+  function openNewEvent(range?: { date: Date; from: number; to: number }) {
     editingEventId = null;
-    const d = selectedSlot?.date ?? currentDate;
-    const startMin = selectedSlot?.minutes ?? 9 * 60;
-    const endMin   = Math.min(startMin + 60, 23 * 60 + 30);
-    const sh = Math.floor(startMin / 60), sm = startMin % 60;
-    const eh = Math.floor(endMin / 60),   em = endMin % 60;
-    evDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    evStartTime = `${String(sh).padStart(2, '0')}:${String(sm).padStart(2, '0')}`;
-    evEndTime   = `${String(eh).padStart(2, '0')}:${String(em).padStart(2, '0')}`;
+    const d = range?.date ?? selectedSlot?.date ?? currentDate;
+    const { from, to } = range ?? oneHourFrom(selectedSlot?.minutes ?? 9 * 60);
+    evDate = dayKey(d);
+    evStartTime = fromMinutes(from);
+    evEndTime = fromMinutes(to % 1440);
+    evEndDays = Math.floor(to / 1440);
     evTitle = '';
     evLocation = '';
     evDescription = '';
@@ -739,12 +994,17 @@
   }
 
   function openEditEvent(event: CalendarEvent) {
+    // Someone else's meeting opens read-only, with the answer buttons.
+    if (isInvitation(event) || isTask(event)) { selectedEvent = event; return; }
     editingEventId = event.id;
     const s = event.start;
     evDate = `${s.getFullYear()}-${String(s.getMonth() + 1).padStart(2, '0')}-${String(s.getDate()).padStart(2, '0')}`;
     evStartTime = `${String(s.getHours()).padStart(2, '0')}:${String(s.getMinutes()).padStart(2, '0')}`;
     const e = event.end;
     evEndTime = `${String(e.getHours()).padStart(2, '0')}:${String(e.getMinutes()).padStart(2, '0')}`;
+    // An all-day end at the next midnight belongs to the day before.
+    const endDay = event.isAllDay ? new Date(e.getTime() - 1) : e;
+    evEndDays = Math.max(0, Math.round((new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate()).getTime() - new Date(s.getFullYear(), s.getMonth(), s.getDate()).getTime()) / 86400000));
     evTitle = event.title;
     evLocation = event.location ?? '';
     evDescription = event.description ?? '';
@@ -762,6 +1022,7 @@
         name: a.name, email: a.email, initials: a.initials, color: a.color,
         role: (a.role === 'optional' ? 'optional' : 'required') as 'required' | 'optional',
         photoUrl: contact?.photoUrl,
+        status: a.status,
       };
     });
     evAttendeeQuery = '';
@@ -804,12 +1065,18 @@
   });
 
   function saveEvent() {
+    flushSync();
+    const invalid = evModalEl?.querySelector<HTMLElement>('[aria-invalid="true"]');
+    if (invalid) { invalid.focus(); return; }
     if (!evTitle.trim() || !evDate) return;
     const [y, m, d] = evDate.split('-').map(Number);
     const [sh, sm] = evStartTime.split(':').map(Number);
     const [eh, em] = evEndTime.split(':').map(Number);
     const start = new Date(y, m - 1, d, evIsAllDay ? 0 : sh, evIsAllDay ? 0 : sm);
-    const end = new Date(y, m - 1, d, evIsAllDay ? 23 : eh, evIsAllDay ? 59 : em);
+    // An all-day event whose timed end was midnight ends on the day before.
+    const endDays = evIsAllDay && evEndDays > 0 && eh === 0 && em === 0 ? evEndDays - 1 : evEndDays;
+    const end = new Date(y, m - 1, d + endDays, evIsAllDay ? 23 : eh, evIsAllDay ? 59 : em);
+    if (end < start) { document.getElementById('ev-end')?.focus(); return; }
     const cat = categories.find((c) => c.id === evCalendarId);
 
     // Auto-set yearly recurrence for birthday/anniversary calendars
@@ -843,6 +1110,7 @@
     };
 
     onSaveEvent?.(ev);
+    if (!editingEventId) selection = null;
     showEventModal = false;
   }
 
@@ -882,6 +1150,7 @@
   export function toggleFocusedCalListItem(): boolean {
     if (calListFocusedIndex < 0 || calListFocusedIndex >= categories.length) return false;
     categories[calListFocusedIndex].visible = !categories[calListFocusedIndex].visible;
+    onVisibilityChange?.();
     return true;
   }
 
@@ -934,7 +1203,7 @@
     }
   }
 
-  export function navigateMainCal(key: string): void {
+  export function navigateMainCal(key: string, shift = false): void {
     if (viewMode === 'month') {
       if (key === 'Enter') {
         const first = getMonthEventsForDay(currentDate)[0];
@@ -952,21 +1221,24 @@
     // Day / Week mode: navigate time slots
     const slotDate = selectedSlot?.date ?? new Date(currentDate);
     const slotMin  = selectedSlot?.minutes ?? 9 * 60;
+    // Enter does what a double-click at the focused slot does: open the event there, otherwise create one.
     if (key === 'Enter') {
+      const focusedBlock = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.event-block, .all-day-event');
+      if (focusedBlock) { focusedBlock.click(); return; }
+      if (selection) { createAt(selection.date, selection.from); return; }
       const first = getEventsForDay(slotDate).find(e => {
         const startMin = e.start.getHours() * 60 + e.start.getMinutes();
         const endMin   = e.end.getHours() * 60 + e.end.getMinutes();
-        return startMin < slotMin + 30 && endMin > slotMin;
+        return startMin < slotMin + SLOT_MINUTES && endMin > slotMin;
       });
       if (first) selectedEvent = first;
+      else createAt(slotDate, slotMin);
       return;
     }
-    if (key === 'ArrowUp') {
-      const m = Math.max(0, slotMin - 30);
-      selectedSlot = { date: slotDate, minutes: m };
-      scrollSlotIntoView(m);
-    } else if (key === 'ArrowDown') {
-      const m = Math.min(23 * 60 + 30, slotMin + 30);
+    if (key === 'ArrowUp' || key === 'ArrowDown') {
+      const m = Math.max(0, Math.min(24 * 60 - SLOT_MINUTES, slotMin + (key === 'ArrowUp' ? -SLOT_MINUTES : SLOT_MINUTES)));
+      if (shift) selectBetween(slotDate, selection && isSameDay(selection.date, slotDate) ? selection.anchor : slotMin, m);
+      else selection = null;
       selectedSlot = { date: slotDate, minutes: m };
       scrollSlotIntoView(m);
     } else if (key === 'ArrowLeft' || key === 'ArrowRight') {
@@ -974,6 +1246,7 @@
       d.setDate(d.getDate() + (key === 'ArrowLeft' ? -1 : 1));
       currentDate = d;
       selectedSlot = { date: d, minutes: slotMin };
+      selection = null;
     }
   }
 
@@ -1009,7 +1282,7 @@
     <div class="mini-cal" onmousedown={() => onFocusPaneRequest?.('cal-mini-inner')}>
       <div class="mini-cal-header">
         <div class="mini-cal-color"></div>
-        <span class="mini-cal-title" class:active={calInnerPane === 'cal-mini-inner'}>{formatMonthYear(new Date(miniCalYear, miniCalMonth), locale())}</span>
+        <span class="mini-cal-title" class:active={calInnerPane === 'cal-mini-inner'}>{formatMonthYear(new Date(miniCalYear, miniCalMonth))}</span>
         <div class="mini-cal-nav">
           <button class="mini-cal-btn" tabindex="-1" onclick={miniCalPrev} data-tooltip={t('calendar.previousMonth')} data-tooltip-position="bottom" aria-label={t('calendar.previousMonth')}>
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
@@ -1019,13 +1292,17 @@
           </button>
         </div>
       </div>
-      <div class="mini-cal-weekdays">
-        {#each Array.from({ length: 7 }, (_, i) => new Date(2024, 0, 7 + i).toLocaleDateString(locale(), { weekday: 'narrow' })) as day}
+      <div class="mini-cal-weekdays" class:with-weeks={showWeekNumbers()}>
+        {#if showWeekNumbers()}<span class="mini-cal-week"></span>{/if}
+        {#each weekdayNames(firstDayOfWeek(), 'narrow') as day}
           <span class="mini-cal-weekday">{day}</span>
         {/each}
       </div>
-      <div class="mini-cal-days" class:week-mode={viewMode === 'week'}>
-        {#each miniCalGrid as day}
+      <div class="mini-cal-days" class:week-mode={viewMode === 'week'} class:with-weeks={showWeekNumbers()}>
+        {#each miniCalGrid as day, i}
+          {#if showWeekNumbers() && i % 7 === 0}
+            <span class="mini-cal-week" title={weekLabel(day)}>{weekNumber(day, firstDayOfWeek(), firstWeekRule())}</span>
+          {/if}
           <button
             class="mini-cal-day"
             class:other-month={day.getMonth() !== miniCalMonth}
@@ -1065,7 +1342,7 @@
               class="toggle-switch"
               class:on={cat.visible}
               style="--toggle-color: {cat.color}"
-              onclick={() => (cat.visible = !cat.visible)}
+              onclick={() => { cat.visible = !cat.visible; onVisibilityChange?.(); }}
               aria-label={t('calendar.toggle', { name: calendarDisplayName(cat) })}
             ><span class="toggle-knob"></span></button>
             <span class="calendar-item-name">{calendarDisplayName(cat)}</span>
@@ -1084,7 +1361,7 @@
               class="toggle-switch"
               class:on={cat.visible}
               style="--toggle-color: {cat.color}"
-              onclick={() => (cat.visible = !cat.visible)}
+              onclick={() => { cat.visible = !cat.visible; onVisibilityChange?.(); }}
               aria-label={t('calendar.toggle', { name: calendarDisplayName(cat) })}
             ><span class="toggle-knob"></span></button>
             <span class="calendar-item-name">{calendarDisplayName(cat)}</span>
@@ -1123,9 +1400,9 @@
                 <div class="search-event-info">
                   <span class="search-event-title">{event.title}</span>
                   <span class="search-event-time">
-                    {event.start.toLocaleDateString(locale(), { weekday: 'short', month: 'short', day: 'numeric' })}
+                    {formatRegional(event.start, { weekday: 'short', month: 'short', day: 'numeric' })}
                     {#if !event.isAllDay}
-                      — {formatTimeRange(event.start, event.end, locale())}
+                      — {formatTimeRange(event.start, event.end)}
                     {:else}
                       — {t('calendar.allDay')}
                     {/if}
@@ -1167,9 +1444,9 @@
                 <div class="search-event-info">
                   <span class="search-event-title">{event.title}</span>
                   <span class="search-event-time">
-                    {event.start.toLocaleDateString(locale(), { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
+                    {formatRegional(event.start, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
                     {#if !event.isAllDay}
-                      — {formatTimeRange(event.start, event.end, locale())}
+                      — {formatTimeRange(event.start, event.end)}
                     {:else}
                       — {t('calendar.allDay')}
                     {/if}
@@ -1216,9 +1493,9 @@
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
                 <span>
                   {#if searchSelectedEvent.isAllDay}
-                    {t('calendar.allDay')} — {searchSelectedEvent.start.toLocaleDateString(locale(), { weekday: 'long', month: 'long', day: 'numeric' })}
+                    {t('calendar.allDay')} — {formatRegional(searchSelectedEvent.start, { weekday: 'long', month: 'long', day: 'numeric' })}
                   {:else}
-                    {searchSelectedEvent.start.toLocaleDateString(locale(), { weekday: 'short', month: 'short', day: 'numeric' })}, {formatTimeRange(searchSelectedEvent.start, searchSelectedEvent.end, locale())}
+                    {formatRegional(searchSelectedEvent.start, { weekday: 'short', month: 'short', day: 'numeric' })}, {formatTimeRange(searchSelectedEvent.start, searchSelectedEvent.end)}
                   {/if}
                 </span>
               </div>
@@ -1227,7 +1504,7 @@
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                     <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/>
                   </svg>
-                  <span>Repeats {searchSelectedEvent.recurrence.freq}{searchSelectedEvent.recurrence.interval > 1 ? ` every ${searchSelectedEvent.recurrence.interval}` : ''}{searchSelectedEvent.recurrence.endDate ? ` until ${searchSelectedEvent.recurrence.endDate}` : ''}</span>
+                  <span>Repeats {searchSelectedEvent.recurrence.freq}{searchSelectedEvent.recurrence.interval > 1 ? ` every ${searchSelectedEvent.recurrence.interval}` : ''}{searchSelectedEvent.recurrence.endDate ? ` until ${formatShortDate(new Date(searchSelectedEvent.recurrence.endDate + 'T12:00:00'))}` : ''}</span>
                 </div>
               {/if}
               {#if searchSelectedEvent.location}
@@ -1267,7 +1544,7 @@
                       {#if photo}
                         <img class="event-attendee-avatar" src={photo} alt="" />
                       {:else}
-                        <span class="event-attendee-avatar" style="background: {a.color}">{a.initials}</span>
+                        <span class="event-attendee-avatar" style="background: {contactColour(a.email)}">{a.initials}</span>
                       {/if}
                       <span>{a.name}</span>
                     </div>
@@ -1308,7 +1585,7 @@
       <!-- Month View -->
       <div class="month-view">
         <div class="month-weekday-headers">
-          {#each Array.from({ length: 7 }, (_, i) => new Date(2024, 0, 7 + i).toLocaleDateString(locale(), { weekday: 'long' })) as day}
+          {#each weekdayNames(firstDayOfWeek(), 'long') as day}
             <div class="month-weekday-header">{day}</div>
           {/each}
         </div>
@@ -1320,20 +1597,27 @@
               class:other-month={day.getMonth() !== currentDate.getMonth()}
               class:today={isSameDay(day, today)}
               class:selected={isSameDay(day, currentDate)}
+              data-drop-day={dayKey(day)}
               onclick={(e) => handleMonthCellClick(e, day)}
             >
+              {#if showWeekNumbers() && i % 7 === 0}
+                <span class="month-cell-week">{weekLabel(day)}</span>
+              {/if}
               <span class="month-cell-day" class:today-circle={isSameDay(day, today)}>{day.getDate()}</span>
               <div class="month-cell-events">
                 {#each getMonthEventsForDay(day).slice(0, 3) as event}
                   <button
                     class="month-event-pill"
+                    class:dragging={drag?.moved && drag.id === event.id}
+                    class:tentative={isTentative(event)}
+                    onpointerdown={(e) => startDrag(e, event, 'month')}
                     style="background: {event.color}80; color: var(--text-primary); border-left: 4px solid {event.color};"
                     onclick={() => (selectedEvent = event)}
                     data-tooltip={event.title}
                     data-tooltip-position="bottom"
                   >
                     {#if !event.isAllDay}
-                      <span class="month-event-time">{formatTime(event.start, locale())}</span>
+                      <span class="month-event-time">{formatTime(event.start)}</span>
                     {/if}
                     <span>{event.title}</span>
                   </button>
@@ -1351,9 +1635,9 @@
       <div class="week-view">
         <!-- Day column headers -->
         <div class="week-header">
-          <div class="time-gutter-header"></div>
+          <div class="time-gutter-header week-number-label">{showWeekNumbers() ? weekLabel(currentDate) : ''}</div>
           {#each viewMode === 'day' ? [currentDate] : weekDays as day}
-            {@const hdr = formatDayHeader(day, locale())}
+            {@const hdr = formatDayHeader(day)}
             <div class="day-column-header" class:today={isSameDay(day, today)}>
               <span class="day-number">{hdr.day}</span>
               <span class="day-weekday">{hdr.weekday}</span>
@@ -1365,10 +1649,13 @@
         <div class="all-day-row">
           <div class="time-gutter-header"></div>
           {#each viewMode === 'day' ? [currentDate] : weekDays as day}
-            <div class="all-day-cell">
+            <div class="all-day-cell" data-drop-day={dayKey(day)}>
               {#each getAllDayEventsForDay(day) as event}
                 <button
                   class="all-day-event"
+                  class:dragging={drag?.moved && drag.id === event.id}
+                  class:tentative={isTentative(event)}
+                  onpointerdown={(e) => startDrag(e, event, 'allDay')}
                   style="background: {event.color}80; color: var(--text-primary); border-left: 4px solid {event.color};"
                   onclick={() => (selectedEvent = event)}
                   data-tooltip={event.title}
@@ -1388,13 +1675,14 @@
               {#each hours as hour}
                 <div class="time-label" style="top: {hour * HOUR_HEIGHT}px">
                   {#if hour !== 0}
-                    {new Date(2024, 0, 1, hour).toLocaleTimeString(locale(), { hour: 'numeric' })}
+                    {formatRegional(new Date(2024, 0, 1, hour), { hour: 'numeric' })}
                   {/if}
                 </div>
               {/each}
             </div>
 
-            <div class="day-columns">
+            <div class="day-columns" role="region" aria-label={t('calendar.timeGrid')} aria-describedby="cal-grid-status">
+              <div id="cal-grid-status" class="visually-hidden" aria-live="polite">{gridStatus}</div>
               {#each hours as hour}
                 <div class="hour-line" style="top: {hour * HOUR_HEIGHT}px"></div>
                 <div class="half-hour-line" style="top: {hour * HOUR_HEIGHT + HOUR_HEIGHT / 2}px"></div>
@@ -1402,11 +1690,14 @@
 
               {#each viewMode === 'day' ? [currentDate] : weekDays as day}
                 {@const isWeekday = day.getDay() >= 1 && day.getDay() <= 5}
-                <!-- svelte-ignore a11y_click_events_have_key_events -->
+                <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
                 <div
                   class="day-column"
                   class:today={isSameDay(day, today)}
+                  data-drop-day={dayKey(day)}
+                  onpointerdown={(e) => startSelect(e, day)}
                   onclick={(e) => handleDayColumnClick(e, day)}
+                  ondblclick={(e) => handleDayColumnDblClick(e, day)}
                 >
                   {#if viewMode === 'week' && !isWeekday}
                     <div class="non-working-shade" style="top: 0; bottom: 0"></div>
@@ -1417,12 +1708,21 @@
                   {#if selectedSlot && isSameDay(selectedSlot.date, day) && selectedSlot.minutes !== null}
                     <div
                       class="slot-highlight"
-                      style="top: {(selectedSlot.minutes / 60) * HOUR_HEIGHT}px; height: {HOUR_HEIGHT}px"
+                      style="top: {(selectedSlot.minutes / 60) * HOUR_HEIGHT}px; height: {HOUR_HEIGHT * SLOT_MINUTES / 60}px"
                     ></div>
+                  {/if}
+                  {#if selection && isSameDay(selection.date, day)}
+                    <div
+                      class="selection-block"
+                      style="top: {(selection.from / 60) * HOUR_HEIGHT}px; height: {((selection.to - selection.from) / 60) * HOUR_HEIGHT}px"
+                    >{formatTimeRange(atMinutes(day, selection.from), atMinutes(day, selection.to))}</div>
                   {/if}
                   {#each layoutEventsForDay(getEventsForDay(day)) as { event, column, totalColumns }}
                     <button
                       class="event-block"
+                      class:dragging={drag?.moved && drag.id === event.id}
+                      class:tentative={isTentative(event)}
+                      onpointerdown={(e) => startDrag(e, event, 'timed')}
                       style={getEventStyle(event, column, totalColumns)}
                       onclick={() => (selectedEvent = event)}
                       data-tooltip={getEventTooltip(event)}
@@ -1430,7 +1730,9 @@
                       aria-label={event.title}
                     >
                       <span class="event-title">{event.title}</span>
-                      {#if event.location}
+                      {#if drag?.moved && drag.id === event.id}
+                        <span class="event-location">{formatTimeRange(event.start, event.end)}</span>
+                      {:else if event.location}
                         <span class="event-location">{event.location}</span>
                       {/if}
                     </button>
@@ -1441,7 +1743,7 @@
 
             <!-- Current time indicator -->
             {#if (viewMode === 'day' ? [currentDate] : weekDays).some((d) => isSameDay(d, today))}
-              {@const nowMinutes = today.getHours() * 60 + today.getMinutes()}
+              {@const nowMinutes = clockNow().getHours() * 60 + clockNow().getMinutes()}
               {@const dayIndex = (viewMode === 'day' ? [currentDate] : weekDays).findIndex((d) => isSameDay(d, today))}
               {#if dayIndex >= 0}
                 <div
@@ -1480,9 +1782,12 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
             <span>
               {#if selectedEvent.isAllDay}
-                {t('calendar.allDay')} — {selectedEvent.start.toLocaleDateString(locale(), { weekday: 'long', month: 'long', day: 'numeric' })}
+                {t('calendar.allDay')} — {formatRegional(selectedEvent.start, { weekday: 'long', month: 'long', day: 'numeric' })}
               {:else}
-                {selectedEvent.start.toLocaleDateString(locale(), { weekday: 'short', month: 'short', day: 'numeric' })}, {formatTimeRange(selectedEvent.start, selectedEvent.end, locale())}
+                {formatRegional(selectedEvent.start, { weekday: 'short', month: 'short', day: 'numeric' })}, {formatTimeRange(selectedEvent.start, selectedEvent.end)}
+                {#if selectedEvent.sourceTzid && selectedEvent.sourceTzid !== Intl.DateTimeFormat().resolvedOptions().timeZone}
+                  <br />{t('invite.zoneNote', { zone: selectedEvent.sourceTzid })}
+                {/if}
               {/if}
             </span>
           </div>
@@ -1508,6 +1813,12 @@
           {#if selectedEvent.description}
             <div class="event-detail-desc">{selectedEvent.description}</div>
           {/if}
+          {#if selectedEvent.organizer}
+            <div class="event-detail-row">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/></svg>
+              <span>{t('invite.organizer')}: {selectedEvent.organizer.name}{#if selectedEvent.organizer.name !== selectedEvent.organizer.email}{` <${selectedEvent.organizer.email}>`}{/if}</span>
+            </div>
+          {/if}
           {#if selectedEvent.attendees && selectedEvent.attendees.length > 0}
             <div class="event-detail-attendees">
               <h4>{t('calendar.attendees')}</h4>
@@ -1517,20 +1828,34 @@
                   {#if photo}
                     <img class="event-attendee-avatar" src={photo} alt="" />
                   {:else}
-                    <span class="event-attendee-avatar" style="background: {a.color}">{a.initials}</span>
+                    <span class="event-attendee-avatar" style="background: {contactColour(a.email)}">{a.initials}</span>
                   {/if}
                   <span>{a.name}</span>
+                  {#if a.status}<span class="event-attendee-status" data-status={a.status}>{statusLabel(a.status)}</span>{/if}
                 </div>
               {/each}
             </div>
           {/if}
+          {#if isInvitation(selectedEvent)}
+            {@const mine = ownStatus(selectedEvent)}
+            <p class="event-detail-note">{t('calendar.readOnlyInvitation')}</p>
+            <div class="event-detail-respond" role="group" aria-label={t('calendar.yourAnswer')}>
+              <span class="event-detail-respond-label">{t('invite.yourResponse', { status: statusLabel(mine) })}</span>
+              <button class="btn btn-secondary" aria-pressed={mine === 'ACCEPTED'} onclick={() => onRespondEvent?.(selectedEvent!, 'accepted')}>{t('invite.accept')}</button>
+              <button class="btn btn-secondary" aria-pressed={mine === 'TENTATIVE'} onclick={() => onRespondEvent?.(selectedEvent!, 'tentative')}>{t('invite.tentative')}</button>
+              <button class="btn btn-secondary" aria-pressed={mine === 'DECLINED'} onclick={() => onRespondEvent?.(selectedEvent!, 'declined')}>{t('invite.decline')}</button>
+            </div>
+          {/if}
+          {#if !isTask(selectedEvent)}
           <div class="event-detail-actions">
+            {#if !isInvitation(selectedEvent)}
             <button bind:this={detailEditBtnEl} class="btn btn-primary" onclick={() => openEditEvent(selectedEvent!)}>
               <svg width="14" height="14" viewBox="0 0 24 24">
                 <path fill="currentColor" d="M13.25 4a.75.75 0 0 1 0 1.5h-7A1.75 1.75 0 0 0 4.5 7.25v10.5c0 .966.784 1.75 1.75 1.75h10.5a1.75 1.75 0 0 0 1.75-1.75v-7a.75.75 0 0 1 1.5 0v7A3.25 3.25 0 0 1 16.75 21H6.25A3.25 3.25 0 0 1 3 17.75V7.25A3.25 3.25 0 0 1 6.25 4zm6.47-.78a.75.75 0 1 1 1.06 1.06L10.59 14.47L9 15l.53-1.59z"/>
               </svg>
               {t('calendar.editBtn')}
             </button>
+            {/if}
             <button bind:this={detailDeleteBtnEl} class="btn btn-danger" onclick={() => confirmDeleteEvent(selectedEvent!)}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 011-1h4a1 1 0 011 1v2"/>
@@ -1538,6 +1863,7 @@
               {t('calendar.deleteBtn')}
             </button>
           </div>
+          {/if}
         </div>
       </div>
     </div>
@@ -1548,7 +1874,16 @@
 {#if showEventModal}
   <div class="ev-modal-overlay" onclick={closeEventModal} role="presentation">
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="ev-modal" bind:this={evModalEl} onclick={(e) => e.stopPropagation()} role="dialog" tabindex="-1" onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); closeEventModal(); } e.stopPropagation(); }}>
+    <div class="ev-modal" bind:this={evModalEl} onclick={(e) => e.stopPropagation()} role="dialog" tabindex="-1" onkeydown={(e) => {
+      if (e.key === 'Escape') { e.preventDefault(); closeEventModal(); }
+      else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && evTitle.trim()) {
+        e.preventDefault();
+        // Leaving the field commits a time or date still being typed before the save reads it.
+        (document.activeElement as HTMLElement | null)?.blur();
+        saveEvent();
+      }
+      e.stopPropagation();
+    }}>
       <div class="ev-modal-header">
         <h2 class="ev-modal-title">{editingEventId ? t('calendar.editEventTitle') : t('calendar.newEventTitle')}</h2>
         <button class="ev-modal-close" tabindex="-1" onclick={closeEventModal} data-tooltip={t('common.close')} data-tooltip-position="bottom" aria-label={t('common.close')}>
@@ -1566,25 +1901,25 @@
           <DatePicker id="ev-date" bind:value={evDate} placeholder={t('calendar.pickDate')} />
         </div>
 
+        {#if !evIsAllDay}
+          <div class="ev-time-row">
+            <div class="ev-field ev-field-half">
+              <label class="ev-label" for="ev-start">{t('calendar.start')}</label>
+              <TimePicker id="ev-start" bind:value={() => evStartTime, setStartTime} />
+            </div>
+            <div class="ev-field ev-field-half">
+              <label class="ev-label" for="ev-end">{t('calendar.end')}{#if evEndDays > 0 && evEndDate}{` · ${formatShortDate(evEndDate)}`}{/if}</label>
+              <TimePicker id="ev-end" bind:value={() => evEndTime, setEndTime} durationFrom={evEndDays === 0 ? toMinutes(evStartTime) : undefined} />
+            </div>
+          </div>
+        {/if}
+
         <div class="ev-row">
           <label class="ev-checkbox-label">
             <button type="button" class="toggle-switch" class:on={evIsAllDay} onclick={() => evIsAllDay = !evIsAllDay} aria-label={t('calendar.toggleAllDay')}><span class="toggle-knob"></span></button>
             {t('calendar.allDay')}
           </label>
         </div>
-
-        {#if !evIsAllDay}
-          <div class="ev-time-row">
-            <div class="ev-field ev-field-half">
-              <label class="ev-label" for="ev-start">{t('calendar.start')}</label>
-              <TimePicker id="ev-start" bind:value={evStartTime} />
-            </div>
-            <div class="ev-field ev-field-half">
-              <label class="ev-label" for="ev-end">{t('calendar.end')}</label>
-              <TimePicker id="ev-end" bind:value={evEndTime} />
-            </div>
-          </div>
-        {/if}
 
         <!-- Recurrence -->
         <div class="ev-row">
@@ -1619,7 +1954,7 @@
           {/if}
           <div class="ev-field">
             <label class="ev-label" for="ev-recur-end">{t('calendar.endDateOptional')}</label>
-            <DatePicker id="ev-recur-end" bind:value={evRecurEndDate} placeholder={t('calendar.noEndDate')} />
+            <DatePicker id="ev-recur-end" bind:value={evRecurEndDate} placeholder={t('calendar.noEndDate')} optional />
           </div>
         {/if}
 
@@ -1668,7 +2003,7 @@
                     {#if att.photoUrl}
                       <img class="ev-att-chip-avatar" src={att.photoUrl} alt="" />
                     {:else}
-                      <span class="ev-att-chip-avatar" style="background:{att.color}">{att.initials}</span>
+                      <span class="ev-att-chip-avatar" style="background:{contactColour(att.email)}">{att.initials}</span>
                     {/if}
                     <span class="ev-att-chip-name">{att.name || att.email}</span>
                     <button class="ev-att-remove-btn" onclick={() => removeAttendee(att.email)} aria-label={t('common.remove')}>×</button>
@@ -1699,7 +2034,7 @@
                     {#if c.photoUrl}
                       <img class="ev-att-av" src={c.photoUrl} alt="" />
                     {:else}
-                      <span class="ev-att-av" style="background:{c.color}">{c.initials}</span>
+                      <span class="ev-att-av" style="background:{contactColour(c.email)}">{c.initials}</span>
                     {/if}
                     <div class="ev-att-info">
                       <span class="ev-att-name">{c.name}</span>
@@ -1755,6 +2090,15 @@
 {/if}
 
 <style>
+  .event-attendee-status { margin-left: auto; font-size: 12px; color: var(--text-secondary); }
+  .event-attendee-status[data-status='ACCEPTED'] { color: var(--success, #107c10); }
+  .event-attendee-status[data-status='DECLINED'] { color: var(--danger); }
+  .event-detail-note { margin: 8px 0 4px; font-size: 12px; color: var(--text-secondary); }
+  .event-detail-respond { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 8px; }
+  .event-detail-respond-label { flex-basis: 100%; font-size: 12px; font-weight: 600; }
+  .event-detail-respond button[aria-pressed='true'] { box-shadow: inset 0 0 0 2px var(--accent); }
+  .event-detail-card button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
   .calendar-view {
     display: flex;
     flex: 1;
@@ -1834,6 +2178,39 @@
   .mini-cal-days {
     display: grid;
     grid-template-columns: repeat(7, 0fr);
+  }
+
+  .mini-cal-weekdays.with-weeks, .mini-cal-days.with-weeks {
+    grid-template-columns: repeat(8, 0fr);
+  }
+
+  .with-weeks .mini-cal-weekday, .with-weeks .mini-cal-day {
+    width: 28px;
+  }
+
+  .mini-cal-week {
+    width: 22px;
+    font-size: 9px;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .month-cell-week {
+    align-self: flex-end;
+    font-size: 10px;
+    color: var(--text-secondary);
+    height: 0;
+    overflow: visible;
+  }
+
+  .week-number-label {
+    font-size: 11px;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
 
   .mini-cal-day {
@@ -2245,6 +2622,30 @@
     background: rgba(0, 120, 212, 0.03);
   }
 
+  .selection-block {
+    position: absolute;
+    left: 0;
+    right: 0;
+    padding: 2px 6px;
+    font-size: 11px;
+    color: var(--text-primary);
+    background: color-mix(in srgb, var(--accent) 25%, transparent);
+    border: 1px solid var(--accent-active);
+    border-radius: 4px;
+    pointer-events: none;
+    z-index: 1;
+    overflow: hidden;
+  }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
   .slot-highlight {
     position: absolute;
     left: 0;
@@ -2283,6 +2684,17 @@
   .event-block:hover {
     filter: brightness(0.92);
     z-index: 999;
+  }
+
+  .event-block, .all-day-event, .month-event-pill { touch-action: none; user-select: none; }
+  /* Hatched like a tentative slot; !important because the colour comes inline as the background shorthand. */
+  .event-block.tentative, .all-day-event.tentative, .month-event-pill.tentative {
+    background-image: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--bg-primary) 55%, transparent) 5px 10px) !important;
+  }
+  .event-block.dragging, .all-day-event.dragging, .month-event-pill.dragging {
+    cursor: grabbing;
+    opacity: 0.85;
+    z-index: 1000;
   }
 
   .event-title {
@@ -2710,6 +3122,7 @@
   }
 
   .ev-field-half {
+    min-width: 0;
     flex: 1;
   }
 

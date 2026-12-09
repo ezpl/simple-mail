@@ -1,6 +1,6 @@
 {
   "name": "simple-mail",
-  "version": "0.10.0",
+  "version": "0.25.0",
   "description": "",
   "type": "module",
   "scripts": {
@@ -12,25 +12,33 @@
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
     "check:bodies": "node scripts/check-body-unwrap.mjs",
     "check:retention": "node scripts/check-body-retention.mjs",
+    "check:calendar-time": "node scripts/check-calendar-time.mjs",
+    "check:threading": "node scripts/check-threading.mjs",
+    "check:contact-colour": "node scripts/check-contact-colour.mjs",
+    "check:quote-strip": "node scripts/check-quote-strip.mjs",
+    "check:meeting-cancel": "node scripts/check-meeting-cancel.mjs",
+    "check:recent-folders": "node scripts/check-recent-folders.mjs",
     "bench:reading": "bash scripts/bench-reading.sh",
     "tauri": "node scripts/tauri.mjs",
     "version": "node scripts/sync-version.mjs && git add src-tauri/Cargo.toml src-tauri/Cargo.lock"
   },
   "license": "MIT",
   "dependencies": {
-    "@tauri-apps/api": "^2",
-    "@tauri-apps/plugin-dialog": "^2",
-    "@tauri-apps/plugin-opener": "^2",
-    "@tauri-apps/plugin-shell": "^2.3.5"
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-opener": "^2.7.3",
+    "@tauri-apps/plugin-shell": "^2.6.0",
+    "highlight.js": "^11.12.0",
+    "prettier": "^3.10.2"
   },
   "devDependencies": {
-    "@sveltejs/adapter-static": "^3.0.8",
-    "@sveltejs/kit": "^2.22.0",
-    "@sveltejs/vite-plugin-svelte": "^5.0.0",
-    "@tauri-apps/cli": "^2",
-    "svelte": "^5.0.0",
-    "svelte-check": "^4.0.0",
-    "typescript": "~5.6.2",
-    "vite": "^6.0.3"
+    "@sveltejs/adapter-static": "^4.0.1",
+    "@sveltejs/kit": "^3.5.2",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tauri-apps/cli": "^2.13.0",
+    "svelte": "^5.60.2",
+    "svelte-check": "^4.7.9",
+    "typescript": "~6.0.3",
+    "vite": "^8.4.2"
   }
 }

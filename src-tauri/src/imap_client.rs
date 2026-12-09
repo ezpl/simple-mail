@@ -41,6 +41,16 @@ pub struct EnvelopeInfo {
     pub cc_list: Vec<(String, String)>, // (name, email)
     pub reply_to: String,
     pub message_id: String,
+    /// `<id>` of the message this one answers; empty when absent.
+    pub in_reply_to: String,
+    /// The References chain as space-separated `<id>` tokens, oldest first.
+    pub references: String,
+    /// Microsoft's Thread-Index header as sent (base64); empty when absent.
+    pub thread_index: String,
+    /// List-Unsubscribe targets (RFC 2369) as sent, whitespace removed; empty when absent.
+    pub list_unsubscribe: String,
+    /// List-Unsubscribe-Post names One-Click (RFC 8058).
+    pub list_unsubscribe_post: bool,
     pub subject: String,
     pub date: String,
     pub is_read: bool,
@@ -237,12 +247,16 @@ async fn connect_inner(settings: &MailServerSettings) -> Result<ImapSession> {
         }
     };
 
-    log::info!("IMAP connected to {}:{} using '{}', attempting login as '{}'", host, port, security, settings.incoming_username);
+    log::info!("IMAP connected to {}:{} using '{}', attempting login", host, port, security);
 
-    let mut session = match client
-        .login(&settings.incoming_username, &settings.incoming_password)
-        .await
-    {
+    let login = if settings.incoming_password.starts_with(crate::google_oauth::TOKEN_PREFIX) {
+        let token = crate::google_oauth::access_token_for(host, &settings.incoming_password).await?;
+        let response = crate::google_oauth::xoauth2_response(&settings.incoming_username, &token);
+        client.authenticate("XOAUTH2", XOAuth2 { response: Some(response) }).await
+    } else {
+        client.login(&settings.incoming_username, &settings.incoming_password).await
+    };
+    let mut session = match login {
         Ok(session) => session,
         Err((e, _)) => {
             // The transport is already proven at this point — TCP, TLS and the
@@ -256,9 +270,9 @@ async fn connect_inner(settings: &MailServerSettings) -> Result<ImapSession> {
                     "IMAP server {}:{} rejected the credentials for '{}' ({}). \
                      The connection itself succeeded — TLS and the port are fine, so this is \
                      an authentication failure, not a connection failure. Check that the \
-                     password is correct, and note that some providers (mail.com, GMX, Yahoo, \
-                     Fastmail) refuse your normal web password: they require an app-specific \
-                     password, and some also need IMAP access switched on in their web settings.",
+                     password is correct, and note that some providers refuse the normal web \
+                     password: they require an app-specific password, and some also need IMAP \
+                     access switched on in their web settings.",
                     host, port, settings.incoming_username, detail.trim()
                 );
             }
@@ -281,6 +295,19 @@ async fn connect_inner(settings: &MailServerSettings) -> Result<ImapSession> {
     }
 
     Ok(session)
+}
+
+/// SASL XOAUTH2: the initial response, then an empty reply to the error
+/// challenge Google sends on failure so the server can answer NO.
+struct XOAuth2 {
+    response: Option<String>,
+}
+
+impl async_imap::Authenticator for XOAuth2 {
+    type Response = String;
+    fn process(&mut self, _challenge: &[u8]) -> String {
+        self.response.take().unwrap_or_default()
+    }
 }
 
 /// Does this LOGIN/AUTHENTICATE error mean "the server understood us and said
@@ -360,6 +387,8 @@ pub async fn sync_folder(
     imap_folder: &str,
     local_folder: &str,
     is_gmail: bool,
+    imap_host: &str,
+    progress: &(dyn Fn(usize, usize) + Sync),
 ) -> Result<SyncResult> {
     const FETCH_PAGE_SIZE: usize = 100;
 
@@ -439,11 +468,7 @@ pub async fn sync_folder(
         // The delivery headers ride along on this existing FETCH — no extra
         // round trip. See `parse_delivered_to` for why PEEK and why these
         // three fields specifically.
-        let query = if is_gmail {
-            "(UID FLAGS X-GM-LABELS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
-        } else {
-            "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
-        };
+        let query = envelope_query(is_gmail);
 
         log::info!("sync_folder {}/{}: uid_fetch range='{}' query='{}'", account_id, local_folder, range, query);
         let fetches: Vec<Fetch> = session.uid_fetch(&range, query).await?.try_collect().await?;
@@ -452,30 +477,7 @@ pub async fn sync_folder(
 
         for fetch in &fetches {
             if let Some(uid) = fetch.uid {
-                let envelope = parse_envelope(fetch);
-                let env = EnvelopeInfo {
-                    uid,
-                    from_name: envelope.0,
-                    from_email: envelope.1,
-                    delivered_to: parse_delivered_to(fetch),
-                    to_list: envelope.2,
-                    cc_list: envelope.3,
-                    reply_to: envelope.4,
-                    message_id: envelope.5,
-                    subject: envelope.6,
-                    date: envelope.7,
-                    is_read: has_flag(fetch, Flag::Seen),
-                    is_starred: has_flag(fetch, Flag::Flagged),
-                    is_replied: has_flag(fetch, Flag::Answered),
-                    has_attachment: envelope.8,
-                    preview: String::new(),
-                    body: String::new(),
-                    auth_results: String::new(),
-                    raw_headers: String::new(),
-                    labels: extract_gmail_labels(fetch),
-                    attachments: Vec::new(),
-                };
-                result.new_emails.push(env);
+                result.new_emails.push(envelope_info(uid, fetch));
                 page_count += 1;
 
                 // Log progress for large syncs
@@ -501,13 +503,17 @@ pub async fn sync_folder(
         const INITIAL_BODY_FETCH_CAP: usize = 30;
         let is_initial = prev_state.is_none() || result.full_resync;
 
-        let new_uids: Vec<u32> = if is_initial && result.new_emails.len() > INITIAL_BODY_FETCH_CAP {
-            let mut sorted: Vec<u32> = result.new_emails.iter().map(|e| e.uid).collect();
+        // A UID already stored locally (envelopes fetched again for their
+        // headers) keeps the body it has.
+        let known: HashSet<u32> = local_uids.iter().map(|(u, _)| *u).collect();
+        let unknown: Vec<u32> = result.new_emails.iter().map(|e| e.uid).filter(|u| !known.contains(u)).collect();
+        let new_uids: Vec<u32> = if is_initial && unknown.len() > INITIAL_BODY_FETCH_CAP {
+            let mut sorted = unknown;
             sorted.sort_unstable_by(|a, b| b.cmp(a));
             sorted.truncate(INITIAL_BODY_FETCH_CAP);
             sorted
         } else {
-            result.new_emails.iter().map(|e| e.uid).collect()
+            unknown
         };
 
         log::info!(
@@ -521,7 +527,8 @@ pub async fn sync_folder(
             .map(|(i, e)| (e.uid, i))
             .collect();
 
-        for chunk in new_uids.chunks(25) {
+        for (i, chunk) in new_uids.chunks(25).enumerate() {
+            progress(i * 25, new_uids.len());
             let range: Vec<String> = chunk.iter().map(|u| u.to_string()).collect();
             let range_str = range.join(",");
 
@@ -533,9 +540,9 @@ pub async fn sync_folder(
                             let raw = String::from_utf8_lossy(raw_bytes);
                             let preview = extract_preview(&raw);
                             let html = extract_html_body(&raw);
-                            let auth = extract_auth_results(&raw);
-                            let has_attach = detect_has_attachment(&raw);
+                            let auth = extract_auth_results(&raw, imap_host);
                             let attach_meta = extract_attachment_meta(&raw);
+                            let has_attach = !attach_meta.is_empty();
                             if let Some(&idx) = uid_to_idx.get(&uid) {
                                 result.new_emails[idx].preview = preview;
                                 result.new_emails[idx].body = html;
@@ -602,12 +609,9 @@ pub async fn sync_folder(
                 }
 
                 // Batch envelope fetch for the missing UIDs.
-                let query = if is_gmail {
-                    "(UID FLAGS X-GM-LABELS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
-                } else {
-                    "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO)])"
-                };
-                for chunk in missing.chunks(100) {
+                let query = envelope_query(is_gmail);
+                for (i, chunk) in missing.chunks(100).enumerate() {
+                    progress(i * 100, missing.len());
                     let range: Vec<String> = chunk.iter().map(|u| u.to_string()).collect();
                     let range_str = range.join(",");
                     match session.uid_fetch(&range_str, query).await {
@@ -615,29 +619,7 @@ pub async fn sync_folder(
                             let chunk_fetches: Vec<Fetch> = stream.try_collect().await.unwrap_or_default();
                             for fetch in &chunk_fetches {
                                 if let Some(uid) = fetch.uid {
-                                    let envelope = parse_envelope(fetch);
-                                    result.new_emails.push(EnvelopeInfo {
-                                        uid,
-                                        from_name: envelope.0,
-                                        from_email: envelope.1,
-                                        delivered_to: parse_delivered_to(fetch),
-                                        to_list: envelope.2,
-                                        cc_list: envelope.3,
-                                        reply_to: envelope.4,
-                                        message_id: envelope.5,
-                                        subject: envelope.6,
-                                        date: envelope.7,
-                                        is_read: has_flag(fetch, Flag::Seen),
-                                        is_starred: has_flag(fetch, Flag::Flagged),
-                                        is_replied: has_flag(fetch, Flag::Answered),
-                                        has_attachment: envelope.8,
-                                        preview: String::new(),
-                                        body: String::new(),
-                                        auth_results: String::new(),
-                                        raw_headers: String::new(),
-                                        labels: extract_gmail_labels(fetch),
-                                        attachments: Vec::new(),
-                                    });
+                                    result.new_emails.push(envelope_info(uid, fetch));
                                 }
                             }
                         }
@@ -680,7 +662,7 @@ pub async fn sync_folder(
 
 /// Fetch the full RFC 822 body for a single message by UID.
 /// Returns `(html_body, plain_text_preview, auth_results, has_attachment, attachments)`.
-pub async fn fetch_body(session: &mut ImapSession, imap_folder: &str, uid: u32) -> Result<(String, String, String, bool, Vec<AttachmentMeta>)> {
+pub async fn fetch_body(session: &mut ImapSession, imap_folder: &str, uid: u32, imap_host: &str) -> Result<(String, String, String, bool, Vec<AttachmentMeta>)> {
     session.select(imap_folder).await?;
 
     let uid_str = uid.to_string();
@@ -691,9 +673,9 @@ pub async fn fetch_body(session: &mut ImapSession, imap_folder: &str, uid: u32) 
             let raw = String::from_utf8_lossy(body).to_string();
             let html = extract_html_body(&raw);
             let preview = extract_preview(&raw);
-            let auth = extract_auth_results(&raw);
-            let has_attach = detect_has_attachment(&raw);
+            let auth = extract_auth_results(&raw, imap_host);
             let attachments = extract_attachment_meta(&raw);
+            let has_attach = !attachments.is_empty();
             return Ok((html, preview, auth, has_attach, attachments));
         }
     }
@@ -726,6 +708,7 @@ pub async fn fetch_bodies_full_batch(
     session: &mut ImapSession,
     imap_folder: &str,
     uids: &[u32],
+    imap_host: &str,
 ) -> Result<Vec<(u32, String, String, String, bool, Vec<AttachmentMeta>)>> {
     if uids.is_empty() { return Ok(Vec::new()); }
 
@@ -745,9 +728,9 @@ pub async fn fetch_bodies_full_batch(
                         let raw = String::from_utf8_lossy(raw_bytes);
                         let html = extract_html_body(&raw);
                         let preview = extract_preview(&raw);
-                        let auth = extract_auth_results(&raw);
-                        let has_attach = detect_has_attachment(&raw);
+                        let auth = extract_auth_results(&raw, imap_host);
                         let attach_meta = extract_attachment_meta(&raw);
+                        let has_attach = !attach_meta.is_empty();
                         results.push((uid, html, preview, auth, has_attach, attach_meta));
                     }
                 }
@@ -763,33 +746,28 @@ pub async fn fetch_bodies_full_batch(
 
 // ── IDLE for real-time push ─────────────────────────────
 
-/// Start IMAP IDLE on the given folder. Returns when the server sends
-/// an update (new mail, flag change, expunge). Caller should re-sync after.
+/// Start IMAP IDLE (RFC 2177) on the given folder. Returns when the server
+/// sends an update (new mail, flag change, expunge), with `true`, or after
+/// `timeout` without one, with `false`. The caller re-syncs on `true`.
 ///
 /// `timeout` is how long to IDLE before restarting (RFC recommends ≤29 min).
-///
-/// Currently unused — kept for the planned "real-time receive" feature (one
-/// long-lived IDLE session per prioritized account, falling back to periodic
-/// polling for the rest).
-#[allow(dead_code)]
 pub async fn idle_wait(
     mut session: ImapSession,
     imap_folder: &str,
     timeout: std::time::Duration,
-) -> Result<ImapSession> {
+) -> Result<(ImapSession, bool)> {
     session.select(imap_folder).await?;
 
     let mut idle = session.idle();
     idle.init().await?;
 
-    // idle.wait() returns (future, stop_source) — we await the future
-    let (idle_future, _stop) = idle.wait();
-    let _result = tokio::time::timeout(timeout, idle_future).await;
+    let woke = {
+        let (idle_future, _stop) = idle.wait_with_timeout(timeout);
+        matches!(idle_future.await?, async_imap::extensions::idle::IdleResponse::NewData(_))
+    };
 
-    // wait_keepalive() / manual done returns the session
     let session = idle.done().await?;
-
-    Ok(session)
+    Ok((session, woke))
 }
 
 // ── Folder listing ──────────────────────────────────────
@@ -799,14 +777,101 @@ pub async fn idle_wait(
 /// Uses RFC 6154 special-use attributes (`\Sent`, `\Trash`, …) when the server
 /// provides them, which works regardless of the folder's display language.
 /// Falls back to English name matching via `map_folder_name` for servers
-/// that don't advertise attributes.
-pub async fn list_folders(session: &mut ImapSession) -> Result<Vec<(String, String)>> {
+/// that don't advertise attributes. User folders map to `imap:<name>`.
+/// `chosen` is the account's standard-folder choice, role to server name.
+pub async fn list_folders(session: &mut ImapSession, chosen: &FolderRoles) -> Result<Vec<(String, String)>> {
+    Ok(folder_tree(&list_mailboxes(session).await?, chosen).0)
+}
+
+/// Standard folder role to the server mailbox chosen for it.
+pub type FolderRoles = std::collections::BTreeMap<String, String>;
+
+/// The roles a server mailbox can be chosen for.
+pub const STANDARD_ROLES: [&str; 5] = ["sent", "drafts", "deleted", "junk", "archive"];
+
+/// A mailbox that can hold a standard role: selectable, not Inbox, not hidden or virtual.
+fn can_hold_role(b: &Mailbox) -> bool {
+    !b.noselect && !matches!(b.role, Some("") | Some("inbox"))
+}
+
+/// The roles after the account's choice: a chosen mailbox takes its role from every other; a choice naming a
+/// mailbox the server no longer lists is ignored, so that role is found automatically.
+fn chosen_roles(boxes: &[Mailbox], chosen: &FolderRoles) -> Vec<Option<&'static str>> {
+    let mut roles: Vec<_> = boxes.iter().map(|b| b.role).collect();
+    for role in STANDARD_ROLES {
+        let Some(name) = chosen.get(role) else { continue };
+        let Some(i) = boxes.iter().position(|b| &b.name == name && can_hold_role(b)) else { continue };
+        for r in roles.iter_mut().filter(|r| **r == Some(role)) {
+            *r = None;
+        }
+        roles[i] = Some(role);
+    }
+    roles
+}
+
+/// The mailboxes offered for the standard folders as (server name, label), and the mailbox each role falls to
+/// automatically given the other choices. A label is the folder's name, or its full path where names repeat.
+pub fn standard_folder_choices(boxes: &[Mailbox], chosen: &FolderRoles) -> (Vec<(String, String)>, FolderRoles) {
+    let offered: Vec<&Mailbox> = boxes.iter().filter(|b| can_hold_role(b)).collect();
+    let leaf = |b: &Mailbox| {
+        let name = match b.delimiter.as_deref().filter(|d| !d.is_empty()) {
+            Some(d) => b.name.rsplit(d).next().unwrap_or(&b.name),
+            None => b.name.as_str(),
+        };
+        decode_mailbox_name(name)
+    };
+    let list = offered
+        .iter()
+        .map(|b| {
+            let short = leaf(b);
+            let repeats = offered.iter().filter(|o| leaf(o) == short).count() > 1;
+            (b.name.clone(), if repeats { decode_mailbox_name(&b.name) } else { short })
+        })
+        .collect();
+    let mut automatic = FolderRoles::new();
+    for role in STANDARD_ROLES {
+        let mut others = chosen.clone();
+        others.remove(role);
+        if let Some((name, _)) = folder_tree(boxes, &others).0.into_iter().find(|(_, l)| l == role) {
+            automatic.insert(role.to_string(), name);
+        }
+    }
+    (list, automatic)
+}
+
+/// One LIST entry, reduced to what folder mapping needs.
+pub struct Mailbox {
+    pub name: String,
+    pub delimiter: Option<String>,
+    pub noselect: bool,
+    /// Standard role from attributes or name; `Some("")` means never sync.
+    pub role: Option<&'static str>,
+}
+
+/// A user folder or tree node as stored in the `folders` table.
+#[derive(Debug, PartialEq)]
+pub struct FolderNode {
+    pub id: String,
+    pub name: String,
+    /// Local id of the parent folder; "" at the top level.
+    pub parent: String,
+    pub selectable: bool,
+}
+
+pub const OWN_FOLDER_PREFIX: &str = "imap:";
+
+pub async fn list_mailboxes(session: &mut ImapSession) -> Result<Vec<Mailbox>> {
     use async_imap::types::NameAttribute;
 
     let list: Vec<_> = session.list(None, Some("*")).await?.try_collect().await?;
-    let mut folders = Vec::new();
+    let mut boxes = Vec::new();
     for mailbox in &list {
         let name = mailbox.name().to_string();
+        let noselect = mailbox.attributes().iter().any(|a| match a {
+            NameAttribute::NoSelect => true,
+            NameAttribute::Extension(s) => s.eq_ignore_ascii_case("\\NonExistent"),
+            _ => false,
+        });
 
         // Try RFC 6154 special-use attributes first (language-independent)
         let from_attr = mailbox.attributes().iter().find_map(|attr| match attr {
@@ -821,22 +886,222 @@ pub async fn list_folders(session: &mut ImapSession) -> Result<Vec<(String, Stri
             // their Inbox/Sent/Trash folders; archived-only mail remains
             // reachable via Gmail web. Matches Thunderbird's default.
             NameAttribute::All => Some(""),
+            // Virtual views over mail already in other folders.
+            NameAttribute::Flagged => Some(""),
+            NameAttribute::Extension(s) if s.eq_ignore_ascii_case("\\Important") => Some(""),
             _ => None,
         });
 
         // INBOX is always "INBOX" per RFC 3501, but handle case-insensitive
-        let local = if name.eq_ignore_ascii_case("INBOX") {
-            "inbox".to_string()
-        } else if let Some(mapped) = from_attr {
-            mapped.to_string()
+        let role = if name.eq_ignore_ascii_case("INBOX") {
+            Some("inbox")
+        } else if name == crate::settings_sync_local::FOLDER {
+            Some("")
         } else {
             // Fallback: English name matching for servers without attributes
-            map_folder_name(&name).unwrap_or("").to_string()
+            from_attr.or_else(|| map_folder_name(&name))
         };
 
-        folders.push((name, local));
+        boxes.push(Mailbox { name, delimiter: mailbox.delimiter().map(str::to_string), noselect, role });
     }
-    Ok(folders)
+    Ok(boxes)
+}
+
+/// Map mailboxes to local ids and build the user-folder tree. A second mailbox
+/// with a taken role becomes a user folder rather than vanishing.
+/// `chosen` is the account's standard-folder choice; a mailbox that loses its role becomes a user folder.
+pub fn folder_tree(boxes: &[Mailbox], chosen: &FolderRoles) -> (Vec<(String, String)>, Vec<FolderNode>) {
+    let roles = chosen_roles(boxes, chosen);
+    let mut taken = std::collections::HashSet::new();
+    let mut mapping = Vec::new();
+    for (b, role) in boxes.iter().zip(&roles) {
+        let local = match *role {
+            Some("") => String::new(),
+            Some(role) if !b.noselect && taken.insert(role) => role.to_string(),
+            _ if b.noselect => String::new(),
+            _ => format!("{OWN_FOLDER_PREFIX}{}", b.name),
+        };
+        mapping.push((b.name.clone(), local));
+    }
+
+    let role_of = |name: &str| -> Option<String> {
+        mapping.iter()
+            .find(|(n, l)| n == name && !l.is_empty() && !l.starts_with(OWN_FOLDER_PREFIX))
+            .map(|(_, l)| l.clone())
+    };
+    let mut nodes: Vec<FolderNode> = Vec::new();
+    for (b, (_, local)) in boxes.iter().zip(&mapping) {
+        let own = local.starts_with(OWN_FOLDER_PREFIX) || (local.is_empty() && b.noselect);
+        if !own { continue; }
+        let segments: Vec<&str> = match b.delimiter.as_deref().filter(|d| !d.is_empty()) {
+            Some(d) => b.name.split(d).collect(),
+            None => vec![b.name.as_str()],
+        };
+        let delim = b.delimiter.as_deref().unwrap_or("");
+        let mut parent = String::new();
+        for depth in 0..segments.len() {
+            let path = segments[..=depth].join(delim);
+            let is_leaf = depth + 1 == segments.len();
+            if let Some(role) = role_of(&path) {
+                parent = role;
+                continue;
+            }
+            let id = format!("{OWN_FOLDER_PREFIX}{path}");
+            match nodes.iter_mut().find(|n| n.id == id) {
+                Some(existing) => {
+                    if is_leaf { existing.selectable = !b.noselect; }
+                }
+                None => nodes.push(FolderNode {
+                    id: id.clone(),
+                    name: decode_mailbox_name(segments[depth]),
+                    parent: parent.clone(),
+                    selectable: is_leaf && !b.noselect,
+                }),
+            }
+            parent = id;
+        }
+    }
+    // A node that holds no mail and no folders is noise.
+    while let Some(i) = nodes.iter().position(|n| !n.selectable && !nodes.iter().any(|c| c.parent == n.id)) {
+        nodes.remove(i);
+    }
+    (mapping, nodes)
+}
+
+/// The server's own leaf name for each standard folder other than Inbox, as
+/// (local id, display name). `mapping` is the first half of `folder_tree(boxes, …)`.
+pub fn role_display_names(boxes: &[Mailbox], mapping: &[(String, String)]) -> Vec<(String, String)> {
+    boxes.iter().zip(mapping)
+        .filter(|(_, (_, local))| matches!(local.as_str(), "sent" | "drafts" | "deleted" | "junk" | "archive"))
+        .map(|(b, (name, local))| {
+            let leaf = b.delimiter.as_deref().filter(|d| !d.is_empty())
+                .and_then(|d| name.rsplit(d).next())
+                .unwrap_or(name);
+            (local.clone(), decode_mailbox_name(leaf))
+        })
+        .collect()
+}
+
+/// Decode an RFC 3501 modified UTF-7 mailbox name for display.
+pub fn decode_mailbox_name(raw: &str) -> String {
+    use base64::Engine;
+    let mut out = String::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('-') else { out.push_str(&rest[start..]); return out; };
+        let chunk = &after[..end];
+        if chunk.is_empty() {
+            out.push('&');
+        } else {
+            let b64 = chunk.replace(',', "/");
+            let decoded = base64::engine::general_purpose::STANDARD_NO_PAD.decode(b64.as_bytes())
+                .ok()
+                .and_then(|bytes| {
+                    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+                    String::from_utf16(&units).ok()
+                });
+            match decoded {
+                Some(s) => out.push_str(&s),
+                None => { out.push('&'); out.push_str(chunk); out.push('-'); }
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Encode a mailbox name in RFC 3501 modified UTF-7.
+pub fn encode_mailbox_name(name: &str) -> String {
+    fn flush(out: &mut String, pending: &mut Vec<u16>) {
+        if pending.is_empty() { return; }
+        let bytes: Vec<u8> = pending.iter().flat_map(|u| u.to_be_bytes()).collect();
+        out.push('&');
+        out.push_str(&base64::engine::general_purpose::STANDARD_NO_PAD.encode(bytes).replace('/', ","));
+        out.push('-');
+        pending.clear();
+    }
+    let mut out = String::new();
+    let mut pending: Vec<u16> = Vec::new();
+    for c in name.chars() {
+        if (' '..='~').contains(&c) {
+            flush(&mut out, &mut pending);
+            if c == '&' { out.push_str("&-") } else { out.push(c) }
+        } else {
+            pending.extend(c.encode_utf16(&mut [0; 2]).iter());
+        }
+    }
+    flush(&mut out, &mut pending);
+    out
+}
+
+/// Create a mailbox under `parent` (a server name, "" for the top level) with the
+/// server's delimiter. Returns the new mailbox's server name.
+pub async fn create_mailbox(session: &mut ImapSession, parent: &str, name: &str) -> Result<String> {
+    let boxes = list_mailboxes(session).await?;
+    let delimiter = boxes.iter()
+        .find(|b| b.name == parent)
+        .or_else(|| boxes.first())
+        .and_then(|b| b.delimiter.clone())
+        .unwrap_or_else(|| "/".to_string());
+    let leaf = encode_mailbox_name(name.trim());
+    let full = if parent.is_empty() { leaf } else { format!("{parent}{delimiter}{leaf}") };
+    session.create(&full).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let _ = session.subscribe(&full).await;
+    Ok(full)
+}
+
+/// The server's hierarchy delimiter: the one `name` was listed with, else the first listed, else "/".
+pub fn delimiter_of(boxes: &[Mailbox], name: &str) -> String {
+    boxes.iter()
+        .find(|b| b.name == name)
+        .or_else(|| boxes.iter().find(|b| b.delimiter.is_some()))
+        .and_then(|b| b.delimiter.clone())
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| "/".to_string())
+}
+
+/// Whether `name` is `path` or lies below it.
+pub fn in_subtree(name: &str, path: &str, delim: &str) -> bool {
+    name == path || name.strip_prefix(path).is_some_and(|rest| rest.starts_with(delim))
+}
+
+/// The new server name for an own folder moved under `parent` ("" for the top level) and/or renamed to `leaf`.
+/// Refuses a move into the folder itself or one of its subfolders, and a name holding the delimiter.
+pub fn relocated_name(path: &str, parent: &str, leaf: &str, delim: &str) -> Result<String> {
+    let leaf = leaf.trim();
+    if leaf.is_empty() || leaf.contains(delim) {
+        anyhow::bail!("a folder name cannot be empty or contain {delim}");
+    }
+    if !parent.is_empty() && in_subtree(parent, path, delim) {
+        anyhow::bail!("a folder cannot be moved into itself or its own subfolders");
+    }
+    let leaf = encode_mailbox_name(leaf);
+    Ok(if parent.is_empty() { leaf } else { format!("{parent}{delim}{leaf}") })
+}
+
+/// Rename a mailbox; the server takes its subfolders along. Subscriptions follow.
+pub async fn rename_mailbox(session: &mut ImapSession, from: &str, to: &str, subtree: &[String]) -> Result<()> {
+    session.rename(from, to).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    for old in subtree {
+        let new = format!("{to}{}", &old[from.len()..]);
+        let _ = session.unsubscribe(old).await;
+        let _ = session.subscribe(&new).await;
+    }
+    Ok(())
+}
+
+/// Delete mailboxes, deepest first so a parent is empty of folders when its turn comes. Messages go with them.
+pub async fn delete_mailboxes(session: &mut ImapSession, names: &[String]) -> Result<()> {
+    let mut names = names.to_vec();
+    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    for n in &names {
+        let _ = session.unsubscribe(n).await;
+        session.delete(n).await.map_err(|e| anyhow::anyhow!("could not delete {}: {e}", decode_mailbox_name(n)))?;
+    }
+    Ok(())
 }
 
 // ── Flag mutations (multi-device safe) ──────────────────
@@ -859,6 +1124,17 @@ pub async fn set_flags(
     let flag_str = flag_strs.join(" ");
 
     session.uid_store(&range, format!("+FLAGS ({})", flag_str)).await?.try_collect::<Vec<_>>().await?;
+    Ok(())
+}
+
+/// Every unseen message in the folder marked \Seen: one UID SEARCH UNSEEN, then one STORE on that set.
+pub async fn mark_folder_seen(session: &mut ImapSession, imap_folder: &str) -> Result<()> {
+    session.select(imap_folder).await?;
+    let mut uids: Vec<u32> = session.uid_search("UNSEEN").await?.into_iter().collect();
+    if uids.is_empty() { return Ok(()); }
+    uids.sort_unstable();
+    let range = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
+    session.uid_store(&range, "+FLAGS (\\Seen)").await?.try_collect::<Vec<_>>().await?;
     Ok(())
 }
 
@@ -907,6 +1183,59 @@ pub async fn move_message(
     // Works on every server; independent of UIDPLUS / COPYUID support.
     let new_uid = find_uid_by_message_id(session, to_folder, message_id).await.ok().flatten();
     Ok(new_uid)
+}
+
+fn uid_set(uids: &[u32]) -> String {
+    uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
+}
+
+/// Move many messages in one UID MOVE (or UID COPY + STORE + EXPUNGE). Returns (new UID, Message-ID) of what
+/// arrived in the destination, read in one FETCH of the UIDs from its UIDNEXT before the move.
+pub async fn move_messages(session: &mut ImapSession, from_folder: &str, to_folder: &str, uids: &[u32]) -> Result<Vec<(u32, String)>> {
+    if uids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let next = session.status(to_folder, "(UIDNEXT)").await?.uid_next.unwrap_or(1);
+    session.select(from_folder).await?;
+    let set = uid_set(uids);
+    if session.uid_mv(&set, to_folder).await.is_err() {
+        session.uid_copy(&set, to_folder).await?;
+        session.uid_store(&set, "+FLAGS (\\Deleted)").await?.try_collect::<Vec<_>>().await?;
+        expunge_uids(session, &set).await?;
+    }
+    session.select(to_folder).await?;
+    let fetches: Vec<_> = session
+        .uid_fetch(format!("{next}:*"), "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+        .await?
+        .try_collect()
+        .await?;
+    Ok(fetches
+        .iter()
+        .filter_map(|f| f.uid.filter(|u| *u >= next).map(|u| (u, parse_envelope(f).5)))
+        .collect())
+}
+
+/// Delete many messages for good: one STORE \Deleted and one expunge of just those UIDs.
+pub async fn delete_messages(session: &mut ImapSession, folder: &str, uids: &[u32]) -> Result<()> {
+    if uids.is_empty() {
+        return Ok(());
+    }
+    session.select(folder).await?;
+    let set = uid_set(uids);
+    session.uid_store(&set, "+FLAGS (\\Deleted)").await?.try_collect::<Vec<_>>().await?;
+    expunge_uids(session, &set).await
+}
+
+/// UID EXPUNGE (UIDPLUS) of the set, else a plain EXPUNGE.
+async fn expunge_uids(session: &mut ImapSession, set: &str) -> Result<()> {
+    let done = match session.uid_expunge(set).await {
+        Ok(st) => st.try_collect::<Vec<_>>().await.is_ok(),
+        Err(_) => false,
+    };
+    if !done {
+        session.expunge().await?.try_collect::<Vec<_>>().await?;
+    }
+    Ok(())
 }
 
 /// SELECT a folder and return the UID of a message matching the given Message-ID.
@@ -1010,7 +1339,76 @@ fn pick_delivered_to(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_auth_rejection, is_transient_transport, pick_delivered_to};
+    use super::{decode_mailbox_name, encode_mailbox_name, folder_tree, is_auth_rejection, is_transient_transport, pick_delivered_to, FolderNode, Mailbox};
+
+    #[test]
+    fn mailbox_name_is_modified_utf7() {
+        assert_eq!(encode_mailbox_name("Kvitteringer æøå & Co"), "Kvitteringer &AOYA+ADl- &- Co");
+        assert_eq!(decode_mailbox_name(&encode_mailbox_name("Blåbær/日本")), "Blåbær/日本");
+    }
+
+    fn mb(name: &str, delim: Option<&str>, noselect: bool, role: Option<&'static str>) -> Mailbox {
+        Mailbox { name: name.into(), delimiter: delim.map(Into::into), noselect, role }
+    }
+    fn node(id: &str, name: &str, parent: &str, selectable: bool) -> FolderNode {
+        FolderNode { id: id.into(), name: name.into(), parent: parent.into(), selectable }
+    }
+
+    #[test]
+    fn builds_the_user_folder_tree() {
+        let (mapping, nodes) = folder_tree(&[
+            mb("INBOX", Some("."), false, Some("inbox")),
+            mb("INBOX.Kunder", Some("."), false, None),
+            mb("Prosjekter", Some("/"), true, None),
+            mb("Prosjekter/Hytta/T&APg-mmer", Some("/"), false, None),
+            mb("Archive", Some("/"), false, Some("archive")),
+            mb("Archives", Some("/"), false, Some("archive")),
+            mb("[Gmail]", Some("/"), true, None),
+            mb("[Gmail]/All Mail", Some("/"), false, Some("")),
+            mb("Flat", None, false, None),
+        ], &Default::default());
+        assert_eq!(nodes, vec![
+            node("imap:INBOX.Kunder", "Kunder", "inbox", true),
+            node("imap:Prosjekter", "Prosjekter", "", false),
+            node("imap:Prosjekter/Hytta", "Hytta", "imap:Prosjekter", false),
+            node("imap:Prosjekter/Hytta/T&APg-mmer", "Tømmer", "imap:Prosjekter/Hytta", true),
+            node("imap:Archives", "Archives", "", true),
+            node("imap:Flat", "Flat", "", true),
+        ]);
+        let local = |n: &str| mapping.iter().find(|(m, _)| m == n).unwrap().1.clone();
+        assert_eq!(local("Archive"), "archive");
+        assert_eq!(local("Prosjekter"), "");
+        assert_eq!(local("[Gmail]/All Mail"), "");
+        assert_eq!(local("Prosjekter/Hytta/T&APg-mmer"), "imap:Prosjekter/Hytta/T&APg-mmer");
+
+        // Two mailboxes fit Junk: the first listed wins until the account chooses the other, which then takes the
+        // role with its subfolders while the first becomes an ordinary folder. A choice no longer listed is ignored.
+        let boxes = [
+            mb("INBOX", Some("/"), false, Some("inbox")),
+            mb("Junk", Some("/"), false, Some("junk")),
+            mb("Spam", Some("/"), false, Some("junk")),
+            mb("Spam/Nyhetsbrev", Some("/"), false, None),
+        ];
+        let local = |mapping: &[(String, String)], n: &str| mapping.iter().find(|(m, _)| m == n).unwrap().1.clone();
+
+        let (mapping, nodes) = folder_tree(&boxes, &Default::default());
+        assert_eq!((local(&mapping, "Junk"), local(&mapping, "Spam")), ("junk".into(), "imap:Spam".into()));
+        assert_eq!(nodes[1], node("imap:Spam/Nyhetsbrev", "Nyhetsbrev", "imap:Spam", true));
+
+        let chosen = [("junk".to_string(), "Spam".to_string())].into();
+        let (mapping, nodes) = folder_tree(&boxes, &chosen);
+        assert_eq!((local(&mapping, "Junk"), local(&mapping, "Spam")), ("imap:Junk".into(), "junk".into()));
+        assert_eq!(nodes, vec![
+            node("imap:Junk", "Junk", "", true),
+            node("imap:Spam/Nyhetsbrev", "Nyhetsbrev", "junk", true),
+        ]);
+        let (list, automatic) = super::standard_folder_choices(&boxes, &chosen);
+        assert_eq!(list.len(), 3, "Inbox is not offered");
+        assert_eq!(automatic.get("junk").map(String::as_str), Some("Junk"));
+
+        let gone = [("junk".to_string(), "Søppel".to_string())].into();
+        assert_eq!(local(&folder_tree(&boxes, &gone).0, "Junk"), "junk");
+    }
 
     /// Verbatim from a live `imap.mail.com:993` LOGIN — the failure that got
     /// reported as a broken SSL/TLS connection, because the cause was buried
@@ -1107,6 +1505,7 @@ mod tests {
             smtp_password: String::new(),
             smtp_security: String::new(),
             sync_interval_minutes: 5,
+            folder_roles: Default::default(),
         };
 
         let started = std::time::Instant::now();
@@ -1233,6 +1632,49 @@ fn flag_to_str(flag: &Flag<'_>) -> String {
     }
 }
 
+/// The FETCH items for a message's list entry; Gmail adds its labels.
+fn envelope_query(is_gmail: bool) -> &'static str {
+    if is_gmail {
+        "(UID FLAGS X-GM-LABELS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES THREAD-INDEX DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)])"
+    } else {
+        "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES THREAD-INDEX DELIVERED-TO X-ORIGINAL-TO X-ENVELOPE-TO LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)])"
+    }
+}
+
+/// A message's list entry from an `envelope_query` response; body and preview are fetched on demand.
+fn envelope_info(uid: u32, fetch: &Fetch) -> EnvelopeInfo {
+    let envelope = parse_envelope(fetch);
+    let thread = parse_thread_headers(fetch);
+    let unsubscribe = parse_list_unsubscribe(fetch);
+    EnvelopeInfo {
+        uid,
+        from_name: envelope.0,
+        from_email: envelope.1,
+        delivered_to: parse_delivered_to(fetch),
+        to_list: envelope.2,
+        cc_list: envelope.3,
+        reply_to: envelope.4,
+        message_id: envelope.5,
+        in_reply_to: thread.0,
+        references: thread.1,
+        thread_index: thread.2,
+        list_unsubscribe: unsubscribe.0,
+        list_unsubscribe_post: unsubscribe.1,
+        subject: envelope.6,
+        date: envelope.7,
+        is_read: has_flag(fetch, Flag::Seen),
+        is_starred: has_flag(fetch, Flag::Flagged),
+        is_replied: has_flag(fetch, Flag::Answered),
+        has_attachment: envelope.8,
+        preview: String::new(),
+        body: String::new(),
+        auth_results: String::new(),
+        raw_headers: String::new(),
+        labels: extract_gmail_labels(fetch),
+        attachments: Vec::new(),
+    }
+}
+
 /// Extract sender name and email from IMAP envelope.
 fn parse_envelope(fetch: &Fetch) -> (String, String, Vec<(String, String)>, Vec<(String, String)>, String, String, String, String, bool) {
     // Built from the raw header block, NOT from the server's ENVELOPE.
@@ -1294,6 +1736,42 @@ fn parse_envelope(fetch: &Fetch) -> (String, String, Vec<(String, String)>, Vec<
     (from_name, from_email, to_list, cc_list, reply_to, message_id, subject, date, has_attachment)
 }
 
+/// In-Reply-To and References from the fetched header block, each id in
+/// `<id>` form like `message_id`; References space-separated, oldest first.
+fn parse_thread_headers(fetch: &Fetch) -> (String, String, String) {
+    let Some(msg) = fetch.header().and_then(|raw| mail_parser::MessageParser::default().parse_headers(raw)) else {
+        return Default::default();
+    };
+    let ids = |v: &mail_parser::HeaderValue<'_>| -> Vec<String> {
+        v.as_text_list()
+            .unwrap_or_default()
+            .iter()
+            .map(|id| id.trim().trim_matches(|c| c == '<' || c == '>'))
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("<{}>", id))
+            .collect()
+    };
+    let in_reply_to = ids(msg.in_reply_to()).into_iter().next().unwrap_or_default();
+    let thread_index: String = msg.header_raw("Thread-Index").unwrap_or_default().split_whitespace().collect();
+    (in_reply_to, ids(msg.references()).join(" "), thread_index)
+}
+
+/// List-Unsubscribe as sent with folding removed, and whether List-Unsubscribe-Post offers One-Click.
+fn parse_list_unsubscribe(fetch: &Fetch) -> (String, bool) {
+    let Some(msg) = fetch.header().and_then(|raw| mail_parser::MessageParser::default().parse_headers(raw)) else {
+        return Default::default();
+    };
+    let targets: String = msg.header_raw("List-Unsubscribe").unwrap_or_default().split_whitespace().collect();
+    let one_click = msg.header_raw("List-Unsubscribe-Post")
+        .is_some_and(|v| v.split_whitespace().collect::<String>().eq_ignore_ascii_case("List-Unsubscribe=One-Click"));
+    (targets, one_click)
+}
+
+/// The targets of a List-Unsubscribe value: each `<…>` entry, in order.
+pub fn unsubscribe_targets(value: &str) -> Vec<String> {
+    value.split('<').skip(1).filter_map(|s| s.split_once('>')).map(|(t, _)| t.trim().to_string()).filter(|t| !t.is_empty()).collect()
+}
+
 /// Parse loose date formats commonly seen in IMAP envelopes.
 fn parse_loose_date(s: &str) -> Option<String> {
     // Try without day name: "10 Mar 2025 14:30:00 +0000"
@@ -1321,7 +1799,7 @@ fn parse_loose_date(s: &str) -> Option<String> {
 /// all. A genuinely textless message (e.g. attachment-only) yields a single
 /// space so callers can distinguish "fetched, nothing to preview" from
 /// "envelope-only, preview not yet fetched" (which stays as `""`).
-fn extract_preview(raw: &str) -> String {
+pub(crate) fn extract_preview(raw: &str) -> String {
     let result = extract_preview_inner(raw);
     if result.is_empty() { " ".to_string() } else { result }
 }
@@ -1390,66 +1868,84 @@ pub struct AttachmentMeta {
     pub size: usize,
 }
 
-/// Return true if the raw RFC 822 message contains at least one attachment part.
-fn detect_has_attachment(raw: &str) -> bool {
-    if let Some(msg) = mail_parser::MessageParser::default().parse(raw.as_bytes()) {
-        return msg.attachment(0).is_some();
-    }
-    false
-}
-
-/// Extract metadata (filename, MIME type, size) for every attachment in the message.
-pub fn extract_attachment_meta(raw: &str) -> Vec<AttachmentMeta> {
+/// Every attachment as `(filename, MIME type, bytes)`. A winmail.dat part is
+/// replaced by the files inside it, typed by their names like any other attachment.
+fn attachment_parts(raw: &str) -> Vec<(String, String, Option<Vec<u8>>)> {
     use mail_parser::MimeHeaders;
     use mail_parser::PartType;
 
     let mut result = Vec::new();
-    if let Some(msg) = mail_parser::MessageParser::default().parse(raw.as_bytes()) {
-        let mut idx = 0;
-        while let Some(part) = msg.attachment(idx) {
-            let filename = part.attachment_name()
-                .filter(|n| !n.trim().is_empty())
-                .unwrap_or("attachment")
-                .to_string();
-            let mime_type = part.content_type().map(|ct| {
-                let sub = ct.c_subtype.as_deref().unwrap_or("octet-stream");
-                format!("{}/{}", ct.c_type.as_ref(), sub)
-            }).unwrap_or_else(|| "application/octet-stream".to_string());
-            let size = match &part.body {
-                PartType::Binary(data) | PartType::InlineBinary(data) => data.len(),
-                PartType::Text(text) => text.len(),
-                PartType::Html(html) => html.len(),
-                _ => 0,
-            };
-            result.push(AttachmentMeta { filename, mime_type, size });
-            idx += 1;
+    let Some(msg) = mail_parser::MessageParser::default().parse(raw.as_bytes()) else { return result };
+    let shown = inline_image_cids(&msg);
+    let mut idx = 0;
+    while let Some(part) = msg.attachment(idx) {
+        idx += 1;
+        if part_cid(part).is_some_and(|cid| shown.contains(cid)) {
+            continue;
         }
+        let filename = part.attachment_name()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or("attachment")
+            .to_string();
+        let mime_type = part.content_type().map(|ct| {
+            let sub = ct.c_subtype.as_deref().unwrap_or("octet-stream");
+            format!("{}/{}", ct.c_type.as_ref(), sub)
+        }).unwrap_or_else(|| "application/octet-stream".to_string());
+        let bytes: Option<Vec<u8>> = match &part.body {
+            PartType::Binary(data) | PartType::InlineBinary(data) => Some(data.to_vec()),
+            PartType::Text(text) => Some(text.as_bytes().to_vec()),
+            PartType::Html(html) => Some(html.as_bytes().to_vec()),
+            _ => None,
+        };
+        let is_tnef = mime_type.eq_ignore_ascii_case(crate::tnef::MIME_TYPE)
+            || filename.eq_ignore_ascii_case("winmail.dat");
+        if let (true, Some(data)) = (is_tnef, &bytes) {
+            // An undecodable winmail.dat stays listed as itself.
+            if let Ok(t) = crate::tnef::decode(data) {
+                for f in t.files {
+                    let mime = mime_guess::from_path(&f.filename).first_or_octet_stream().essence_str().to_string();
+                    result.push((f.filename, mime, Some(f.data)));
+                }
+                continue;
+            }
+        }
+        result.push((filename, mime_type, bytes));
     }
     result
+}
+
+fn part_cid<'a>(part: &'a mail_parser::MessagePart<'_>) -> Option<&'a str> {
+    use mail_parser::MimeHeaders;
+    part.content_id().map(|id| id.trim_matches(|c| c == '<' || c == '>')).filter(|id| !id.is_empty())
+}
+
+/// Content-IDs of image parts the body shows: referenced by `cid:` in the HTML, or marked inline.
+fn inline_image_cids(msg: &mail_parser::Message<'_>) -> std::collections::HashSet<String> {
+    use mail_parser::MimeHeaders;
+    let html = msg.body_html(0).unwrap_or_default();
+    msg.parts.iter()
+        .filter(|p| p.content_type().is_some_and(|ct| ct.c_type.eq_ignore_ascii_case("image")))
+        .filter_map(|p| {
+            let cid = part_cid(p)?;
+            let inline = p.content_disposition().is_some_and(|d| d.is_inline());
+            (inline || html.contains(&format!("cid:{cid}"))).then(|| cid.to_string())
+        })
+        .collect()
+}
+
+/// Extract metadata (filename, MIME type, size) for every attachment in the message.
+pub fn extract_attachment_meta(raw: &str) -> Vec<AttachmentMeta> {
+    attachment_parts(raw)
+        .into_iter()
+        .map(|(filename, mime_type, bytes)| AttachmentMeta { filename, mime_type, size: bytes.map_or(0, |b| b.len()) })
+        .collect()
 }
 
 /// Extract the raw bytes for attachment at `idx` from a raw RFC 822 message.
 /// Returns `(filename, bytes)` or `None` if the index is out of range.
 pub fn extract_attachment_bytes(raw: &str, idx: usize) -> Option<(String, Vec<u8>)> {
-    use mail_parser::MimeHeaders;
-    use mail_parser::PartType;
-
-    let msg = mail_parser::MessageParser::default().parse(raw.as_bytes())?;
-    let part = msg.attachment(idx)?;
-
-    let filename = part.attachment_name()
-        .filter(|n| !n.trim().is_empty())
-        .unwrap_or("attachment")
-        .to_string();
-
-    let bytes: Vec<u8> = match &part.body {
-        PartType::Binary(data) | PartType::InlineBinary(data) => data.to_vec(),
-        PartType::Text(text) => text.as_bytes().to_vec(),
-        PartType::Html(html) => html.as_bytes().to_vec(),
-        _ => return None,
-    };
-
-    Some((filename, bytes))
+    let (filename, _, bytes) = attachment_parts(raw).into_iter().nth(idx)?;
+    Some((filename, bytes?))
 }
 
 /// Detect if text content looks like CSS rather than readable email body.
@@ -1464,7 +1960,7 @@ fn looks_like_css(text: &str) -> bool {
 /// elements (preheader spacers). Handles the common inline-style patterns
 /// used by marketing mail: `display:none`, `visibility:hidden`, `opacity:0`,
 /// and Outlook's `mso-hide:all`.
-fn strip_html_tags(html: &str) -> String {
+pub(crate) fn strip_html_tags(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut in_tag = false;
     let mut skip_verbatim = false;                 // inside <style> / <script>
@@ -1495,6 +1991,11 @@ fn strip_html_tags(html: &str) -> String {
                     .take_while(|c| c.is_ascii_alphanumeric())
                     .collect();
                 let is_self_closing = tag_buf.trim_end().ends_with('/');
+
+                // A line break or block boundary separates words: "Hei<br>Da" reads "Hei Da".
+                if !skip_verbatim && hidden_stack.is_empty() && is_break_tag(&name) {
+                    out.push(' ');
+                }
 
                 if !name.is_empty() {
                     if is_closing {
@@ -1530,6 +2031,17 @@ fn is_hidden_tag(tag_lower: &str) -> bool {
         || normalized.contains("mso-hide:all")
         || normalized.contains("hidden=\"true\"")
         || normalized.contains("hidden=true")
+}
+
+/// Elements whose start or end separates the text around them.
+fn is_break_tag(name: &str) -> bool {
+    matches!(name, "br" | "p" | "div" | "li" | "tr" | "td" | "th" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote")
+}
+
+/// The list preview of a stored HTML body, or None when it holds no visible text.
+pub(crate) fn preview_of_html(html: &str) -> Option<String> {
+    let cleaned = clean_preview(&strip_html_tags(html));
+    has_visible_text(&cleaned).then_some(cleaned)
 }
 
 /// Collapse whitespace and truncate to ~200 chars for the message list.
@@ -1699,48 +2211,239 @@ fn decode_charset(charset: &str, bytes: &[u8]) -> String {
     }
 }
 
-/// Extract SPF, DKIM, and DMARC results from the Authentication-Results header.
-/// Returns a compact summary like "spf=pass dkim=pass dmarc=pass" or empty string if absent.
 /// The header section of a raw RFC 822 message: everything before the first
 /// blank line. A message with no body separator is all header.
-fn extract_raw_headers(raw: &str) -> &str {
+pub(crate) fn extract_raw_headers(raw: &str) -> &str {
     let end = [raw.find("\r\n\r\n"), raw.find("\n\n")].into_iter().flatten().min();
     end.map_or(raw, |i| &raw[..i])
 }
 
-fn extract_auth_results(raw: &str) -> String {
-    if let Some(msg) = mail_parser::MessageParser::default().parse(raw.as_bytes()) {
-        // mail_parser gives us header values; Authentication-Results may appear multiple times
-        let mut parts: Vec<String> = Vec::new();
-        for hdr in msg.headers() {
-            if hdr.name().to_string().eq_ignore_ascii_case("authentication-results") {
-                if let mail_parser::HeaderValue::Text(val) = hdr.value() {
-                    // Parse out spf=, dkim=, dmarc= results from the header value
-                    let text = val.to_lowercase();
-                    for protocol in &["spf", "dkim", "dmarc"] {
-                        if let Some(pos) = text.find(&format!("{}=", protocol)) {
-                            let after = &text[pos..];
-                            // Extract "protocol=result" — result is the next token
-                            let result_str: String = after.chars()
-                                .take_while(|c| !c.is_whitespace() && *c != ';')
-                                .collect();
-                            if !parts.iter().any(|p| p.starts_with(protocol)) {
-                                parts.push(result_str);
-                            }
-                        }
-                    }
-                }
+/// Unfolded header fields of a header block, topmost first, names lower-cased.
+fn header_fields(block: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in block.lines() {
+        if line.starts_with([' ', '\t']) {
+            if let Some((_, v)) = out.last_mut() {
+                v.push(' ');
+                v.push_str(line.trim());
             }
+        } else if let Some((name, value)) = line.split_once(':') {
+            out.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
         }
-        return parts.join(" ");
     }
-    String::new()
+    out
+}
+
+/// The organisation-level domain of a host name ("mx1.mail.example.co.uk" → "example.co.uk").
+/// None for an IP literal or a single-label name.
+fn registrable_domain(host: &str) -> Option<String> {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.parse::<std::net::IpAddr>().is_ok() { return None; }
+    let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
+    let n = labels.len();
+    if n < 2 { return None; }
+    let two_level_suffix = n >= 3 && labels[n - 1].len() == 2
+        && matches!(labels[n - 2], "co" | "com" | "net" | "org" | "gov" | "ac" | "edu");
+    Some(labels[n - if two_level_suffix { 3 } else { 2 }..].join("."))
+}
+
+/// The word following `key` in a Received header, stripped of brackets.
+fn received_word(received: &str, key: &str) -> Option<String> {
+    let mut words = received.split_whitespace();
+    while let Some(w) = words.next() {
+        if w.eq_ignore_ascii_case(key) {
+            return words.next().map(|s| s.trim_matches(|c| "[]();".contains(c)).to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+/// Methods taken from one Authentication-Results value, with the authserv-id when it names one.
+/// Each item after a `;` is a result; the first item is the authserv-id unless it is a result.
+fn auth_items(value: &str) -> (Option<String>, Vec<(String, String)>) {
+    let mut id = None;
+    let mut results = Vec::new();
+    for (i, item) in value.split(';').map(str::trim).enumerate() {
+        let lower = item.to_ascii_lowercase();
+        if i == 0 && !lower.contains('=') {
+            id = lower.split_whitespace().next().map(str::to_string);
+            continue;
+        }
+        let Some((method, rest)) = lower.split_once('=') else { continue };
+        if !matches!(method.trim(), "spf" | "dkim" | "dmarc") { continue; }
+        let result: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        if !result.is_empty() { results.push((method.trim().to_string(), result)); }
+    }
+    (id, results)
+}
+
+/// SPF, DKIM and DMARC results as the receiving server recorded them (RFC 8601), as a compact
+/// summary like "spf=pass dkim=pass dmarc=pass"; empty when the receiving server recorded none.
+///
+/// A sender's own server may write Authentication-Results before the message leaves (Microsoft 365
+/// writes "dkim=none … dmarc=none"); those lie below the Received header of the hop into the
+/// receiving organisation and are ignored. Above that hop, headers whose authserv-id shares the
+/// IMAP host's domain are trusted; failing that, the topmost one and any with its authserv-id.
+/// ARC-Authentication-Results (highest i=) is read only when no Authentication-Results is trusted.
+/// Several DKIM results: pass wins.
+pub(crate) fn extract_auth_results(raw: &str, imap_host: &str) -> String {
+    let own_domain = registrable_domain(imap_host);
+    let mut own: Vec<String> = own_domain.iter().cloned().collect();
+    let mut ar: Vec<String> = Vec::new();
+    let mut arc: Vec<(u32, String)> = Vec::new();
+    for (name, value) in header_fields(extract_raw_headers(raw)) {
+        match name.as_str() {
+            "received" => {
+                let by = received_word(&value, "by").and_then(|b| registrable_domain(&b));
+                let from = received_word(&value, "from");
+                let foreign = match from.as_deref().map(|f| (f.parse::<std::net::IpAddr>(), f)) {
+                    Some((Ok(ip), _)) => match ip {
+                        std::net::IpAddr::V4(v4) => !(v4.is_loopback() || v4.is_private() || v4.is_link_local()),
+                        std::net::IpAddr::V6(v6) => !v6.is_loopback(),
+                    },
+                    Some((Err(_), f)) => registrable_domain(f).is_some_and(|d| !own.contains(&d) && by.as_ref() != Some(&d)),
+                    None => false,
+                };
+                if foreign { break; }
+                own.extend(by);
+            }
+            "authentication-results" => ar.push(value),
+            "arc-authentication-results" => {
+                let (first, rest) = value.split_once(';').unwrap_or((&value, ""));
+                let i = first.trim().strip_prefix("i=").and_then(|n| n.trim().parse().ok()).unwrap_or(0);
+                arc.push((i, rest.to_string()));
+            }
+            _ => {}
+        }
+    }
+
+    let parsed: Vec<_> = ar.iter().map(|v| auth_items(v)).collect();
+    let matching: Vec<&Vec<(String, String)>> = parsed.iter()
+        .filter(|(id, _)| own_domain.is_some() && id.as_deref().and_then(registrable_domain) == own_domain)
+        .map(|(_, r)| r)
+        .collect();
+    let trusted: Vec<&Vec<(String, String)>> = if !matching.is_empty() {
+        matching
+    } else if let Some((top_id, _)) = parsed.first() {
+        parsed.iter().enumerate()
+            .filter(|(i, (id, _))| *i == 0 || (top_id.is_some() && id == top_id))
+            .map(|(_, (_, r))| r)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let arc_items;
+    let trusted = if trusted.is_empty() {
+        match arc.iter().max_by_key(|(i, _)| *i) {
+            Some((_, v)) => { arc_items = auth_items(v).1; vec![&arc_items] }
+            None => return String::new(),
+        }
+    } else {
+        trusted
+    };
+
+    let mut parts = Vec::new();
+    for method in ["spf", "dkim", "dmarc"] {
+        let mut results = trusted.iter().flat_map(|r| r.iter()).filter(|(m, _)| m == method).map(|(_, r)| r.as_str());
+        let first = results.next();
+        let chosen = if method == "dkim" && first != Some("pass") {
+            results.find(|r| *r == "pass").or(first)
+        } else {
+            first
+        };
+        if let Some(r) = chosen { parts.push(format!("{method}={r}")); }
+    }
+    parts.join(" ")
+}
+
+#[cfg(test)]
+mod auth_results_tests {
+    use super::extract_auth_results;
+
+    const HOST: &str = "imap.receiver.example";
+    const BORDER: &str = "Received: from mail.sender.test (mail.sender.test [203.0.113.5])\r\n by mx1.receiver.example with ESMTPS; Mon, 7 Dec 2026 10:00:00 +0000\r\n";
+    const M365_SENDER: &str = "Authentication-Results: dkim=none (message not signed)\r\n header.d=none;dmarc=none action=none header.from=sender.test;\r\n";
+
+    fn msg(headers: &str) -> String { format!("{headers}Subject: x\r\n\r\nbody\r\n") }
+
+    #[test]
+    fn sender_side_m365_header_below_the_receiving_one_is_ignored() {
+        let raw = msg(&format!("Authentication-Results: mx1.receiver.example; spf=pass smtp.mailfrom=sender.test;\r\n dkim=pass header.d=sender.test; dmarc=pass header.from=sender.test\r\n{BORDER}{M365_SENDER}"));
+        assert_eq!(extract_auth_results(&raw, HOST), "spf=pass dkim=pass dmarc=pass");
+    }
+
+    #[test]
+    fn receiving_header_without_authserv_match_falls_back_to_the_topmost() {
+        let raw = msg(&format!("Authentication-Results: spf=pass (sender IP is 203.0.113.5) smtp.mailfrom=sender.test; dkim=pass (signature was verified) header.d=sender.test;dmarc=pass action=none header.from=sender.test;compauth=pass reason=100\r\n{M365_SENDER}{BORDER}"));
+        assert_eq!(extract_auth_results(&raw, "outlook.office365.com"), "spf=pass dkim=pass dmarc=pass");
+    }
+
+    #[test]
+    fn a_real_failure_is_kept() {
+        let raw = msg(&format!("Authentication-Results: mx1.receiver.example; spf=fail smtp.mailfrom=sender.test; dkim=fail header.d=sender.test; dmarc=fail header.from=sender.test\r\n{BORDER}"));
+        assert_eq!(extract_auth_results(&raw, HOST), "spf=fail dkim=fail dmarc=fail");
+    }
+
+    #[test]
+    fn only_a_sender_side_header_gives_no_summary() {
+        let raw = msg(&format!("{BORDER}{M365_SENDER}"));
+        assert_eq!(extract_auth_results(&raw, HOST), "");
+    }
+
+    #[test]
+    fn folded_header_is_read_whole() {
+        let raw = msg(&format!("Authentication-Results: mx1.receiver.example;\r\n\tspf=softfail\r\n\t smtp.mailfrom=sender.test;\r\n\tdkim=none;\r\n\tdmarc=none\r\n{BORDER}"));
+        assert_eq!(extract_auth_results(&raw, HOST), "spf=softfail dkim=none dmarc=none");
+    }
+
+    #[test]
+    fn several_dkim_results_pass_wins() {
+        let raw = msg(&format!("Authentication-Results: mx1.receiver.example; dkim=fail header.d=old.test; dkim=pass header.d=sender.test; spf=pass\r\n{BORDER}"));
+        assert_eq!(extract_auth_results(&raw, HOST), "spf=pass dkim=pass");
+    }
+
+    #[test]
+    fn arc_is_read_only_without_a_trusted_header() {
+        let raw = msg(&format!("ARC-Authentication-Results: i=1; relay.test; spf=fail\r\nARC-Authentication-Results: i=2; mx1.receiver.example; spf=pass; dkim=pass\r\n{BORDER}"));
+        assert_eq!(extract_auth_results(&raw, HOST), "spf=pass dkim=pass");
+    }
 }
 
 /// Extract HTML body from raw RFC 822 message.
 /// Falls back to wrapping plaintext in <pre> if no HTML part found.
 /// Inline images referenced via `cid:` URIs are resolved to `data:` URIs.
-fn extract_html_body(raw: &str) -> String {
+/// The body to show. A message carrying a winmail.dat that decodes starts with
+/// `tnef::CONVERTED_MARK`, and its body is the one inside winmail.dat unless the
+/// message has an HTML part of its own.
+pub(crate) fn extract_html_body(raw: &str) -> String {
+    // The mark is the app's own; a sender's copy of it is dropped.
+    let body = mime_html_body(raw).replace(crate::tnef::CONVERTED_MARK, "");
+    let Some((tnef, has_html)) = winmail(raw) else { return body };
+    let html = if has_html { body } else { tnef.html.unwrap_or(body) };
+    format!("{}{}", crate::tnef::CONVERTED_MARK, html)
+}
+
+/// The decoded winmail.dat of a message, and whether the message has an HTML part besides.
+fn winmail(raw: &str) -> Option<(crate::tnef::TnefMessage, bool)> {
+    use mail_parser::{MimeHeaders, PartType};
+    // Most mail has none; the check spares them a second parse.
+    let lower = raw.to_ascii_lowercase();
+    if !lower.contains("ms-tnef") && !lower.contains("winmail.dat") { return None; }
+    let msg = mail_parser::MessageParser::default().parse(raw.as_bytes())?;
+    let tnef = msg.attachments.iter().filter_map(|&i| msg.parts.get(i as usize)).find_map(|part| {
+        let is_tnef = part.content_type().is_some_and(|ct| {
+            ct.c_subtype.as_deref().is_some_and(|s| format!("{}/{}", ct.c_type, s).eq_ignore_ascii_case(crate::tnef::MIME_TYPE))
+        }) || part.attachment_name().is_some_and(|n| n.eq_ignore_ascii_case("winmail.dat"));
+        match &part.body {
+            PartType::Binary(d) | PartType::InlineBinary(d) if is_tnef => crate::tnef::decode(d.as_ref()).ok(),
+            _ => None,
+        }
+    })?;
+    let has_html = msg.html_body.iter().any(|&i| matches!(msg.parts.get(i as usize).map(|p| &p.body), Some(PartType::Html(_))));
+    Some((tnef, has_html))
+}
+
+fn mime_html_body(raw: &str) -> String {
     let message = match mail_parser::MessageParser::default().parse(raw.as_bytes()) {
         Some(msg) => msg,
         None => {
@@ -1751,14 +2454,15 @@ fn extract_html_body(raw: &str) -> String {
 
     // Prefer HTML body, then plain text
     if let Some(html) = message.body_html(0) {
-        return resolve_cid_references(&message, &html);
+        return append_unreferenced_inline_images(&message, &html, resolve_cid_references(&message, &html));
     }
 
     if let Some(text) = message.body_text(0) {
-        return format!(
+        let pre = format!(
             "<pre style=\"white-space: pre-wrap; font-family: inherit;\">{}</pre>",
             html_escape(&text)
         );
+        return append_unreferenced_inline_images(&message, "", pre);
     }
 
     // Walk all parts looking for any text content
@@ -1777,6 +2481,20 @@ fn extract_html_body(raw: &str) -> String {
     }
 
     fallback_extract(raw)
+}
+
+/// Inline images the HTML never references, appended so they show and stay out of the attachments.
+fn append_unreferenced_inline_images(message: &mail_parser::Message<'_>, html: &str, mut body: String) -> String {
+    use mail_parser::{MimeHeaders, PartType};
+    let shown = inline_image_cids(message);
+    for part in &message.parts {
+        if part_cid(part).filter(|c| shown.contains(*c) && !html.contains(&format!("cid:{c}"))).is_none() { continue }
+        let (PartType::Binary(data) | PartType::InlineBinary(data)) = &part.body else { continue };
+        let ct = part.content_type().map(|ct| format!("{}/{}", ct.c_type, ct.c_subtype.as_deref().unwrap_or("png"))).unwrap_or_default();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(data.as_ref());
+        body.push_str(&format!("<p><img src=\"data:{ct};base64,{b64}\" alt=\"\"></p>"));
+    }
+    body
 }
 
 /// Replace `cid:xxx` references in HTML with inline `data:` URIs built from
@@ -1844,4 +2562,28 @@ fn fallback_extract(raw: &str) -> String {
         .nth(1)
         .unwrap_or(raw);
     format!("<pre style=\"white-space: pre-wrap;\">{}</pre>", html_escape(text))
+}
+
+#[cfg(test)]
+mod inline_image_tests {
+    use super::{extract_attachment_meta, extract_html_body};
+
+    const MESSAGE: &str = "From: a@example.test\r\nTo: b@example.test\r\nSubject: Logo\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n\
+--m\r\nContent-Type: multipart/related; boundary=\"r\"\r\n\r\n\
+--r\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hello</p><img src=\"cid:logo@x\">\r\n\
+--r\r\nContent-Type: image/png; name=\"logo.png\"\r\nContent-ID: <logo@x>\r\nContent-Disposition: attachment; filename=\"logo.png\"\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n\
+--r\r\nContent-Type: image/png; name=\"badge.png\"\r\nContent-ID: <badge@x>\r\nContent-Disposition: inline; filename=\"badge.png\"\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgp=\r\n\
+--r--\r\n\
+--m\r\nContent-Type: image/png; name=\"photo.png\"\r\nContent-Disposition: attachment; filename=\"photo.png\"\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgq=\r\n\
+--m--\r\n";
+
+    #[test]
+    fn images_the_body_shows_are_not_attachments() {
+        let names: Vec<String> = extract_attachment_meta(MESSAGE).into_iter().map(|a| a.filename).collect();
+        assert_eq!(names, ["photo.png"]);
+        let html = extract_html_body(MESSAGE);
+        assert!(!html.contains("cid:"), "{html}");
+        assert_eq!(html.matches("data:image/png;base64,").count(), 2, "{html}");
+    }
 }

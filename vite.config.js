@@ -1,12 +1,15 @@
 import { defineConfig } from "vite";
 import { sveltekit } from "@sveltejs/kit/vite";
+import adapter from "@sveltejs/adapter-static";
+import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
 
 // https://vitejs.dev/config/
 export default defineConfig(async () => ({
-  plugins: [sveltekit()],
+  // Tauri has no Node.js server for SSR, so adapter-static prerenders the app (SSG).
+  plugins: [sveltekit({ adapter: adapter(), preprocess: vitePreprocess(), alias: { $lib: "src/lib" } })],
 
   // Desktop app: bundle loads from disk, so the default 500 kB web-oriented
   // warning threshold doesn't apply. Raise it to silence the noise.
@@ -22,6 +25,8 @@ export default defineConfig(async () => ({
   server: {
     port: 2040,
     strictPort: true,
+    // The checkout lives under C:\~Data; Vite's file-serving check rejects that path.
+    fs: { strict: false },
     host: host || false,
     hmr: host
       ? {

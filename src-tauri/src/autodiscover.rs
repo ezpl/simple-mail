@@ -56,6 +56,17 @@ pub async fn discover(email: &str) -> Result<DiscoveredConfig> {
         return Ok(config);
     }
 
+    // 3b. The provider behind the domain's mail host: a domain at Runbox has
+    //     MX mx.runbox.com, and runbox.com publishes the settings.
+    for provider in mx_provider_domains(domain).await {
+        if let Ok(config) = mozilla_ispdb(&provider).await {
+            return Ok(config);
+        }
+        if let Ok(config) = domain_autoconfig(&provider).await {
+            return Ok(config);
+        }
+    }
+
     // 4. Microsoft Autodiscover
     if let Ok(config) = ms_autodiscover(domain, email).await {
         return Ok(config);
@@ -91,6 +102,42 @@ fn http_client() -> reqwest::Client {
         .user_agent(crate::identity::http_user_agent())
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+/// Domains to ask for settings on behalf of a mail domain, taken from its most
+/// preferred MX host: each parent of the host with at least two labels, at
+/// most two (aspmx.l.google.com gives l.google.com, google.com), never the
+/// mail domain itself. Empty when the lookup fails.
+async fn mx_provider_domains(domain: &str) -> Vec<String> {
+    let Ok(builder) = hickory_resolver::Resolver::builder_tokio() else { return Vec::new() };
+    let Ok(resolver) = builder.build() else { return Vec::new() };
+    let Ok(lookup) = resolver.mx_lookup(format!("{}.", domain)).await else { return Vec::new() };
+    let best = lookup
+        .answers()
+        .iter()
+        .filter_map(|r| match &r.data {
+            hickory_resolver::proto::rr::RData::MX(mx) => Some((mx.preference, mx.exchange.to_utf8())),
+            _ => None,
+        })
+        .min_by_key(|(pref, _)| *pref);
+    let Some((_, host)) = best else { return Vec::new() };
+    provider_domains(&host, domain)
+}
+
+fn provider_domains(mx_host: &str, domain: &str) -> Vec<String> {
+    let host = mx_host.trim_end_matches('.').to_ascii_lowercase();
+    let labels: Vec<&str> = host.split('.').collect();
+    (1..labels.len().saturating_sub(1))
+        .map(|i| labels[i..].join("."))
+        .filter(|d| d != &domain.to_ascii_lowercase() && !is_registry_suffix(d))
+        .take(2)
+        .collect()
+}
+
+/// A name like co.uk or com.au, under which anyone registers: its autoconfig host belongs to a stranger.
+fn is_registry_suffix(name: &str) -> bool {
+    const SECOND_LEVEL: &[&str] = &["ac", "co", "com", "edu", "gov", "ltd", "me", "mil", "ne", "net", "nom", "or", "org", "plc", "sch"];
+    name.split_once('.').is_some_and(|(sld, tld)| tld.len() == 2 && !tld.contains('.') && SECOND_LEVEL.contains(&sld))
 }
 
 // ── 1. Mozilla ISPDB ────────────────────────────────────
@@ -144,15 +191,10 @@ async fn wellknown_autoconfig(domain: &str) -> Result<DiscoveredConfig> {
 
 // ── 4. Microsoft Autodiscover ───────────────────────────
 
-/// Try Microsoft Autodiscover v2 (JSON) — used by Outlook.com, Office 365, Exchange Online.
-/// URL: https://outlook.office365.com/autodiscover/autodiscover.json/v1.0/{email}?Protocol=...
+/// Try Microsoft Autodiscover v2 (JSON) on the mail domain's own host only;
+/// the shared Office 365 endpoint would learn every address being set up.
 async fn ms_autodiscover(domain: &str, email: &str) -> Result<DiscoveredConfig> {
-    // Try the well-known Office 365 endpoint first
     let urls = [
-        format!(
-            "https://outlook.office365.com/autodiscover/autodiscover.json/v1.0/{}?Protocol=Imap",
-            email
-        ),
         format!(
             "https://autodiscover.{}/autodiscover/autodiscover.json/v1.0/{}?Protocol=Imap",
             domain, email
@@ -493,6 +535,8 @@ fn parse_autoconfig_xml(xml: &str) -> Result<DiscoveredConfig> {
 
     let mut buf = Vec::new();
     let mut display_name = String::new();
+    // The provider's own short name ("Runbox"), shown in setup when present.
+    let mut short_name = String::new();
     let mut incoming = Vec::new();
     let mut outgoing = Vec::new();
 
@@ -548,6 +592,8 @@ fn parse_autoconfig_xml(xml: &str) -> Result<DiscoveredConfig> {
                     }
                 } else if current_tag == "displayName" && display_name.is_empty() {
                     display_name = text;
+                } else if current_tag == "displayShortName" && short_name.is_empty() {
+                    short_name = text;
                 }
             }
             Ok(Event::End(ref e)) => {
@@ -586,7 +632,7 @@ fn parse_autoconfig_xml(xml: &str) -> Result<DiscoveredConfig> {
     }
 
     Ok(DiscoveredConfig {
-        display_name,
+        display_name: if short_name.is_empty() { display_name } else { short_name },
         incoming,
         outgoing,
         source: String::new(), // caller sets this
@@ -622,4 +668,15 @@ pub fn expand_username(template: &str, email: &str) -> String {
         .replace("%EMAILADDRESS%", email)
         .replace("%EMAILLOCALPART%", local)
         .replace("%EMAILDOMAIN%", domain)
+}
+
+#[cfg(test)]
+mod tests {
+    /// A domain at Runbox must be looked up at runbox.com, or setup stays empty.
+    #[test]
+    fn mx_host_gives_provider_domain() {
+        assert_eq!(super::provider_domains("mx.runbox.com.", "laget.no"), vec!["runbox.com"]);
+        // The user's password would be tested against servers a stranger names under autoconfig.co.uk.
+        assert_eq!(super::provider_domains("mx00.provider.co.uk.", "example.org"), vec!["provider.co.uk"]);
+    }
 }

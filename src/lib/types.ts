@@ -80,6 +80,8 @@ export interface Email {
   hasAttachment: boolean;
   attachments?: Attachment[];
   folder: string;
+  /** User folders (Gmail labels) holding a copy besides `folder`; the message is listed there too. */
+  labelFolders?: string[];
   /** Inbox priority bucket (true = Priority, false = Regular). */
   isFocused?: boolean;
   replyTo?: string;
@@ -87,6 +89,14 @@ export interface Email {
    * verdict). Reply / Reply All are disabled; Forward stays available. */
   noReply?: boolean;
   messageId?: string;
+  /** `<id>` of the message this one answers. */
+  inReplyTo?: string;
+  /** References header: space-separated `<id>` tokens, oldest first. */
+  references?: string;
+  /** Microsoft Thread-Index header (base64); its first 22 bytes name the conversation. */
+  threadIndex?: string;
+  /** The message names a List-Unsubscribe target. */
+  canUnsubscribe?: boolean;
   /** SPF/DKIM/DMARC authentication results, e.g. "spf=pass dkim=pass dmarc=pass" */
   authResults?: string;
   /** Whether the email has been replied to (\Answered IMAP flag). */
@@ -106,7 +116,12 @@ export interface Folder {
   name: string;
   icon: string;
   isFavorite: boolean;
-  isSystem?: boolean;
+  /** Parent folder id for a server subfolder. */
+  parentId?: string;
+  /** False for a tree node that holds no mail (IMAP \Noselect). */
+  selectable?: boolean;
+  /** Outline colour of the folder's icon, chosen by the user. */
+  colour?: string;
 }
 
 export interface EventAttendee {
@@ -115,6 +130,8 @@ export interface EventAttendee {
   initials: string;
   color: string;
   role: 'required' | 'optional';
+  /** The attendee's answer as an iCalendar PARTSTAT: 'ACCEPTED', 'TENTATIVE', 'DECLINED', 'NEEDS-ACTION' or 'DELEGATED'. */
+  status?: string;
 }
 
 export interface EventRecurrence {
@@ -141,6 +158,12 @@ export interface CalendarEvent {
   isOnlineMeeting?: boolean;
   meetingUrl?: string;
   alertMinutes?: number;     // minutes before event to alert; 0 = at time; undefined = no alert
+  /** Who organised the meeting, when it came with one. */
+  organizer?: EventAttendee;
+  /** iCalendar UID, when known and different from `id`. */
+  uid?: string;
+  /** The organiser's IANA time zone, which the times of a recurring meeting follow. */
+  sourceTzid?: string;
 }
 
 /**
@@ -168,6 +191,16 @@ export interface CalendarInvite {
   sourceTzid?: string;
   /** Attachment filename, so the preview can offer Save As… under it. */
   filename: string;
+  /** Why this event cannot be imported, or null. */
+  problem?: string | null;
+  /** The file also changes single occurrences of this series; those changes are not imported. */
+  hasChangedOccurrences?: boolean;
+  /** The occurrence this invitation changes or cancels, when it is about one occurrence of a series. */
+  recurrenceId?: string | null;
+  /** The invitation's SEQUENCE. */
+  sequence?: number;
+  /** The invitation's DTSTAMP, which orders two copies of one SEQUENCE. */
+  dtstamp?: string | null;
 }
 
 export interface CalendarCategory {
@@ -176,6 +209,8 @@ export interface CalendarCategory {
   color: string;
   visible: boolean;
   group: 'my' | 'other';
+  /** The server's default calendar, where meeting requests are filed at sync. */
+  isDefault?: boolean;
 }
 
 export interface MailServerSettings {
@@ -310,7 +345,10 @@ export interface WindowChrome {
   trafficLightInset: boolean;
 }
 
-export type NavItem = 'mail' | 'calendar' | 'contacts';
+export type NavItem = 'mail' | 'calendar' | 'contacts' | 'tasks';
+
+/** The sections in the order the navigation rail shows them; Ctrl+1 opens the first. */
+export const NAV_ITEMS: NavItem[] = ['mail', 'calendar', 'contacts', 'tasks'];
 export type CalendarViewMode = 'day' | 'week' | 'month';
 export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward';
 export type Theme = 'light' | 'dark' | 'system';

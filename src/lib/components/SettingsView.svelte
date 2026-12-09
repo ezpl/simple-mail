@@ -1,8 +1,28 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+
+  // ── Blocked file types ──
+  let newBlockedType = $state('');
+  async function removeBlockedType(ext: string) {
+    if (!(await ask(t('settings.blockedTypesRemoveConfirm', { ext })))) return;
+    setBlockedTypes(blockedTypes.list.filter((e) => e !== ext));
+  }
+  function addBlockedType() {
+    const ext = newBlockedType.trim().replace(/^\.+/, '').toLowerCase();
+    if (ext) setBlockedTypes([...blockedTypes.list, ext]);
+    newBlockedType = '';
+  }
   import { getVersion } from '@tauri-apps/api/app';
   import type { Account, MailServerSettings, CalDavSettings, CardDavSettings, Theme, AiConfigInput, AccountAiFeatures } from '$lib/types';
-  import { discoverMailSettings } from '$lib/data/dataService';
+  import { standardFolderChoices, setStandardFolder, type StandardFolderChoices } from '$lib/data/dataService';
+  import { discoverMailSettings, testImapConnection, testSmtpConnection, listCalDavCalendars, discoverDavServices, setCalDavCalendarChoice, type ServerCalendar, googleSignInAvailable, googleSignIn, GOOGLE_TOKEN_PREFIX, userDisplayName } from '$lib/data/dataService';
+  import { open as shellOpen } from '@tauri-apps/plugin-shell';
+  import { mailView, setThreaded, setConversationOrder, type ConversationOrder } from '$lib/mailView.svelte';
+  import { sendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
+  import { remoteImages, forgetSender, forgetDomain } from '$lib/remoteImages.svelte';
+  import { blockedTypes, setBlockedTypes, restoreBlockedTypes } from '$lib/blockedTypes.svelte';
+  import CollapsibleSection from './CollapsibleSection.svelte';
+  import { ask } from '@tauri-apps/plugin-dialog';
   import type { StorageInfo } from '$lib/data/dataService';
   import { ACCENT_PRESETS, accentPreset, accentSwatch } from '$lib/theme';
   import {
@@ -32,9 +52,44 @@
     type AgentKeyInfo,
   } from '$lib/stores/settingsStore.svelte';
   import { t } from '$lib/i18n/index.svelte';
-  import { isLikelyEmail } from '$lib/utils';
+  import { isLikelyEmail, formatShortDate, formatTime, weekdayNames } from '$lib/utils';
+  import { computerRegional, regionalOverrides, setRegionalOverride, formatLocale, type RegionalOverrides } from '$lib/regional.svelte';
   import type { DiscoveredConfig, ServerConfig } from '$lib/data/dataService';
   import Select from './Select.svelte';
+  import { pictureFromBlob, pictureFile, PICTURE_ACCEPT } from '$lib/picture';
+  import { listSyncProfiles, createSyncProfile, addAccountToSyncProfile, setSyncCarrier, forgetSyncProfile, exportSyncProfile, importSyncFile, discoverSyncProfiles, runSettingsSync, type SyncProfile } from '$lib/settingsSync';
+  import { save as dialogSave, open as dialogOpen } from '@tauri-apps/plugin-dialog';
+  import { invoke } from '@tauri-apps/api/core';
+
+  const DEFAULT_DECISION_BASE_URL = 'https://api.typesafe.ai/v1';
+
+  // 'computer' stands for no override in the regional dropdowns.
+  const COMPUTER = 'computer';
+  const DATE_PATTERNS = ['dd.MM.yyyy', 'dd/MM/yyyy', 'dd-MM-yyyy', 'M/d/yyyy', 'yyyy-MM-dd'];
+  const sampleDate = new Date(new Date().getFullYear(), 11, 31, 13, 45);
+
+  let regionalLabels = $derived.by(() => {
+    const pc = computerRegional();
+    const days = weekdayNames(0, 'long');
+    const clock = (h12: boolean) => t(h12 ? 'settings.time12' : 'settings.time24', {
+      example: sampleDate.toLocaleTimeString(formatLocale(), { hour: 'numeric', minute: '2-digit', hour12: h12 }),
+    });
+    const weekRules = [t('settings.firstWeekJanuary1'), t('settings.firstWeekFull'), t('settings.firstWeekFourDays')];
+    const useComputer = { value: COMPUTER, label: t('settings.useComputerSetting') };
+    return {
+      firstDay: { computer: days[pc.firstDay], options: [useComputer, ...days.map((label, value) => ({ value, label }))] },
+      firstWeek: { computer: weekRules[pc.firstWeek], options: [useComputer, ...weekRules.map((label, value) => ({ value, label }))] },
+      dateFormat: {
+        computer: formatShortDate(sampleDate, true, pc.dateFormat),
+        options: [useComputer, ...DATE_PATTERNS.map((p) => ({ value: p, label: formatShortDate(sampleDate, true, p) }))],
+      },
+      hour12: { computer: clock(pc.hour12), options: [useComputer, { value: true, label: clock(true) }, { value: false, label: clock(false) }] },
+    };
+  });
+
+  function onRegionalChange(key: Exclude<keyof RegionalOverrides, 'showWeekNumbers'>, value: unknown) {
+    setRegionalOverride(key, (value === COMPUTER ? null : value) as never);
+  }
 
   interface Props {
     theme: Theme;
@@ -52,6 +107,9 @@
     davUsers: [string, string][];
     /** Per-account offline-download enabled flags. */
     offlineDownloadByAccount: Record<string, boolean>;
+    /** Whether tasks with a due date appear in the calendar. */
+    tasksInCalendar: boolean;
+    onTasksInCalendarChange: (on: boolean) => void;
     onChangeTheme: (theme: Theme) => void;
     onChangeAccentColor: (colorId: string) => void;
     onChangeLocale: (code: string) => void;
@@ -59,6 +117,8 @@
     onDeleteAccount: (accountId: string) => void;
     onAddAccount: (account: { name: string; email: string; initials: string; color: string; avatarUrl?: string }) => Account | Promise<Account>;
     onReorderAccounts?: (orderedIds: string[]) => void | Promise<void>;
+    /** An account's folders changed on this PC; sync it and show the result. */
+    onFoldersChanged?: (accountId: string) => void;
     onCompleteRequiredSetup?: () => void | Promise<void>;
     onClose: () => void;
   }
@@ -75,6 +135,8 @@
     davServerAddr,
     davUsers,
     offlineDownloadByAccount,
+    tasksInCalendar,
+    onTasksInCalendarChange,
     onChangeTheme,
     onChangeAccentColor,
     onChangeLocale,
@@ -82,9 +144,59 @@
     onDeleteAccount,
     onAddAccount,
     onReorderAccounts,
+    onFoldersChanged,
     onCompleteRequiredSetup,
     onClose,
   }: Props = $props();
+
+  // ── Standard folders: which server mailbox is Sent, Drafts, Deleted, Junk and Archive ──
+  const STANDARD_ROLES = ['sent', 'drafts', 'deleted', 'junk', 'archive'] as const;
+  let folderChoices = $state<StandardFolderChoices | null>(null);
+  let folderChoicesFor = '';
+
+  async function loadFolderChoices(accountId: string) {
+    folderChoicesFor = accountId;
+    folderChoices = null;
+    try {
+      const found = await standardFolderChoices(accountId);
+      if (folderChoicesFor === accountId) folderChoices = found;
+    } catch (e) {
+      console.warn('Standard folders could not be listed:', e);
+    }
+  }
+
+  function standardFolderOptions(role: string): { value: unknown; label: string }[] {
+    const c = folderChoices;
+    if (!c) return [];
+    const auto = c.mailboxes.find(([name]) => name === c.automatic[role])?.[1] ?? c.automatic[role];
+    return [
+      { value: '', label: auto ? t('settings.automaticFolder', { folder: auto }) : t('settings.automatic') },
+      ...c.mailboxes.map(([name, label]) => ({ value: name, label })),
+    ];
+  }
+
+  function chosenFolder(role: string): string {
+    const c = folderChoices;
+    const name = c?.chosen[role];
+    return name && c.mailboxes.some(([n]) => n === name) ? name : '';
+  }
+
+  async function chooseStandardFolder(accountId: string, role: string, value: unknown) {
+    try {
+      await setStandardFolder(accountId, role, (value as string) || null);
+    } catch (e) {
+      accountFormError = t('settings.saveFailed', { error: e instanceof Error ? e.message : String(e) });
+    }
+    await loadFolderChoices(accountId);
+    onFoldersChanged?.(accountId);
+  }
+
+  $effect(() => {
+    const acct = selectedAccount;
+    if (acct && acct.serverSettings?.protocol === 'imap' && acct.serverSettings.incomingServer && acct.id !== folderChoicesFor) {
+      void loadFolderChoices(acct.id);
+    }
+  });
 
   function moveAccount(accountId: string, direction: -1 | 1) {
     const idx = accounts.findIndex(a => a.id === accountId);
@@ -96,12 +208,30 @@
     onReorderAccounts?.(reordered.map(a => a.id));
   }
 
-  let selectedTab = $state<'general' | 'accounts' | 'sync-server' | 'ai'>('general');
+  let selectedTab = $state<'general' | 'mail' | 'calendar' | 'localisation' | 'accounts' | 'sync-server' | 'ai' | 'settings-sync'>('general');
   let didInitTab = false;
 
   // ── Account selection & form ──
   let selectedAccountId = $state<string | null>(null);
   let showAddForm = $state(false);
+  // The account page's tab; kept while moving between accounts.
+  const ACCOUNT_TABS = [
+    { id: 'mail', label: 'settings.accountTabMail' },
+    { id: 'dav', label: 'settings.accountTabDav' },
+    { id: 'ai', label: 'settings.ai' },
+  ] as const;
+  let accountTab = $state<(typeof ACCOUNT_TABS)[number]['id']>('mail');
+
+  /** Arrow keys, Home and End move between the account tabs. */
+  function accountTabKeydown(e: KeyboardEvent) {
+    const at = ACCOUNT_TABS.findIndex((tab) => tab.id === accountTab);
+    const next = e.key === 'ArrowRight' ? at + 1 : e.key === 'ArrowLeft' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? ACCOUNT_TABS.length - 1 : null;
+    if (next === null) return;
+    e.preventDefault();
+    accountTab = ACCOUNT_TABS[(next + ACCOUNT_TABS.length) % ACCOUNT_TABS.length].id;
+    const list = (e.currentTarget as HTMLElement).parentElement;
+    queueMicrotask(() => (list?.querySelector('[aria-selected="true"]') as HTMLElement | null)?.focus());
+  }
   let saveSuccessLabel = $state<string | null>(null);
   let saveSuccessTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -110,7 +240,6 @@
     saveSuccessLabel = label;
     saveSuccessTimer = setTimeout(() => { saveSuccessLabel = null; saveSuccessTimer = null; }, 1500);
   }
-  let addForm = $state({ firstName: '', lastName: '', email: '', initials: '', color: '#0078d4', avatarUrl: '' });
 
   let accountForm = $state({
     firstName: '',
@@ -188,15 +317,219 @@
   let showCardDavPassword = $state(false);
   let autodiscoverState = $state<'idle' | 'loading' | 'done' | 'error'>('idle');
   let autodiscoverMessage = $state('');
-  let addFormError = $state('');
+
+  // The provider that hosts the mail: known by its servers, or named by the settings discovery found.
+  let discoveredProvider = $state({ host: '', name: '' });
+  const KNOWN_PROVIDER_HOSTS: [RegExp, string][] = [
+    [/(^|\.)(gmail|googlemail)\.com$/i, 'Google'],
+    [/(^|\.)(office365|outlook)\.com$/i, 'Outlook'],
+    [/(^|\.)yahoo\.com$/i, 'Yahoo'],
+    [/(^|\.)mail\.me\.com$/i, 'iCloud'],
+  ];
+  let detectedProvider = $derived.by(() => {
+    const host = accountForm.incomingServer.trim().toLowerCase();
+    if (!host) return '';
+    const known = KNOWN_PROVIDER_HOSTS.find(([re]) => re.test(host));
+    if (known) return known[1];
+    return discoveredProvider.host === host ? discoveredProvider.name : '';
+  });
+  let checkingServers = $state(false);
+
+  // ── Calendar and contacts: one server login; each service may have a login of its own ──
+  type DavRow = { on: boolean; own: boolean; status: '' | 'found' | 'notFound' | 'signInFailed' };
+  const DAV_STATUS = { found: 'settings.davFound', notFound: 'settings.davNotFound', signInFailed: 'settings.davSignInFailed' } as const;
+  let davServer = $state('');
+  let davUsername = $state('');
+  let davPassword = $state('');
+  let showLoginPassword = $state(false);
+  let calRow = $state<DavRow>({ on: false, own: false, status: '' });
+  let cardRow = $state<DavRow>({ on: false, own: false, status: '' });
+  let davSearching = $state(false);
+  let davFindError = $state('');
+  let davSearchKey = '';
+  let davSearchNonce = 0;
+
+  const hostOf = (address: string) => { try { return new URL(/:\/\//.test(address) ? address : `https://${address}`).hostname.toLowerCase(); } catch { return ''; } };
+  /** The server address a stored calendar or contacts address belongs to: up to Nextcloud's DAV root, else the host. */
+  function serverOf(address: string): string {
+    const nextcloud = address.indexOf('/remote.php/');
+    if (nextcloud > 0) return address.slice(0, nextcloud);
+    try { return new URL(address).origin; } catch { return address; }
+  }
+
+  /** The stored calendar and contacts settings, read into the shared login and the two rows. */
+  function loadDavForm(account: Account | null) {
+    const cal = account?.calDavSettings?.url ? account.calDavSettings : null;
+    const card = account?.cardDavSettings?.url ? account.cardDavSettings : null;
+    const shared = [cal, card].find((d) => d && !isGoogleToken(d.password)) ?? null;
+    davServer = shared ? serverOf(shared.url) : '';
+    davUsername = shared?.username ?? '';
+    davPassword = shared?.password ?? '';
+    const own = (d: typeof cal) => !!d && (d.username !== davUsername || d.password !== davPassword || hostOf(d.url) !== hostOf(davServer));
+    calRow = { on: !!cal, own: own(cal), status: cal ? 'found' : '' };
+    cardRow = { on: !!card, own: own(card), status: card ? 'found' : '' };
+    davFindError = '';
+    davSearching = false;
+    davSearchKey = shared ? `${davServer}|${davUsername}|${davPassword}` : '';
+    davSearchNonce++;
+  }
+
+  /** Opens or closes a row's own login. Closed, the row takes the shared login, so an address on another host is dropped. */
+  function toggleOwnLogin(kind: 'cal' | 'card') {
+    const row = kind === 'cal' ? calRow : cardRow;
+    row.own = !row.own;
+    if (row.own) return;
+    const url = kind === 'cal' ? accountForm.calDavUrl : accountForm.cardDavUrl;
+    if (url && hostOf(url) !== hostOf(davServer)) {
+      if (kind === 'cal') accountForm.calDavUrl = ''; else accountForm.cardDavUrl = '';
+      row.on = false;
+      row.status = '';
+    }
+  }
+
+  /** The login a row uses: its own, or the shared one. */
+  function davLogin(kind: 'cal' | 'card'): { username: string; password: string } {
+    const own = kind === 'cal' ? calRow.own : cardRow.own;
+    if (own) return kind === 'cal'
+      ? { username: accountForm.calDavUsername || accountForm.email, password: accountForm.calDavPassword }
+      : { username: accountForm.cardDavUsername || accountForm.email, password: accountForm.cardDavPassword };
+    return { username: davUsername || accountForm.email, password: davPassword };
+  }
+
+  /** Looks up the calendar and contacts addresses on the server typed; on leaving a field only when something changed. */
+  async function findDav(always: boolean) {
+    const server = davServer.trim();
+    if (!server) return;
+    const key = `${server}|${davUsername}|${davPassword}`;
+    if (!always && key === davSearchKey) return;
+    davSearchKey = key;
+    const nonce = ++davSearchNonce;
+    davSearching = true;
+    davFindError = '';
+    try {
+      const found = await discoverDavServices(server, davUsername || accountForm.email, davPassword);
+      if (nonce !== davSearchNonce) return;
+      if (!calRow.own) {
+        calRow.status = found.calendar.status;
+        if (found.calendar.status === 'found') { accountForm.calDavUrl = found.calendar.url; calRow.on = true; serverCalendars = null; }
+      }
+      if (!cardRow.own) {
+        cardRow.status = found.contacts.status;
+        if (found.contacts.status === 'found') { accountForm.cardDavUrl = found.contacts.url; cardRow.on = true; }
+      }
+    } catch (e) {
+      if (nonce === davSearchNonce) davFindError = e instanceof Error ? e.message : String(e);
+    } finally {
+      if (nonce === davSearchNonce) davSearching = false;
+    }
+  }
+  // Calendars fetched from the CalDAV server for the picker; null until fetched.
+  let serverCalendars = $state<(ServerCalendar & { visible: boolean })[] | null>(null);
+  let calendarFetch = $state<'idle' | 'loading' | 'error'>('idle');
+  let calendarFetchError = $state('');
+
+  async function fetchServerCalendars() {
+    const forAccount = selectedAccountId;
+    calendarFetch = 'loading';
+    calendarFetchError = '';
+    try {
+      const login = davLogin('cal');
+      const found = await listCalDavCalendars(accountForm.calDavUrl, login.username, login.password);
+      if (selectedAccountId !== forAccount) return;
+      serverCalendars = found.map((c) => ({ ...c, visible: true }));
+      calendarFetch = 'idle';
+    } catch (e) {
+      if (selectedAccountId !== forAccount) return;
+      serverCalendars = null;
+      calendarFetchError = e instanceof Error ? e.message : String(e);
+      calendarFetch = 'error';
+    }
+  }
+  // Gmail refuses the account password over IMAP and SMTP; only an app password works with a password login.
+  const GMAIL_APP_PASSWORD_HELP = 'https://support.google.com/accounts/answer/185833';
+
+  // ── Sign-in with Google ──
+  let googleAvailable = $state(false);
+  let googleSigningIn = $state(false);
+  let googleError = $state('');
+  googleSignInAvailable().then((v) => { googleAvailable = v; }).catch(() => {});
+
+  function isGoogleToken(value: string): boolean {
+    return value.startsWith(GOOGLE_TOKEN_PREFIX);
+  }
+
+  // The backend sends the token only to Google's servers, so any other server's row must take a password.
+  function hidesToken(password: string, server: string): boolean {
+    let host = server.trim();
+    try { host = new URL(host).hostname; } catch { /* a bare host name */ }
+    return isGoogleToken(password) && /(^|\.)(gmail|googlemail|google|googleapis)\.com$|^apidata\.googleusercontent\.com$/i.test(host);
+  }
+
+  // Google's CalDAV principal and CardDAV principal, as Google documents them.
+  const googleCalDavUrl = (email: string) => `https://apidata.googleusercontent.com/caldav/v2/${encodeURIComponent(email)}/user`;
+  const googleCardDavUrl = (email: string) => `https://www.googleapis.com/carddav/v1/principals/${encodeURIComponent(email)}`;
+
+  let googleImportCalendars = $derived(isGoogleToken(accountForm.calDavPassword));
+  let googleImportContacts = $derived(isGoogleToken(accountForm.cardDavPassword));
+
+  function setGoogleImport(kind: 'calendars' | 'contacts', on: boolean) {
+    const token = accountForm.incomingPassword;
+    const email = accountForm.email.trim();
+    const row = kind === 'calendars' ? calRow : cardRow;
+    row.on = on;
+    row.own = on;
+    row.status = on ? 'found' : '';
+    if (kind === 'calendars') {
+      accountForm.calDavUrl = on ? googleCalDavUrl(email) : '';
+      accountForm.calDavUsername = on ? email : '';
+      accountForm.calDavPassword = on ? token : '';
+    } else {
+      accountForm.cardDavUrl = on ? googleCardDavUrl(email) : '';
+      accountForm.cardDavUsername = on ? email : '';
+      accountForm.cardDavPassword = on ? token : '';
+    }
+  }
+
+  function toggleGoogleImport(kind: 'calendars' | 'contacts') {
+    setGoogleImport(kind, kind === 'calendars' ? !googleImportCalendars : !googleImportContacts);
+  }
+
+  async function signInWithGoogle() {
+    const forAccount = selectedAccountId;
+    googleSigningIn = true;
+    googleError = '';
+    try {
+      const token = await googleSignIn(accountForm.email || accountForm.incomingUsername);
+      if (selectedAccountId !== forAccount) return;
+      const hadCalendars = googleImportCalendars;
+      const hadContacts = googleImportContacts;
+      const first = !isGoogleToken(accountForm.incomingPassword);
+      accountForm.incomingPassword = token;
+      accountForm.smtpPassword = token;
+      // A first sign-in fills an empty calendar or contacts server; Google's own gets the new token; another server stays.
+      if (hadCalendars || (first && !accountForm.calDavUrl.trim())) setGoogleImport('calendars', true);
+      if (hadContacts || (first && !accountForm.cardDavUrl.trim())) setGoogleImport('contacts', true);
+    } catch (e) {
+      if (selectedAccountId === forAccount) googleError = e instanceof Error ? e.message : String(e);
+    } finally {
+      googleSigningIn = false;
+    }
+  }
+
+  function useAppPasswordInstead() {
+    accountForm.incomingPassword = '';
+    accountForm.smtpPassword = '';
+    if (googleImportCalendars) setGoogleImport('calendars', false);
+    if (googleImportContacts) setGoogleImport('contacts', false);
+  }
   let accountFormError = $state('');
   let autodiscoverTimer: ReturnType<typeof setTimeout> | null = null;
   let autodiscoverNonce = 0;
-  let addPhotoInput = $state<HTMLInputElement | undefined>();
   let editPhotoInput = $state<HTMLInputElement | undefined>();
 
   // DAV server form state (server addr + user list are pushed in via props)
-  let davBindAddr = $state('0.0.0.0:5232');
+  // Loopback by default: the server speaks plain HTTP with Basic auth.
+  let davBindAddr = $state('127.0.0.1:5232');
   let davNewEmail = $state('');
   let davNewPassword = $state('');
   let davNewAccountId = $state('');
@@ -258,8 +591,7 @@
 
   function saveFromHeader() {
     if (selectedTab === 'accounts') {
-      if (showAddForm) saveAdd();
-      else if (selectedAccount) saveAccount();
+      if (showAddForm || selectedAccount) saveAccount();
     } else if (selectedTab === 'sync-server') {
       saveLocalSync();
     }
@@ -270,7 +602,11 @@
   function selectAccount(account: Account) {
     selectedAccountId = account.id;
     showAddForm = false;
-    addFormError = '';
+    loadForm(account);
+  }
+
+  /** Fills the account form from a saved account, or empties it for a new one. */
+  function loadForm(account: Account | null) {
     accountFormError = '';
     autodiscoverState = 'idle';
     autodiscoverMessage = '';
@@ -278,41 +614,55 @@
       clearTimeout(autodiscoverTimer);
       autodiscoverTimer = null;
     }
+    autodiscoverNonce++;
     showIncomingPassword = false;
     showSmtpPassword = false;
     showCalDavPassword = false;
     showCardDavPassword = false;
-    const ss = account.serverSettings;
+    const ss = account?.serverSettings;
     lastPropagated = {};
-    const nameParts = account.name.split(' ');
+    serverCalendars = null;
+    calendarFetch = 'idle';
+    calendarFetchError = '';
+    const nameParts = (account?.name ?? '').split(' ');
+    const email = account?.email ?? '';
     accountForm = {
       firstName: nameParts[0] ?? '',
       lastName: nameParts.slice(1).join(' '),
-      alias: account.alias ?? '',
-      email: account.email,
-      initials: account.initials,
-      color: account.color,
+      alias: account?.alias ?? '',
+      email,
+      initials: account?.initials ?? '',
+      color: account?.color ?? '#0078d4',
       protocol: ss?.protocol ?? 'imap',
       incomingServer: ss?.incomingServer ?? '',
       incomingPort: ss?.incomingPort ?? (ss?.protocol === 'pop3' ? 995 : 993),
-      incomingUsername: ss?.incomingUsername ?? account.email,
+      incomingUsername: ss?.incomingUsername ?? email,
       incomingPassword: ss?.incomingPassword ?? '',
       incomingSecurity: ss?.incomingSecurity ?? 'ssl',
       smtpServer: ss?.smtpServer ?? '',
       smtpPort: ss?.smtpPort ?? 587,
-      smtpUsername: ss?.smtpUsername ?? account.email,
+      smtpUsername: ss?.smtpUsername ?? email,
       smtpPassword: ss?.smtpPassword ?? '',
       smtpSecurity: ss?.smtpSecurity ?? 'tls',
       syncIntervalMinutes: ss?.syncIntervalMinutes ?? 5,
-      calDavUrl: account.calDavSettings?.url ?? '',
-      calDavUsername: account.calDavSettings?.username ?? '',
-      calDavPassword: account.calDavSettings?.password ?? '',
-      cardDavUrl: account.cardDavSettings?.url ?? '',
-      cardDavUsername: account.cardDavSettings?.username ?? '',
-      cardDavPassword: account.cardDavSettings?.password ?? '',
-      signature: account.signature ?? '',
-      avatarUrl: account.avatarUrl ?? '',
+      calDavUrl: account?.calDavSettings?.url ?? '',
+      calDavUsername: account?.calDavSettings?.username ?? '',
+      calDavPassword: account?.calDavSettings?.password ?? '',
+      cardDavUrl: account?.cardDavSettings?.url ?? '',
+      cardDavUsername: account?.cardDavSettings?.username ?? '',
+      cardDavPassword: account?.cardDavSettings?.password ?? '',
+      signature: account?.signature ?? '',
+      avatarUrl: account?.avatarUrl ?? '',
     };
+    loadDavForm(account);
+    // An account saved without servers gets them filled from its address.
+    if (account && !ss?.incomingServer) queueAutoDiscover();
+  }
+
+  /** A new account's address: the servers are looked up from it, and empty usernames follow it. */
+  function onEmailInput() {
+    if (showAddForm) propagateField(accountForm.email, 'email', 'incomingUsername', 'smtpUsername');
+    queueAutoDiscover();
   }
 
   function buildAccountName(form: { firstName: string; lastName: string }): string {
@@ -336,13 +686,27 @@
   }
 
   async function saveAccount() {
-    if (!selectedAccount) return;
+    const adding = showAddForm;
+    const existing = adding ? null : selectedAccount;
+    if (!adding && !existing) return;
     if (requireAccount && !hasRequiredAccountDetails()) {
       accountFormError = t('settings.completeSettings');
       return;
     }
+    if (adding && (!buildAccountName(accountForm) || !accountForm.email.trim())) {
+      accountFormError = t('settings.nameEmailRequired');
+      return;
+    }
     if (accountForm.email.trim() && !isLikelyEmail(accountForm.email)) {
       accountFormError = t('settings.invalidEmail');
+      return;
+    }
+    const incomingProblem = addressProblem(accountForm.incomingServer, accountForm.incomingPort);
+    const outgoingProblem = addressProblem(accountForm.smtpServer, accountForm.smtpPort);
+    if (incomingProblem || outgoingProblem) {
+      accountFormError = incomingProblem
+        ? t('settings.incomingServerProblem', { problem: incomingProblem })
+        : t('settings.outgoingServerProblem', { problem: outgoingProblem });
       return;
     }
     accountFormError = '';
@@ -360,43 +724,85 @@
       smtpSecurity: accountForm.smtpSecurity,
       syncIntervalMinutes: accountForm.syncIntervalMinutes,
     };
-    const calDavSettings: CalDavSettings | undefined = accountForm.calDavUrl.trim() ? {
-      url: accountForm.calDavUrl,
-      username: accountForm.calDavUsername || accountForm.email,
-      password: accountForm.calDavPassword,
-    } : undefined;
-    const cardDavSettings: CardDavSettings | undefined = accountForm.cardDavUrl.trim() ? {
-      url: accountForm.cardDavUrl,
-      username: accountForm.cardDavUsername || accountForm.email,
-      password: accountForm.cardDavPassword,
-    } : undefined;
+    // A server switched off is stored empty, so its old settings stop syncing.
+    const cleared = () => ({ url: '', username: '', password: '' });
+    // The shared login is written into both, unless a row has a login of its own.
+    const calDavSettings: CalDavSettings | undefined = calRow.on && accountForm.calDavUrl.trim()
+      ? { url: accountForm.calDavUrl, ...davLogin('cal') }
+      : existing?.calDavSettings?.url ? cleared() : undefined;
+    const cardDavSettings: CardDavSettings | undefined = cardRow.on && accountForm.cardDavUrl.trim()
+      ? { url: accountForm.cardDavUrl, ...davLogin('card') }
+      : existing?.cardDavSettings?.url ? cleared() : undefined;
+    // Built before the login test: another account may be shown by the time it ends.
+    const fields = {
+      name: buildAccountName(accountForm),
+      alias: accountForm.alias || undefined,
+      email: accountForm.email,
+      initials: accountForm.initials,
+      color: accountForm.color,
+      avatarUrl: accountForm.avatarUrl || undefined,
+      signature: accountForm.signature,
+      serverSettings,
+      calDavSettings,
+      cardDavSettings,
+    };
+    const calendarChoice = serverCalendars;
+    // The form on screen: the account's, or the new-account form until it is created.
+    let shownId: string | null = existing?.id ?? null;
+    const stillShown = () => (shownId === null ? showAddForm : selectedAccountId === shownId);
+    // Test the login only when the server details changed, so saving a
+    // signature does not wait on the network.
+    const saved = existing?.serverSettings;
+    const serverChanged = !saved || (Object.keys(serverSettings) as (keyof MailServerSettings)[])
+      .some((k) => k !== 'syncIntervalMinutes' && saved[k] !== serverSettings[k]);
+    if (serverChanged) {
+      checkingServers = true;
+      try {
+        if (serverSettings.protocol === 'imap' && serverSettings.incomingServer.trim()) await testImapConnection(serverSettings);
+        if (serverSettings.smtpServer.trim()) await testSmtpConnection(serverSettings);
+      } catch (e) {
+        if (stillShown()) accountFormError = t('settings.saveFailed', { error: e instanceof Error ? e.message : String(e) });
+        return;
+      } finally {
+        checkingServers = false;
+      }
+    }
+    let account = existing;
+    if (!account) {
+      if (!stillShown()) return;
+      try {
+        account = await onAddAccount({
+          name: fields.name, email: fields.email, color: fields.color, avatarUrl: fields.avatarUrl,
+          initials: fields.initials.trim() || autoInitials(fields.name),
+        });
+      } catch (e) {
+        accountFormError = t('settings.saveFailed', { error: e instanceof Error ? e.message : String(e) });
+        return;
+      }
+      // The form stays as typed: it now belongs to the created account.
+      showAddForm = false;
+      selectedAccountId = account.id;
+      shownId = account.id;
+      fields.initials = fields.initials.trim() || account.initials;
+    }
     try {
-      await onUpdateAccount({
-        ...selectedAccount,
-        name: buildAccountName(accountForm),
-        alias: accountForm.alias || undefined,
-        email: accountForm.email,
-        initials: accountForm.initials,
-        color: accountForm.color,
-        avatarUrl: accountForm.avatarUrl || undefined,
-        signature: accountForm.signature,
-        serverSettings,
-        calDavSettings,
-        cardDavSettings,
-      });
+      await onUpdateAccount({ ...account, ...fields });
     } catch (e) {
       // Storing credentials can be refused outright (no OS secret store to hold
       // the encryption key). Reporting success here would leave the user
       // re-entering a server that never persisted.
-      accountFormError = t('settings.saveFailed', {
+      if (stillShown()) accountFormError = t('settings.saveFailed', {
         error: e instanceof Error ? e.message : String(e),
       });
       return;
     }
+    if (calendarChoice?.length) {
+      await setCalDavCalendarChoice(account.id, calendarChoice).catch((e) => console.error('Saving the calendar choice failed:', e));
+    }
     if (requireAccount) {
       await onCompleteRequiredSetup?.();
-    } else {
-      flashSaveSuccess();
+    } else if (stillShown()) {
+      flashSaveSuccess(existing ? undefined : t('settings.accountAdded'));
     }
   }
 
@@ -415,14 +821,30 @@
   function openAddForm() {
     selectedAccountId = null;
     showAddForm = true;
-    addForm = { firstName: '', lastName: '', email: '', initials: '', color: '#0078d4', avatarUrl: '' };
-    addFormError = '';
-    accountFormError = '';
+    loadForm(null);
+    fillNameFromWindows();
+  }
+
+  // The first account is usually the Windows user's own: fill its name from Windows.
+  function fillNameFromWindows() {
+    if (accounts.length > 0) return;
+    userDisplayName().then((full) => {
+      if (!full || !showAddForm || accountForm.firstName || accountForm.lastName) return;
+      [accountForm.firstName, accountForm.lastName] = splitDisplayName(full);
+      accountForm.initials = autoInitials(buildAccountName(accountForm));
+    }).catch(() => {});
+  }
+
+  /** "First Last" splits on the first space, "Last, First" on the comma. */
+  function splitDisplayName(full: string): [string, string] {
+    const comma = full.indexOf(',');
+    if (comma >= 0) return [full.slice(comma + 1).trim(), full.slice(0, comma).trim()];
+    const space = full.indexOf(' ');
+    return space < 0 ? [full, ''] : [full.slice(0, space), full.slice(space + 1).trim()];
   }
 
   function cancelAdd() {
     showAddForm = false;
-    addFormError = '';
     if (requireAccount && accounts.length === 0) {
       onClose();
       return;
@@ -430,47 +852,28 @@
     if (accounts.length > 0) selectAccount(accounts[0]);
   }
 
-  async function saveAdd() {
-    const addName = buildAccountName(addForm);
-    if (!addName || !addForm.email.trim()) {
-      addFormError = t('settings.nameEmailRequired');
-      return;
-    }
-    if (!isLikelyEmail(addForm.email)) {
-      addFormError = t('settings.invalidEmail');
-      return;
-    }
-    addFormError = '';
-    const initials = addForm.initials.trim() || autoInitials(addName);
-    const createdAccount = await onAddAccount({ name: addName, email: addForm.email, initials, color: addForm.color, avatarUrl: addForm.avatarUrl || undefined });
-    showAddForm = false;
-    selectAccount(createdAccount);
-    selectedTab = 'accounts';
-    flashSaveSuccess(t('settings.accountAdded'));
-  }
-
   function autoInitials(name: string): string {
     return name.split(' ').filter(Boolean).map(w => w[0]).join('').toUpperCase().slice(0, 2);
   }
 
-  function handleAddPhotoChange(e: Event) {
-    const input = e.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file || !file.type.startsWith('image/')) return;
-    const reader = new FileReader();
-    reader.onload = () => { addForm.avatarUrl = reader.result as string; };
-    reader.readAsDataURL(file);
-    input.value = '';
+  async function takeAccountPicture(file: File | null | undefined) {
+    if (!file) return;
+    const url = await pictureFromBlob(file);
+    if (url) accountForm.avatarUrl = url;
   }
 
   function handleEditPhotoChange(e: Event) {
     const input = e.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file || !file.type.startsWith('image/')) return;
-    const reader = new FileReader();
-    reader.onload = () => { accountForm.avatarUrl = reader.result as string; };
-    reader.readAsDataURL(file);
+    void takeAccountPicture(input.files?.[0]);
     input.value = '';
+  }
+
+  /** A picture pasted or dropped onto the account's circle. */
+  function handleAccountPictureTransfer(e: Event, data: DataTransfer | null) {
+    const file = pictureFile(data);
+    if (!file) return;
+    e.preventDefault();
+    void takeAccountPicture(file);
   }
 
   function defaultIncomingPort(protocol: 'imap' | 'pop3', security: 'ssl' | 'tls' | 'none') {
@@ -572,15 +975,20 @@
     return 'none';
   }
 
-  // Propagate a username value downward to fields that are empty or were previously
+  // Propagate a value downward to fields that are empty or were previously
   // auto-filled (i.e. still hold the same value — user hasn't customised them yet).
-  type UsernameField = 'smtpUsername' | 'calDavUsername' | 'cardDavUsername';
+  type FollowingField = 'smtpServer' | 'smtpPassword' | 'incomingUsername' | 'smtpUsername' | 'calDavUsername' | 'cardDavUsername';
+
+  /** SMTP server still empty or still following the typed IMAP server, so discovery may replace it. */
+  function smtpServerUnset(): boolean {
+    return !accountForm.smtpServer.trim() || accountForm.smtpServer === (lastPropagated.incomingServer ?? '');
+  }
 
   // Track the last value we propagated from each source so we can detect
   // whether a downstream field was manually edited or is still "following".
   let lastPropagated: Record<string, string> = {};
 
-  function propagateUsername(newVal: string, sourceKey: string, ...fields: UsernameField[]) {
+  function propagateField(newVal: string, sourceKey: string, ...fields: FollowingField[]) {
     const prev = lastPropagated[sourceKey] ?? '';
     for (const f of fields) {
       const cur = accountForm[f];
@@ -603,6 +1011,21 @@
   function hasValidPort(value: unknown): boolean {
     const n = Number(value);
     return Number.isFinite(n) && n > 0 && n <= 65535;
+  }
+
+  /** Host name, IPv4 or IPv6 address as typed into a server field. */
+  function isValidHost(value: string): boolean {
+    const host = value.trim();
+    if (host.includes(':')) return /^[0-9a-f:.]+$/i.test(host);
+    return host.length <= 253 && /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*\.?$/i.test(host);
+  }
+
+  /** What is wrong with a typed server address and port, or '' when nothing is (or nothing is typed). */
+  function addressProblem(server: string, port: unknown): string {
+    if (!server.trim()) return '';
+    if (!isValidHost(server)) return t('settings.invalidServerAddress');
+    if (!hasValidPort(port)) return t('settings.invalidPort');
+    return '';
   }
 
   function tryApplyKnownProviderDefaults(domainRaw: string): boolean {
@@ -630,7 +1053,7 @@
     }
     accountForm.incomingSecurity = hit.incomingSecurity;
 
-    if (!accountForm.smtpServer.trim()) {
+    if (smtpServerUnset()) {
       accountForm.smtpServer = hit.smtpHost;
     }
     if (!hasValidPort(accountForm.smtpPort)) {
@@ -690,8 +1113,13 @@
       }
     }
 
+    // Only settings files name their provider; the other sources report the domain.
+    if (incoming && cfg.displayName && ['mozilla-ispdb', 'autoconfig', 'wellknown-autoconfig'].includes(cfg.source)) {
+      discoveredProvider = { host: incoming.hostname.toLowerCase(), name: cfg.displayName };
+    }
+
     if (smtp) {
-      if (!accountForm.smtpServer.trim()) {
+      if (smtpServerUnset()) {
         accountForm.smtpServer = smtp.hostname;
         changed = true;
       }
@@ -746,7 +1174,13 @@
       }
 
       try {
-        const cfg = await discoverMailSettings(email);
+        const cfg = await discoverMailSettings(email).catch((err) => {
+          // A custom domain hosted elsewhere publishes no settings itself; the
+          // provider named by the typed server may (mail.runbox.com for a domain at Runbox).
+          const hostDomain = normalizeDomainFromServer(accountForm.incomingServer);
+          if (!hostDomain || email.toLowerCase().endsWith(`@${hostDomain}`)) throw err;
+          return discoverMailSettings(`${email.split('@')[0]}@${hostDomain}`);
+        });
         if (nonce !== autodiscoverNonce) return;
         if (cfg) {
           maybeApplyDiscoveredConfig(cfg, email);
@@ -781,7 +1215,9 @@
   });
 
   $effect(() => {
-    if (requireAccount && accounts.length === 0 && !showAddForm) {
+    // An added account is selected before it arrives back from the backend;
+    // reopening the add form then would wipe the setup's second step.
+    if (requireAccount && accounts.length === 0 && !showAddForm && !selectedAccountId) {
       openAddForm();
     }
   });
@@ -789,13 +1225,13 @@
   let settingsPanelEl = $state<HTMLDivElement | null>(null);
 
   type NavItem =
-    | { kind: 'tab'; tab: 'general' | 'sync-server' | 'ai' }
+    | { kind: 'tab'; tab: 'general' | 'mail' | 'calendar' | 'localisation' | 'sync-server' | 'ai' }
     | { kind: 'account'; accountId: string }
     | { kind: 'add-account' };
 
   let navOrder = $derived.by<NavItem[]>(() => {
     const items: NavItem[] = [];
-    if (!requireAccount) items.push({ kind: 'tab', tab: 'general' });
+    if (!requireAccount) items.push({ kind: 'tab', tab: 'general' }, { kind: 'tab', tab: 'mail' }, { kind: 'tab', tab: 'calendar' }, { kind: 'tab', tab: 'localisation' });
     for (const a of accounts) items.push({ kind: 'account', accountId: a.id });
     items.push({ kind: 'add-account' });
     if (!requireAccount) items.push({ kind: 'tab', tab: 'sync-server' });
@@ -804,7 +1240,7 @@
   });
 
   function navIndexOfCurrent(): number {
-    if (selectedTab === 'general') return navOrder.findIndex(i => i.kind === 'tab' && i.tab === 'general');
+    if (selectedTab === 'general' || selectedTab === 'mail' || selectedTab === 'calendar' || selectedTab === 'localisation') return navOrder.findIndex(i => i.kind === 'tab' && i.tab === selectedTab);
     if (selectedTab === 'sync-server') return navOrder.findIndex(i => i.kind === 'tab' && i.tab === 'sync-server');
     if (selectedTab === 'ai') return navOrder.findIndex(i => i.kind === 'tab' && i.tab === 'ai');
     if (showAddForm) return navOrder.findIndex(i => i.kind === 'add-account');
@@ -839,7 +1275,7 @@
       saveAiConfig();
       return;
     }
-    if (modCtrl && keyS && selectedTab !== 'general' && selectedTab !== 'ai') {
+    if (modCtrl && keyS && (selectedTab === 'accounts' || selectedTab === 'sync-server' || selectedTab === 'settings-sync')) {
       e.preventDefault();
       saveFromHeader();
       return;
@@ -888,10 +1324,12 @@
   }
 
   function formatBytes(n: number): string {
-    if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
-    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(0)} MB`;
-    if (n >= 1024) return `${(n / 1024).toFixed(0)} KB`;
-    return `${n} B`;
+    const num = (v: number, digits: number) =>
+      new Intl.NumberFormat(formatLocale(), { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(v);
+    if (n >= 1024 * 1024 * 1024) return `${num(n / (1024 * 1024 * 1024), 1)} GB`;
+    if (n >= 1024 * 1024) return `${num(n / (1024 * 1024), 0)} MB`;
+    if (n >= 1024) return `${num(n / 1024, 0)} KB`;
+    return `${num(n, 0)} B`;
   }
 
   function beginEditStorage() {
@@ -1053,7 +1491,7 @@
     draftModel: 'gpt-4o-mini',
     maxTokens: 1024,
     temperature: 0.2,
-    decisionBaseUrl: '',
+    decisionBaseUrl: DEFAULT_DECISION_BASE_URL,
     decisionApiKey: '',
     decisionModel: 'jev-latest',
   });
@@ -1063,6 +1501,8 @@
   let decisionTesting = $state(false);
   let decisionTestResult = $state<string | null>(null);
   let decisionTestError = $state<string | null>(null);
+  let decisionTestMissing = $state<string | null>(null);
+  let aiTestMissing = $state<string | null>(null);
   let aiHasKey = $state(false);
   let aiKeyDirty = $state(false);
   let showAiKey = $state(false);
@@ -1092,8 +1532,8 @@
       aiHasKey = cfg.hasKey;
       aiForm.apiKey = '';
       aiKeyDirty = false;
-      aiForm.decisionBaseUrl = cfg.decisionBaseUrl;
-      aiForm.decisionModel = cfg.decisionModel;
+      aiForm.decisionBaseUrl = cfg.decisionBaseUrl || DEFAULT_DECISION_BASE_URL;
+      aiForm.decisionModel = cfg.decisionModel || 'jev-latest';
       decisionHasKey = cfg.hasDecisionKey;
       aiForm.decisionApiKey = '';
       decisionKeyDirty = false;
@@ -1138,10 +1578,22 @@
     }
   }
 
+  /** What a test still needs, named, or null when nothing is missing. */
+  function missingFor(address: string, keyNeeded: boolean, model: string): string | null {
+    if (!address.trim()) return t('settings.aiMissingAddress');
+    if (keyNeeded) return t('settings.aiMissingKey');
+    if (!model.trim()) return t('settings.aiMissingModel');
+    return null;
+  }
+
   async function testAiConfig() {
-    aiTesting = true; aiTestResult = null; aiTestError = null;
+    aiTestResult = null; aiTestError = null;
+    aiTestMissing = missingFor(aiForm.baseUrl, false, aiForm.classifyModel);
+    if (aiTestMissing) return;
+    aiTesting = true;
     try {
-      aiTestResult = (await fireTestAiConfig(aiConfigInput())) || '(empty reply)';
+      await fireTestAiConfig(aiConfigInput());
+      aiTestResult = t('settings.aiTestOk', { model: aiForm.classifyModel.trim() });
     } catch (e) {
       aiTestError = String(e);
     } finally {
@@ -1150,13 +1602,28 @@
   }
 
   async function testDecisionConfig() {
-    decisionTesting = true; decisionTestResult = null; decisionTestError = null;
+    decisionTestResult = null; decisionTestError = null;
+    decisionTestMissing = missingFor(aiForm.decisionBaseUrl, !decisionHasKey && !aiForm.decisionApiKey, aiForm.decisionModel);
+    if (decisionTestMissing) return;
+    decisionTesting = true;
     try {
-      decisionTestResult = await fireTestDecisionConfig(aiConfigInput());
+      await fireTestDecisionConfig(aiConfigInput());
+      decisionTestResult = t('settings.aiTestOk', { model: aiForm.decisionModel.trim() });
     } catch (e) {
       decisionTestError = String(e);
     } finally {
       decisionTesting = false;
+    }
+  }
+
+  async function removeDecisionKey() {
+    try {
+      await invoke('remove_decision_key');
+      decisionHasKey = false;
+      aiForm.decisionApiKey = ''; decisionKeyDirty = false;
+      decisionTestResult = null;
+    } catch (e) {
+      aiSaveError = String(e);
     }
   }
 
@@ -1268,9 +1735,94 @@
     document.addEventListener('keydown', trapTab, true);
     return () => document.removeEventListener('keydown', trapTab, true);
   });
+  // ── Settings sync across PCs ──
+  let syncProfiles = $state<SyncProfile[]>([]);
+  let syncBusy = $state(false);
+  let syncError = $state('');
+  let syncNote = $state('');
+  let syncNew = $state({ name: '', passphrase: '', repeat: '', accountIds: [] as string[], carrier: '' });
+  let syncOpenPass = $state('');
+  let syncLookIn = $state('');
+  const syncFree = $derived(accounts.filter((a) => !syncProfiles.some((p) => p.accountIds.includes(a.id))));
+  const syncFileFilter = $derived([{ name: t('settingsSync.fileType'), extensions: ['smsync'] }]);
+
+  $effect(() => {
+    if (selectedTab === 'settings-sync') void listSyncProfiles().then((p) => { syncProfiles = p; }).catch(() => {});
+  });
+
+  function syncCarrierOptions(ids: string[]) {
+    return [{ value: '', label: t('settingsSync.carrierOff') }, ...accounts.filter((a) => ids.includes(a.id)).map((a) => ({ value: a.id, label: t('settingsSync.carrierVia', { account: a.email }) }))];
+  }
+
+  function syncStatus(p: SyncProfile): string {
+    if (p.lastError) return p.lastError;
+    if (!p.carrierAccountId) return t('settingsSync.autoOff');
+    if (!p.lastSync) return t('settingsSync.neverSynced');
+    const at = new Date(p.lastSync.replace(' ', 'T') + 'Z');
+    return t('settingsSync.lastSync', { time: `${formatShortDate(at)} ${formatTime(at)}` });
+  }
+
+  async function syncAction(work: () => Promise<void>) {
+    syncBusy = true;
+    syncError = '';
+    syncNote = '';
+    try {
+      await work();
+      syncProfiles = await listSyncProfiles();
+    } catch (e) {
+      syncError = e instanceof Error ? e.message : String(e);
+    } finally {
+      syncBusy = false;
+    }
+  }
+
+  function handleCreateSyncProfile() {
+    if (!syncNew.name.trim()) { syncError = t('settingsSync.nameMissing'); return; }
+    if (!syncNew.passphrase) { syncError = t('settingsSync.passphraseMissing'); return; }
+    if (syncNew.passphrase !== syncNew.repeat) { syncError = t('settingsSync.passphraseMismatch'); return; }
+    if (syncNew.accountIds.length === 0) { syncError = t('settingsSync.accountsMissing'); return; }
+    void syncAction(async () => {
+      await createSyncProfile(syncNew.name.trim(),syncNew.passphrase, syncNew.accountIds, syncNew.carrier);
+      syncNew = { name: '', passphrase: '', repeat: '', accountIds: [], carrier: '' };
+      await runSettingsSync();
+    });
+  }
+
+  function handleExportSyncProfile(p: SyncProfile) {
+    void syncAction(async () => {
+      const path = await dialogSave({ defaultPath: `${p.name || 'settings'}.smsync`, filters: syncFileFilter });
+      if (path) await exportSyncProfile(p.id, path);
+    });
+  }
+
+  // Another PC's settings replace what every view has loaded, so the window starts again.
+  function handleImportSyncFile() {
+    void syncAction(async () => {
+      const path = await dialogOpen({ multiple: false, directory: false, filters: syncFileFilter });
+      if (typeof path !== 'string') return;
+      await importSyncFile(path, syncOpenPass);
+      location.reload();
+    });
+  }
+
+  function handleDiscoverSyncProfiles() {
+    void syncAction(async () => {
+      const names = await discoverSyncProfiles(syncLookIn, syncOpenPass);
+      if (names.length === 0) { syncNote = t('settingsSync.noneOpened'); return; }
+      location.reload();
+    });
+  }
+
+  function handleSyncNow() {
+    void syncAction(async () => { if (await runSettingsSync()) location.reload(); });
+  }
+
+  // A press inside the panel released over the backdrop still fires click on
+  // the backdrop; only a press that starts there closes the dialogue.
+  let backdropPressed = false;
 </script>
 
-<div class="settings-overlay" onclick={onClose} role="presentation">
+<div class="settings-overlay" onmousedown={(e) => { backdropPressed = e.target === e.currentTarget; }} onclick={(e) => { if (backdropPressed && e.target === e.currentTarget) onClose(); }} role="presentation">
   <div class="settings-panel" bind:this={settingsPanelEl} onclick={(e) => e.stopPropagation()} onkeydown={handleSettingsKeydown} role="dialog" tabindex="-1">
     <!-- Left navigation -->
     <nav class="settings-nav">
@@ -1286,6 +1838,39 @@
             <path fill="currentColor" d="M12.012 2.25c.734.008 1.465.093 2.182.253a.75.75 0 0 1 .582.649l.17 1.527a1.384 1.384 0 0 0 1.927 1.116l1.4-.615a.75.75 0 0 1 .85.174a9.8 9.8 0 0 1 2.205 3.792a.75.75 0 0 1-.272.825l-1.241.916a1.38 1.38 0 0 0 0 2.226l1.243.915a.75.75 0 0 1 .272.826a9.8 9.8 0 0 1-2.204 3.792a.75.75 0 0 1-.849.175l-1.406-.617a1.38 1.38 0 0 0-1.926 1.114l-.17 1.526a.75.75 0 0 1-.571.647a9.5 9.5 0 0 1-4.406 0a.75.75 0 0 1-.572-.647l-.169-1.524a1.382 1.382 0 0 0-1.925-1.11l-1.406.616a.75.75 0 0 1-.85-.175a9.8 9.8 0 0 1-2.203-3.796a.75.75 0 0 1 .272-.826l1.243-.916a1.38 1.38 0 0 0 0-2.226l-1.243-.914a.75.75 0 0 1-.272-.826a9.8 9.8 0 0 1 2.205-3.792a.75.75 0 0 1 .85-.174l1.4.615a1.387 1.387 0 0 0 1.93-1.118l.17-1.526a.75.75 0 0 1 .583-.65q1.074-.238 2.201-.252m0 1.5a9 9 0 0 0-1.354.117l-.11.977A2.886 2.886 0 0 1 6.526 7.17l-.899-.394A8.3 8.3 0 0 0 4.28 9.092l.797.587a2.88 2.88 0 0 1 .001 4.643l-.799.588c.32.842.776 1.626 1.348 2.322l.905-.397a2.882 2.882 0 0 1 4.017 2.318l.109.984c.89.15 1.799.15 2.688 0l.11-.984a2.88 2.88 0 0 1 4.018-2.322l.904.396a8.3 8.3 0 0 0 1.348-2.318l-.798-.588a2.88 2.88 0 0 1-.001-4.643l.797-.587a8.3 8.3 0 0 0-1.348-2.317l-.897.393a2.884 2.884 0 0 1-4.023-2.324l-.109-.976a9 9 0 0 0-1.334-.117M12 8.25a3.75 3.75 0 1 1 0 7.5a3.75 3.75 0 0 1 0-7.5m0 1.5a2.25 2.25 0 1 0 0 4.5a2.25 2.25 0 0 0 0-4.5"/>
           </svg>
           {t('settings.general')}
+        </button>
+        <button
+          class="settings-nav-item"
+          class:selected={selectedTab === 'mail'}
+          tabindex="-1"
+          onclick={() => { selectedTab = 'mail'; }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3 7l9 6 9-6" />
+          </svg>
+          {t('settings.mail')}
+        </button>
+        <button
+          class="settings-nav-item"
+          class:selected={selectedTab === 'calendar'}
+          tabindex="-1"
+          onclick={() => { selectedTab = 'calendar'; }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="5" width="18" height="16" rx="2" /><path d="M3 10h18M8 3v4M16 3v4" />
+          </svg>
+          {t('calendar.calendarLabel')}
+        </button>
+        <button
+          class="settings-nav-item"
+          class:selected={selectedTab === 'localisation'}
+          tabindex="-1"
+          onclick={() => { selectedTab = 'localisation'; }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
+          </svg>
+          {t('settings.localisation')}
         </button>
       {/if}
       <button
@@ -1391,6 +1976,19 @@
           {t('settings.ai')}
         </button>
       {/if}
+      {#if !requireAccount}
+        <button
+          class="settings-nav-item"
+          class:selected={selectedTab === 'settings-sync'}
+          tabindex="-1"
+          onclick={() => { selectedTab = 'settings-sync'; }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9"/><polyline points="19 3 19 7.5 14.5 7.5"/><polyline points="5 21 5 16.5 9.5 16.5"/>
+          </svg>
+          {t('settingsSync.title')}
+        </button>
+      {/if}
     </nav>
 
     <!-- Right content -->
@@ -1399,10 +1997,18 @@
         <h3 class="settings-content-title">
           {#if selectedTab === 'general'}
             {t('settings.general')}
+          {:else if selectedTab === 'mail'}
+            {t('settings.mail')}
+          {:else if selectedTab === 'calendar'}
+            {t('calendar.calendarLabel')}
+          {:else if selectedTab === 'localisation'}
+            {t('settings.localisation')}
           {:else if selectedTab === 'sync-server'}
             {t('settings.localSyncServer')}
           {:else if selectedTab === 'ai'}
             {t('settings.ai')}
+          {:else if selectedTab === 'settings-sync'}
+            {t('settingsSync.title')}
           {:else if showAddForm}
             {t('settings.addAccount')}
           {:else if selectedAccount}
@@ -1484,8 +2090,205 @@
       </div>
 
       <div class="settings-content-body">
+        {#snippet regionalRow(key: 'dateFormat' | 'hour12' | 'firstDay' | 'firstWeek', label: string)}
+          <div class="form-row">
+            <span class="form-label">{label}</span>
+            <div class="regional-row">
+              <div class="form-select">
+                <Select
+                  value={regionalOverrides()[key] ?? COMPUTER}
+                  options={regionalLabels[key].options}
+                  ariaLabel={label}
+                  onchange={(v) => onRegionalChange(key, v)}
+                />
+              </div>
+              <span class="storage-hint">{t('settings.computerSetting', { value: regionalLabels[key].computer })}</span>
+            </div>
+          </div>
+        {/snippet}
         {#if selectedTab === 'general'}
           <div class="settings-tab-general">
+          <!-- ── Appearance (theme + accent color) ── -->
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.appearance')}</h4>
+            <div class="theme-picker">
+              <button
+                class="theme-option"
+                class:selected={theme === 'light'}
+                onclick={() => onChangeTheme('light')}
+              >
+                <div class="theme-preview light-preview">
+                  <div class="tp-sidebar"></div>
+                  <div class="tp-content">
+                    <div class="tp-line"></div>
+                    <div class="tp-line short"></div>
+                  </div>
+                </div>
+                <span class="theme-label">{t('settings.light')}</span>
+              </button>
+              <button
+                class="theme-option"
+                class:selected={theme === 'dark'}
+                onclick={() => onChangeTheme('dark')}
+              >
+                <div class="theme-preview dark-preview">
+                  <div class="tp-sidebar"></div>
+                  <div class="tp-content">
+                    <div class="tp-line"></div>
+                    <div class="tp-line short"></div>
+                  </div>
+                </div>
+                <span class="theme-label">{t('settings.dark')}</span>
+              </button>
+              <button
+                class="theme-option"
+                class:selected={theme === 'system'}
+                onclick={() => onChangeTheme('system')}
+              >
+                <div class="theme-preview system-preview">
+                  <div class="system-half-light">
+                    <div class="tp-sidebar"></div>
+                    <div class="tp-content">
+                      <div class="tp-line"></div>
+                      <div class="tp-line short"></div>
+                    </div>
+                  </div>
+                  <div class="system-half-dark">
+                    <div class="tp-content">
+                      <div class="tp-line"></div>
+                      <div class="tp-line short"></div>
+                    </div>
+                  </div>
+                </div>
+                <span class="theme-label">{t('settings.system')}</span>
+              </button>
+            </div>
+
+            <div class="settings-section-spacer"></div>
+            
+            <div class="accent-row">
+              <span class="form-label">{t('settings.colorTheme')}</span>
+              <button
+                type="button"
+                class="color-swatch-btn"
+                style="background: {accentSwatch(accentPreset(accentColor))}"
+                aria-label={t('settings.colorTheme')}
+                aria-haspopup="true"
+                aria-expanded={colorPickerOpen === 'accent'}
+                onclick={(e) => openColorPicker('accent', e, 3, 'below')}
+              ></button>
+              {#if colorPickerOpen === 'accent'}
+                <div class="color-picker-popup accent-popup" style="top:{colorPickerPos.top}px;left:{colorPickerPos.left}px">
+                  {#each ACCENT_PRESETS as c (c.id)}
+                    {@const label = t(`settings.${c.labelKey}`)}
+                    <button
+                      type="button"
+                      class="color-picker-cell"
+                      class:selected={accentColor === c.id}
+                      style="background: {accentSwatch(c)}"
+                      aria-label={label}
+                      data-tooltip={label}
+                      onclick={() => { onChangeAccentColor(c.id); colorPickerOpen = null; }}
+                    ></button>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          </section>
+
+          {#if appVersion}
+            <p class="app-version">{t('settings.version')} {appVersion}</p>
+          {/if}
+          </div>
+
+        {:else if selectedTab === 'mail'}
+          <div class="settings-tab-general">
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.mail')}</h4>
+            <div class="detail-form">
+              <div class="form-row toggle-row">
+                <button
+                  type="button"
+                  class="toggle-switch"
+                  class:on={mailView.threaded}
+                  aria-pressed={mailView.threaded}
+                  aria-label={t('settings.threadView')}
+                  onclick={() => setThreaded(!mailView.threaded)}
+                >
+                  <span class="toggle-knob"></span>
+                </button>
+                <span class="form-label toggle-label">{t('settings.threadView')}</span>
+              </div>
+              <div class="form-row">
+                <span class="form-label">{t('settings.conversationOrder')}</span>
+                <div class="form-select">
+                  <Select
+                    value={mailView.order}
+                    options={[
+                      { value: 'newestFirst', label: t('settings.newestAtTop') },
+                      { value: 'newestLast', label: t('settings.newestAtBottom') },
+                    ]}
+                    ariaLabel={t('settings.conversationOrder')}
+                    onchange={(v) => setConversationOrder(v as ConversationOrder)}
+                  />
+                </div>
+              </div>
+              <div class="form-row">
+                <span class="form-label">{t('sendDelay.delay')}</span>
+                <div class="form-select">
+                  <Select
+                    value={String(sendDelay.seconds ?? 0)}
+                    options={SEND_DELAY_CHOICES.map((s) => ({ value: String(s), label: s === 0 ? t('sendDelay.off') : t('sendDelay.seconds', { seconds: s }) }))}
+                    ariaLabel={t('sendDelay.delay')}
+                    onchange={(v) => setSendDelay(Number(v))}
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <CollapsibleSection title={t('settings.blockedTypes')} summary={t('settings.blockedTypesCount', { count: blockedTypes.list.length })}>
+            {#snippet actions()}
+              <button class="btn btn-secondary btn-sm" onclick={restoreBlockedTypes}>{t('settings.blockedTypesRestore')}</button>
+            {/snippet}
+            <div class="blocked-types">
+              {#each blockedTypes.list as ext (ext)}
+                <span class="blocked-type">.{ext}<button type="button" aria-label={t('common.remove')} title={t('common.remove')} onclick={() => removeBlockedType(ext)}>✕</button></span>
+              {/each}
+            </div>
+            <div class="add-row">
+              <input class="form-input" bind:value={newBlockedType} placeholder=".exe" aria-label={t('settings.blockedTypesAdd')}
+                onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addBlockedType(); } }} />
+              <button class="btn btn-primary btn-sm" onclick={addBlockedType} disabled={!newBlockedType.trim()}>{t('settings.blockedTypesAdd')}</button>
+            </div>
+          </CollapsibleSection>
+
+          <CollapsibleSection title={t('settings.remoteImages')} summary={t('settings.remoteImagesCount', { count: remoteImages.senders.length + remoteImages.domains.length })}>
+            <p class="dav-description">{t('settings.remoteImagesDesc')}</p>
+            <div class="detail-form">
+              {#if remoteImages.senders.length > 0 || remoteImages.domains.length > 0}
+                <div class="dav-users-list">
+                  {#each remoteImages.senders as sender (sender)}
+                    <div class="dav-user-row">
+                      <span class="dav-user-email">{sender}</span>
+                      <span class="dav-user-account">{t('settings.remoteImagesSender')}</span>
+                      <button class="btn btn-danger btn-sm" onclick={() => forgetSender(sender)}>{t('common.remove')}</button>
+                    </div>
+                  {/each}
+                  {#each remoteImages.domains as domain (domain)}
+                    <div class="dav-user-row">
+                      <span class="dav-user-email">{domain}</span>
+                      <span class="dav-user-account">{t('settings.remoteImagesDomain')}</span>
+                      <button class="btn btn-danger btn-sm" onclick={() => forgetDomain(domain)}>{t('common.remove')}</button>
+                    </div>
+                  {/each}
+                </div>
+              {:else}
+                <p class="dav-no-users">{t('settings.remoteImagesNone')}</p>
+              {/if}
+            </div>
+          </CollapsibleSection>
+
           <!-- ── Storage (top section) ── -->
           <section class="settings-section">
             <h4 class="section-title">{t('settings.storage')}</h4>
@@ -1593,95 +2396,47 @@
               {/if}
             {/if}
           </section>
+          </div>
 
-          <!-- ── Appearance (theme + accent color) ── -->
+        {:else if selectedTab === 'calendar'}
+          <div class="settings-tab-general">
           <section class="settings-section">
-            <h4 class="section-title">{t('settings.appearance')}</h4>
-            <div class="theme-picker">
-              <button
-                class="theme-option"
-                class:selected={theme === 'light'}
-                onclick={() => onChangeTheme('light')}
-              >
-                <div class="theme-preview light-preview">
-                  <div class="tp-sidebar"></div>
-                  <div class="tp-content">
-                    <div class="tp-line"></div>
-                    <div class="tp-line short"></div>
-                  </div>
-                </div>
-                <span class="theme-label">{t('settings.light')}</span>
-              </button>
-              <button
-                class="theme-option"
-                class:selected={theme === 'dark'}
-                onclick={() => onChangeTheme('dark')}
-              >
-                <div class="theme-preview dark-preview">
-                  <div class="tp-sidebar"></div>
-                  <div class="tp-content">
-                    <div class="tp-line"></div>
-                    <div class="tp-line short"></div>
-                  </div>
-                </div>
-                <span class="theme-label">{t('settings.dark')}</span>
-              </button>
-              <button
-                class="theme-option"
-                class:selected={theme === 'system'}
-                onclick={() => onChangeTheme('system')}
-              >
-                <div class="theme-preview system-preview">
-                  <div class="system-half-light">
-                    <div class="tp-sidebar"></div>
-                    <div class="tp-content">
-                      <div class="tp-line"></div>
-                      <div class="tp-line short"></div>
-                    </div>
-                  </div>
-                  <div class="system-half-dark">
-                    <div class="tp-content">
-                      <div class="tp-line"></div>
-                      <div class="tp-line short"></div>
-                    </div>
-                  </div>
-                </div>
-                <span class="theme-label">{t('settings.system')}</span>
-              </button>
-            </div>
-
-            <div class="settings-section-spacer"></div>
-            
-            <div class="accent-row">
-              <span class="form-label">{t('settings.colorTheme')}</span>
-              <button
-                type="button"
-                class="color-swatch-btn"
-                style="background: {accentSwatch(accentPreset(accentColor))}"
-                aria-label={t('settings.colorTheme')}
-                aria-haspopup="true"
-                aria-expanded={colorPickerOpen === 'accent'}
-                onclick={(e) => openColorPicker('accent', e, 3, 'below')}
-              ></button>
-              {#if colorPickerOpen === 'accent'}
-                <div class="color-picker-popup accent-popup" style="top:{colorPickerPos.top}px;left:{colorPickerPos.left}px">
-                  {#each ACCENT_PRESETS as c (c.id)}
-                    {@const label = t(`settings.${c.labelKey}`)}
-                    <button
-                      type="button"
-                      class="color-picker-cell"
-                      class:selected={accentColor === c.id}
-                      style="background: {accentSwatch(c)}"
-                      aria-label={label}
-                      data-tooltip={label}
-                      onclick={() => { onChangeAccentColor(c.id); colorPickerOpen = null; }}
-                    ></button>
-                  {/each}
-                </div>
-              {/if}
+            <h4 class="section-title">{t('settings.calendarView')}</h4>
+            <div class="detail-form">
+              {@render regionalRow('firstDay', t('settings.firstDayOfWeek'))}
+              {@render regionalRow('firstWeek', t('settings.firstWeekOfYear'))}
+              <div class="form-row toggle-row">
+                <button
+                  type="button"
+                  class="toggle-switch"
+                  class:on={regionalOverrides().showWeekNumbers}
+                  aria-pressed={regionalOverrides().showWeekNumbers}
+                  aria-label={t('settings.showWeekNumbers')}
+                  onclick={() => setRegionalOverride('showWeekNumbers', !regionalOverrides().showWeekNumbers)}
+                >
+                  <span class="toggle-knob"></span>
+                </button>
+                <span class="form-label toggle-label">{t('settings.showWeekNumbers')}</span>
+              </div>
+              <div class="form-row toggle-row">
+                <button
+                  type="button"
+                  class="toggle-switch"
+                  class:on={tasksInCalendar}
+                  aria-pressed={tasksInCalendar}
+                  aria-label={t('tasks.showInCalendar')}
+                  onclick={() => onTasksInCalendarChange(!tasksInCalendar)}
+                >
+                  <span class="toggle-knob"></span>
+                </button>
+                <span class="form-label toggle-label">{t('tasks.showInCalendar')}</span>
+              </div>
             </div>
           </section>
+          </div>
 
+        {:else if selectedTab === 'localisation'}
+          <div class="settings-tab-general">
           <!-- ── Language Section ── -->
           <section class="settings-section">
             <h4 class="section-title">{t('settings.language')}</h4>
@@ -1698,9 +2453,14 @@
             </div>
           </section>
 
-          {#if appVersion}
-            <p class="app-version">{t('settings.version')} {appVersion}</p>
-          {/if}
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.dateAndTime')}</h4>
+            <div class="detail-form">
+              {@render regionalRow('dateFormat', t('settings.dateFormat'))}
+              {@render regionalRow('hour12', t('settings.timeFormat'))}
+            </div>
+          </section>
+
           </div>
 
         {:else if selectedTab === 'sync-server'}
@@ -1719,7 +2479,7 @@
               {#if !davServerAddr}
                 <label class="form-row">
                   <span class="form-label">{t('settings.bindAddress')}</span>
-                  <input autocomplete="off" class="form-input" type="text" bind:value={davBindAddr} placeholder="0.0.0.0:5232" />
+                  <input autocomplete="off" class="form-input" type="text" bind:value={davBindAddr} placeholder="127.0.0.1:5232" />
                 </label>
               {/if}
 
@@ -1787,6 +2547,113 @@
             </div>
           </section>
 
+        {:else if selectedTab === 'settings-sync'}
+          <section class="settings-section">
+            <h4 class="section-title">{t('settingsSync.profiles')}</h4>
+            <p class="dav-description">{t('settingsSync.description')}</p>
+            <div class="detail-form">
+              {#if syncProfiles.length === 0}
+                <p class="dav-no-users">{t('settingsSync.noProfiles')}</p>
+              {/if}
+              {#each syncProfiles as p (p.id)}
+                <div class="sync-profile">
+                  <div class="dav-user-row">
+                    <span class="dav-user-email">{p.name}</span>
+                    <span class="dav-user-account">{syncStatus(p)}</span>
+                    <button class="btn btn-secondary btn-sm" disabled={syncBusy} onclick={() => handleExportSyncProfile(p)}>{t('settingsSync.export')}</button>
+                    <button class="btn btn-danger btn-sm" disabled={syncBusy} onclick={() => syncAction(() => forgetSyncProfile(p.id))}>{t('settingsSync.forget')}</button>
+                  </div>
+                  <span class="dav-description">{accounts.filter((a) => p.accountIds.includes(a.id)).map((a) => a.email).join(', ')}</span>
+                  <label class="form-row">
+                    <span class="form-label">{t('settingsSync.carrier')}</span>
+                    <div class="form-select">
+                      <Select value={p.carrierAccountId} options={syncCarrierOptions(p.accountIds)} onchange={(v) => syncAction(() => setSyncCarrier(p.id, String(v)))} />
+                    </div>
+                  </label>
+                  {#if syncFree.length > 0}
+                    <label class="form-row">
+                      <span class="form-label">{t('settingsSync.addAccount')}</span>
+                      <div class="form-select">
+                        <Select value="" placeholder={t('settingsSync.addAccount')} options={syncFree.map((a) => ({ value: a.id, label: a.email }))} onchange={(v) => { if (v) void syncAction(() => addAccountToSyncProfile(p.id, String(v))); }} />
+                      </div>
+                    </label>
+                  {/if}
+                </div>
+              {/each}
+              {#if syncProfiles.some((p) => p.carrierAccountId)}
+                <div><button class="btn btn-secondary btn-sm" disabled={syncBusy} onclick={handleSyncNow}>{t('settingsSync.syncNow')}</button></div>
+              {/if}
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h4 class="section-title">{t('settingsSync.newProfile')}</h4>
+            <div class="detail-form">
+              <label class="form-row">
+                <span class="form-label">{t('settingsSync.name')}</span>
+                <input autocomplete="off" class="form-input" type="text" bind:value={syncNew.name} />
+              </label>
+              <label class="form-row">
+                <span class="form-label">{t('settingsSync.passphrase')}</span>
+                <input autocomplete="new-password" class="form-input" type="password" bind:value={syncNew.passphrase} />
+              </label>
+              <label class="form-row">
+                <span class="form-label">{t('settingsSync.passphraseRepeat')}</span>
+                <input autocomplete="new-password" class="form-input" type="password" bind:value={syncNew.repeat} />
+              </label>
+              <p class="dav-description">{t('settingsSync.passphraseHint')}</p>
+              <span class="form-label">{t('settingsSync.accounts')}</span>
+              {#each syncFree as a (a.id)}
+                <div class="form-row toggle-row">
+                  <button type="button" class="toggle-switch" class:on={syncNew.accountIds.includes(a.id)} aria-pressed={syncNew.accountIds.includes(a.id)} aria-label={a.email}
+                    onclick={() => {
+                      const wasEmpty = syncNew.accountIds.length === 0;
+                      syncNew.accountIds = syncNew.accountIds.includes(a.id) ? syncNew.accountIds.filter((x) => x !== a.id) : [...syncNew.accountIds, a.id];
+                      if (wasEmpty) syncNew.carrier = a.id;
+                      else if (syncNew.carrier === a.id && !syncNew.accountIds.includes(a.id)) syncNew.carrier = syncNew.accountIds[0] ?? '';
+                    }}>
+                    <span class="toggle-knob"></span>
+                  </button>
+                  <span class="form-label toggle-label">{a.email}</span>
+                </div>
+              {/each}
+              <label class="form-row">
+                <span class="form-label">{t('settingsSync.carrier')}</span>
+                <div class="form-select">
+                  <Select bind:value={syncNew.carrier} options={syncCarrierOptions(syncNew.accountIds)} />
+                </div>
+              </label>
+              <div>
+                <button class="btn btn-primary btn-sm" onclick={handleCreateSyncProfile}
+                  disabled={syncBusy}>{t('settingsSync.create')}</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h4 class="section-title">{t('settingsSync.open')}</h4>
+            <p class="dav-description">{t('settingsSync.openHint')}</p>
+            <div class="detail-form">
+              <label class="form-row">
+                <span class="form-label">{t('settingsSync.passphrase')}</span>
+                <input autocomplete="off" class="form-input" type="password" bind:value={syncOpenPass} />
+              </label>
+              <label class="form-row">
+                <span class="form-label">{t('settingsSync.lookIn')}</span>
+                <div class="form-select">
+                  <Select bind:value={syncLookIn} placeholder={t('settingsSync.lookIn')} options={accounts.map((a) => ({ value: a.id, label: a.email }))} />
+                </div>
+              </label>
+              <div class="form-row-inline">
+                <button class="btn btn-primary btn-sm" disabled={syncBusy || !syncOpenPass || !syncLookIn} onclick={handleDiscoverSyncProfiles}>{t('settingsSync.look')}</button>
+                <button class="btn btn-secondary btn-sm" disabled={syncBusy} onclick={handleImportSyncFile}>{t('settingsSync.importFile')}</button>
+              </div>
+            </div>
+          </section>
+          {#if syncBusy}<div class="autodiscover-note">{t('settingsSync.working')}</div>{/if}
+          {#if syncNote}<div class="autodiscover-note">{syncNote}</div>{/if}
+          {#if syncError}<div class="autodiscover-note error" role="alert">{syncError}</div>{/if}
+
         {:else if selectedTab === 'ai'}
           <!-- ── AI / Agent ── -->
           <section class="settings-section">
@@ -1808,7 +2675,7 @@
             <div class="detail-form">
               <label class="form-row">
                 <span class="form-label">{t('settings.aiBaseUrl')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.baseUrl} placeholder="https://api.openai.com/v1" />
+                <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.baseUrl} />
               </label>
               <label class="form-row">
                 <span class="form-label">{t('settings.aiApiKey')} {#if aiHasKey && !aiKeyDirty}<span class="dav-user-account">{t('settings.aiKeyStored')}</span>{/if}</span>
@@ -1830,11 +2697,11 @@
               <div class="form-row-inline">
                 <label class="form-row" style="flex:1">
                   <span class="form-label">{t('settings.aiClassifyModel')}</span>
-                  <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.classifyModel} placeholder="gpt-4o-mini" />
+                  <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.classifyModel} />
                 </label>
                 <label class="form-row" style="flex:1">
                   <span class="form-label">{t('settings.aiDraftModel')}</span>
-                  <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.draftModel} placeholder="gpt-4o-mini" />
+                  <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.draftModel} />
                 </label>
               </div>
               <div class="form-row-inline">
@@ -1847,10 +2714,11 @@
                   <input autocomplete="off" class="form-input port-input" type="number" step="0.1" min="0" max="2" bind:value={aiForm.temperature} />
                 </label>
               </div>
+              {#if aiTestMissing}<div class="autodiscover-note error">{aiTestMissing}</div>{/if}
               {#if aiTestError}<div class="autodiscover-note error">{t('settings.aiTestFailed')} {aiTestError}</div>{/if}
-              {#if aiTestResult}<div class="autodiscover-note">{t('settings.aiTestReply')} {aiTestResult}</div>{/if}
+              {#if aiTestResult}<div class="autodiscover-note">{aiTestResult}</div>{/if}
               <div class="form-actions">
-                <button class="btn btn-secondary btn-sm" onclick={testAiConfig} disabled={aiTesting || !aiForm.baseUrl.trim()}>{aiTesting ? t('settings.aiTesting') : t('settings.aiTest')}</button>
+                <button class="btn btn-secondary btn-sm" onclick={testAiConfig} disabled={aiTesting}>{aiTesting ? t('settings.aiTesting') : t('settings.aiTest')}</button>
               </div>
             </div>
           </section>
@@ -1861,7 +2729,7 @@
             <div class="detail-form">
               <label class="form-row">
                 <span class="form-label">{t('settings.aiBaseUrl')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.decisionBaseUrl} placeholder="https://api.typesafe.ai/v1" />
+                <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.decisionBaseUrl} />
               </label>
               <label class="form-row">
                 <span class="form-label">{t('settings.aiApiKey')} {#if decisionHasKey && !decisionKeyDirty}<span class="dav-user-account">{t('settings.aiKeyStored')}</span>{/if}</span>
@@ -1880,14 +2748,18 @@
                   </button>
                 </div>
               </label>
+              {#if decisionHasKey && !decisionKeyDirty}
+                <div class="form-row-inline"><button type="button" class="btn btn-secondary btn-sm" onclick={removeDecisionKey}>{t('settings.aiRemoveKey')}</button></div>
+              {/if}
               <label class="form-row">
                 <span class="form-label">{t('settings.aiDecisionModel')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.decisionModel} placeholder="jev-latest" />
+                <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.decisionModel} />
               </label>
+              {#if decisionTestMissing}<div class="autodiscover-note error">{decisionTestMissing}</div>{/if}
               {#if decisionTestError}<div class="autodiscover-note error">{t('settings.aiTestFailed')} {decisionTestError}</div>{/if}
-              {#if decisionTestResult}<div class="autodiscover-note">{t('settings.aiTestReply')} {decisionTestResult}</div>{/if}
+              {#if decisionTestResult}<div class="autodiscover-note">{decisionTestResult}</div>{/if}
               <div class="form-actions">
-                <button class="btn btn-secondary btn-sm" onclick={testDecisionConfig} disabled={decisionTesting || !aiForm.decisionBaseUrl.trim()}>{decisionTesting ? t('settings.aiTesting') : t('settings.aiTest')}</button>
+                <button class="btn btn-secondary btn-sm" onclick={testDecisionConfig} disabled={decisionTesting}>{decisionTesting ? t('settings.aiTesting') : t('settings.aiTest')}</button>
               </div>
 
               <p class="dav-description" style="margin-top:8px"><strong>{t('settings.aiPrivacyLabel')}</strong> {t('settings.aiPrivacyBody')}</p>
@@ -1954,108 +2826,30 @@
             </div>
           </section>
 
-        {:else if showAddForm}
-          <!-- ── Add Account Form ── -->
-          <section class="settings-section">
-            <h4 class="section-title">{t('settings.newAccount')}</h4>
-            {#if requireAccount}
-              <p class="setup-note">{t('settings.setupNote')}</p>
-            {/if}
-            <div class="detail-form">
-              <!-- Avatar picker -->
-              <input autocomplete="off" type="file" accept="image/*" class="acct-photo-file-input" bind:this={addPhotoInput} onchange={handleAddPhotoChange} />
-              <div class="acct-photo-picker">
-                <button type="button" class="acct-photo-avatar"
-                  onclick={() => addForm.avatarUrl ? addForm.avatarUrl = '' : addPhotoInput?.click()}
-                  data-tooltip-position="right"
-                  data-tooltip={addForm.avatarUrl ? t('common.remove') : t('settings.addPhoto')}
-                  aria-label={addForm.avatarUrl ? t('common.remove') : t('settings.addPhoto')}>
-                  {#if addForm.avatarUrl}
-                    <img class="acct-photo-img" src={addForm.avatarUrl} alt="Account avatar" />
-                  {:else}
-                    <span class="acct-photo-initials" style="background: {addForm.color}">{addForm.initials || autoInitials(buildAccountName(addForm)) || ''}</span>
-                  {/if}
-                  <span class="acct-photo-overlay">
-                    {#if addForm.avatarUrl}
-                      <svg width="20" height="20" viewBox="0 0 24 24">
-                        <path fill="currentColor" d="M3.28 2.22a.75.75 0 1 0-1.06 1.06l1.915 1.916A3.25 3.25 0 0 0 2 8.25v9.5A3.25 3.25 0 0 0 5.25 21h13.5a3.2 3.2 0 0 0 1.024-.165l.945.945a.75.75 0 0 0 1.061-1.06zM18.44 19.5H5.25a1.75 1.75 0 0 1-1.75-1.75v-9.5c0-.966.784-1.75 1.75-1.75h.19l3.11 3.11a4.5 4.5 0 0 0 6.34 6.34zm-8.822-8.822l4.205 4.205a3 3 0 0 1-4.206-4.206m1.628-2.615l1.54 1.541a3 3 0 0 1 2.111 2.11l1.54 1.541a4.5 4.5 0 0 0-5.192-5.192m9.255.187v9.068l1.364 1.365q.135-.446.136-.933v-9.5A3.25 3.25 0 0 0 18.75 5h-2.07l-.815-1.387a2.25 2.25 0 0 0-1.94-1.11h-3.803a2.25 2.25 0 0 0-1.917 1.073l-.55.896l1.09 1.091l.738-1.202l.065-.09a.75.75 0 0 1 .574-.268h3.803a.75.75 0 0 1 .646.37l1.032 1.757a.75.75 0 0 0 .647.37h2.5c.966 0 1.75.784 1.75 1.75" />
-                      </svg>
-                    {:else}
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/>
-                      </svg>
-                    {/if}
-                  </span>
-                </button>
-              </div>
-
-              <div class="form-row-inline">
-                <label class="form-row" style="flex:1">
-                  <span class="form-label">{t('settings.firstName')}</span>
-                  <input autocomplete="off" class="form-input" type="text" bind:value={addForm.firstName} placeholder="John" oninput={() => addForm.initials = autoInitials(buildAccountName(addForm))} />
-                </label>
-                <label class="form-row" style="flex:1">
-                  <span class="form-label">{t('settings.lastName')}</span>
-                  <input autocomplete="off" class="form-input" type="text" bind:value={addForm.lastName} placeholder="Doe" oninput={() => addForm.initials = autoInitials(buildAccountName(addForm))} />
-                </label>
-              </div>
-              <label class="form-row">
-                <span class="form-label">{t('settings.email')}</span>
-                <input autocomplete="off" class="form-input" type="email" bind:value={addForm.email} placeholder="john@example.com" />
-              </label>
-              <div class="form-row-inline">
-                <label class="form-row" style="flex:1">
-                  <span class="form-label">{t('settings.initials')}</span>
-                  <input autocomplete="off" class="form-input" type="text" bind:value={addForm.initials} maxlength="2" placeholder="JD" />
-                </label>
-                <div class="form-row" style="position:relative;">
-                  <span class="form-label">{t('settings.color')}</span>
-                  <button
-                    type="button"
-                    class="color-swatch-btn"
-                    aria-label="{t('settings.color')}"
-                    style="background:{addForm.color}"
-                    onclick={(e) => openColorPicker('add', e)}
-                  ></button>
-                  {#if colorPickerOpen === 'add'}
-                    <div class="color-picker-popup" style="top:{colorPickerPos.top}px;left:{colorPickerPos.left}px">
-                      {#each AVATAR_PALETTE as hex}
-                        <button
-                          type="button"
-                          class="color-picker-cell"
-                          class:selected={addForm.color === hex}
-                          style="background:{hex}"
-                          aria-label="{hex}"
-                          onclick={() => { addForm.color = hex; colorPickerOpen = null; }}
-                        ></button>
-                      {/each}
-                    </div>
-                  {/if}
-                </div>
-              </div>
-              {#if addFormError}
-                <div class="autodiscover-note error">{addFormError}</div>
-              {/if}
-              <div class="form-actions">
-                <button class="btn btn-secondary" onclick={cancelAdd}>{requireAccount ? t('settings.cancelAndExit') : t('common.cancel')}</button>
-              </div>
-            </div>
-          </section>
-
-        {:else if selectedAccount}
-          <!-- ── Account Detail ── -->
+        {:else if selectedAccount || showAddForm}
+          <!-- ── Account Detail: a new account shows the same form, every tab at once ── -->
           {#if requireAccount}
             <section class="settings-section">
-              <p class="setup-note">{t('settings.setupFinishNote')}</p>
+              <p class="setup-note">{t('settings.setupNote')}</p>
             </section>
           {/if}
 
+          <div class="account-tabs" role="tablist" aria-label={t('settings.accounts')}>
+            {#each ACCOUNT_TABS as tab (tab.id)}
+              <button type="button" role="tab" class="account-tab" class:selected={accountTab === tab.id}
+                aria-selected={accountTab === tab.id} tabindex={accountTab === tab.id ? 0 : -1}
+                onclick={() => (accountTab = tab.id)} onkeydown={accountTabKeydown}>{t(tab.label)}</button>
+            {/each}
+          </div>
+
+          {#if accountTab === 'mail'}
           <!-- General -->
           <section class="settings-section">
             <div class="detail-form">
               <!-- Avatar picker -->
-              <input autocomplete="off" type="file" accept="image/*" class="acct-photo-file-input" bind:this={editPhotoInput} onchange={handleEditPhotoChange} />
-              <div class="acct-photo-picker">
+              <input autocomplete="off" type="file" accept={PICTURE_ACCEPT} class="acct-photo-file-input" bind:this={editPhotoInput} onchange={handleEditPhotoChange} />
+              <div class="acct-photo-picker" role="group" ondragover={(e) => e.preventDefault()}
+                ondrop={(e) => handleAccountPictureTransfer(e, e.dataTransfer)} onpaste={(e) => handleAccountPictureTransfer(e, e.clipboardData)}>
                 <button type="button" class="acct-photo-avatar"
                   onclick={() => accountForm.avatarUrl ? accountForm.avatarUrl = '' : editPhotoInput?.click()}
                   data-tooltip-position="right"
@@ -2096,7 +2890,7 @@
               </label>
               <label class="form-row">
                 <span class="form-label">{t('settings.emailAddress')}</span>
-                <input autocomplete="off" class="form-input" type="email" bind:value={accountForm.email} oninput={queueAutoDiscover} />
+                <input autocomplete="off" class="form-input" type="email" bind:value={accountForm.email} oninput={onEmailInput} />
               </label>
               <div class="form-row-inline">
                 <label class="form-row" style="flex:1">
@@ -2132,6 +2926,11 @@
                 <span class="form-label">{t('settings.signature')}</span>
                 <textarea autocomplete="off" class="form-input signature-input" bind:value={accountForm.signature} placeholder={t('settings.signaturePlaceholder')}></textarea>
               </div>
+              {#if showAddForm}
+                <div class="form-actions">
+                  <button class="btn btn-secondary" onclick={cancelAdd}>{requireAccount ? t('settings.cancelAndExit') : t('common.cancel')}</button>
+                </div>
+              {/if}
             </div>
           </section>
 
@@ -2142,12 +2941,14 @@
           <section class="settings-section">
             <h4 class="section-title">{t('settings.mailbox')}</h4>
             <p class="dav-description">{t('settings.isMailboxDesc')}</p>
+            {#if !selectedAccount}<p class="dav-description">{t('settings.afterSaveNote')}</p>{/if}
             <div class="detail-form">
               <div class="form-row toggle-row">
                 <button
                   type="button"
                   class="toggle-switch"
                   class:on={isMailboxEnabled}
+                  disabled={!selectedAccount}
                   aria-pressed={isMailboxEnabled}
                   aria-label={t('settings.isMailbox')}
                   onclick={() => selectedAccountId && toggleIsMailbox(selectedAccountId, !isMailboxEnabled)}
@@ -2169,6 +2970,9 @@
           <!-- Incoming Mail Server -->
           <section class="settings-section">
             <h4 class="section-title">{t('settings.incomingMailServer')}</h4>
+            {#if detectedProvider}
+              <div class="autodiscover-note">{t('settings.providerDetected', { name: detectedProvider })}</div>
+            {/if}
             {#if loginSiblings.length > 0}
               <p class="dav-description">
                 {t('settings.sharedLoginWarning', { count: loginSiblings.length })}
@@ -2183,7 +2987,7 @@
               </label>
               <label class="form-row">
                 <span class="form-label">{t('settings.server')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.incomingServer} oninput={queueAutoDiscover} placeholder={accountForm.protocol === 'imap' ? 'imap.example.com' : 'pop.example.com'} />
+                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.incomingServer} oninput={() => { propagateField(accountForm.incomingServer, 'incomingServer', 'smtpServer'); queueAutoDiscover(); }} placeholder={accountForm.protocol === 'imap' ? 'imap.example.com' : 'pop.example.com'} />
               </label>
               <div class="form-row-inline">
                 <label class="form-row" style="flex:1">
@@ -2197,22 +3001,28 @@
                   </div>
                 </label>
               </div>
+              {#if addressProblem(accountForm.incomingServer, accountForm.incomingPort)}
+                <div class="autodiscover-note error" role="alert">{addressProblem(accountForm.incomingServer, accountForm.incomingPort)}</div>
+              {/if}
+              {#if accountForm.incomingSecurity === 'none'}
+                <div class="autodiscover-note error" role="alert">{t('settings.unencryptedWarning')}</div>
+              {/if}
               <label class="form-row">
                 <span class="form-label">{t('settings.username')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.incomingUsername} oninput={() => { queueAutoDiscover(); propagateUsername(accountForm.incomingUsername, 'imap', 'smtpUsername', 'calDavUsername', 'cardDavUsername'); }} />
+                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.incomingUsername} oninput={() => { queueAutoDiscover(); propagateField(accountForm.incomingUsername, 'imap', 'smtpUsername', 'calDavUsername', 'cardDavUsername'); }} />
               </label>
               {#if autodiscoverState !== 'idle'}
                 <div class="autodiscover-note" class:error={autodiscoverState === 'error'}>
                   {autodiscoverMessage}
                 </div>
               {/if}
-              <label class="form-row">
+              <label class="form-row" style:display={hidesToken(accountForm.incomingPassword, accountForm.incomingServer) ? 'none' : null}>
                 <span class="form-label">{t('settings.password')}</span>
                 <div class="password-wrapper">
                   {#if showIncomingPassword}
-                    <input autocomplete="off" class="form-input password-input" type="text" bind:value={accountForm.incomingPassword} />
+                    <input autocomplete="off" class="form-input password-input" type="text" bind:value={accountForm.incomingPassword} oninput={() => propagateField(accountForm.incomingPassword, 'incomingPassword', 'smtpPassword')} />
                   {:else}
-                    <input autocomplete="off" class="form-input password-input" type="password" bind:value={accountForm.incomingPassword} />
+                    <input autocomplete="off" class="form-input password-input" type="password" bind:value={accountForm.incomingPassword} oninput={() => propagateField(accountForm.incomingPassword, 'incomingPassword', 'smtpPassword')} />
                   {/if}
                   <button 
                     class="password-toggle" 
@@ -2232,6 +3042,29 @@
                   </button>
                 </div>
               </label>
+              {#if /(^|\.)gmail\.com$/i.test(accountForm.incomingServer.trim())}
+                {#if isGoogleToken(accountForm.incomingPassword)}
+                  <div class="autodiscover-note">{t('settings.googleSignedIn')}</div>
+                  <div>
+                    <button class="btn btn-secondary btn-sm" onclick={useAppPasswordInstead}>{t('settings.googleUseAppPassword')}</button>
+                  </div>
+                {:else}
+                  <div class="autodiscover-note">
+                    {t('settings.gmailAppPassword')}
+                    <a href={GMAIL_APP_PASSWORD_HELP} onclick={(e) => { e.preventDefault(); shellOpen(GMAIL_APP_PASSWORD_HELP).catch(() => window.open(GMAIL_APP_PASSWORD_HELP, '_blank', 'noopener,noreferrer')); }}>{t('settings.gmailAppPasswordLink')}</a>
+                  </div>
+                  {#if googleAvailable}
+                    <div>
+                      <button class="btn btn-secondary btn-sm" onclick={signInWithGoogle} disabled={googleSigningIn}>
+                        {googleSigningIn ? t('settings.googleSigningIn') : t('settings.googleSignIn')}
+                      </button>
+                    </div>
+                  {/if}
+                  {#if googleError}
+                    <div class="autodiscover-note error" role="alert">{googleError}</div>
+                  {/if}
+                {/if}
+              {/if}
               <label class="form-row">
                 <span class="form-label">{t('settings.syncInterval')}</span>
                 <div class="form-select">
@@ -2241,17 +3074,40 @@
             </div>
           </section>
 
+          {#if folderChoices && selectedAccount && accountForm.protocol === 'imap'}
+            {@const accountId = selectedAccount.id}
+            <section class="settings-section">
+              <h4 class="section-title">{t('settings.standardFolders')}</h4>
+              <div class="detail-form">
+                {#each STANDARD_ROLES as role (role)}
+                  <label class="form-row">
+                    <span class="form-label">{t(`folders.${role}`)}</span>
+                    <div class="form-select">
+                      <Select
+                        value={chosenFolder(role)}
+                        options={standardFolderOptions(role)}
+                        ariaLabel={t(`folders.${role}`)}
+                        onchange={(v) => chooseStandardFolder(accountId, role, v)}
+                      />
+                    </div>
+                  </label>
+                {/each}
+              </div>
+            </section>
+          {/if}
+
           <!-- Offline download toggle (per-account; requires app-wide storage quota) -->
           <section class="settings-section">
             <h4 class="section-title">{t('settings.offlineDownload')}</h4>
             <p class="dav-description">{t('settings.offlineDownloadDesc')}</p>
+            {#if !selectedAccount}<p class="dav-description">{t('settings.afterSaveNote')}</p>{/if}
             <div class="detail-form">
               <div class="form-row toggle-row">
                 <button
                   type="button"
                   class="toggle-switch"
                   class:on={offlineDownloadEnabled}
-                  disabled={offlineDownloadDisabled}
+                  disabled={offlineDownloadDisabled || !selectedAccount}
                   aria-pressed={offlineDownloadEnabled}
                   aria-label={t('settings.offlineDownload')}
                   onclick={() => selectedAccountId && toggleOfflineDownload(selectedAccountId, !offlineDownloadEnabled)}
@@ -2286,11 +3142,17 @@
                   </div>
                 </label>
               </div>
+              {#if addressProblem(accountForm.smtpServer, accountForm.smtpPort)}
+                <div class="autodiscover-note error" role="alert">{addressProblem(accountForm.smtpServer, accountForm.smtpPort)}</div>
+              {/if}
+              {#if accountForm.smtpSecurity === 'none'}
+                <div class="autodiscover-note error" role="alert">{t('settings.unencryptedWarning')}</div>
+              {/if}
               <label class="form-row">
                 <span class="form-label">{t('settings.username')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.smtpUsername} oninput={() => propagateUsername(accountForm.smtpUsername, 'smtp', 'calDavUsername', 'cardDavUsername')} />
+                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.smtpUsername} oninput={() => propagateField(accountForm.smtpUsername, 'smtp', 'calDavUsername', 'cardDavUsername')} />
               </label>
-              <label class="form-row">
+              <label class="form-row" style:display={hidesToken(accountForm.smtpPassword, accountForm.smtpServer) ? 'none' : null}>
                 <span class="form-label">{t('settings.password')}</span>
                 <div class="password-wrapper">
                   {#if showSmtpPassword}
@@ -2315,55 +3177,144 @@
             </div>
           </section>
 
-          <!-- CalDAV (Calendar Sync) -->
+          {:else if accountTab === 'dav'}
+          {#snippet eyeIcon(shown: boolean)}
+            {#if shown}
+              <svg width="16" height="16" viewBox="0 0 24 24"><path fill="currentColor" d="m9.343 18.782l-1.932-.518l.787-2.939a11 11 0 0 1-3.237-1.872l-2.153 2.154l-1.414-1.414l2.153-2.154a10.96 10.96 0 0 1-2.371-5.07l1.968-.359a9.002 9.002 0 0 0 17.713 0l1.968.358a10.96 10.96 0 0 1-2.372 5.071l2.154 2.154l-1.414 1.414l-2.154-2.154a11 11 0 0 1-3.237 1.872l.788 2.94l-1.932.517l-.788-2.94a11 11 0 0 1-3.74 0z"/></svg>
+            {:else}
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle cx="12" cy="12" r="3" /></svg>
+            {/if}
+          {/snippet}
+
+          {#snippet davRowHead(kind: 'cal' | 'card')}
+            {@const row = kind === 'cal' ? calRow : cardRow}
+            {@const url = kind === 'cal' ? accountForm.calDavUrl : accountForm.cardDavUrl}
+            {@const label = t(kind === 'cal' ? 'settings.davCalendar' : 'settings.davContacts')}
+            <div class="form-row toggle-row">
+              <button type="button" class="toggle-switch" class:on={row.on} aria-pressed={row.on} aria-label={label}
+                disabled={!row.on && !url.trim()} onclick={() => (row.on = !row.on)}>
+                <span class="toggle-knob"></span>
+              </button>
+              <span class="form-label toggle-label">{label}</span>
+              {#if row.status}
+                <span class="dav-status" class:error={row.status === 'signInFailed'}>{t(DAV_STATUS[row.status])}</span>
+              {/if}
+              <button type="button" class="btn btn-secondary btn-sm dav-own-btn" aria-expanded={row.own} onclick={() => toggleOwnLogin(kind)}>{t('settings.davDifferentLogin')}</button>
+            </div>
+            {#if url.trim() && !row.own}<div class="dav-found-url">{url}</div>{/if}
+          {/snippet}
+
+          <!-- Calendar and contacts: one server login finds both -->
           <section class="settings-section">
-            <h4 class="section-title">{t('settings.calDav')}</h4>
+            <h4 class="section-title">{t('settings.davServerLogin')}</h4>
             <div class="detail-form">
               <label class="form-row">
-                <span class="form-label">{t('settings.calDavUrl')}</span>
-                <input autocomplete="off" class="form-input" type="url" bind:value={accountForm.calDavUrl} placeholder="https://calendar.example.com/dav/" />
+                <span class="form-label">{t('settings.davServerAddress')}</span>
+                <input autocomplete="off" class="form-input" type="url" bind:value={davServer} onblur={() => findDav(false)} placeholder="https://cloud.example.com" />
               </label>
+              {#if /^http:\/\//i.test(davServer.trim())}
+                <div class="autodiscover-note error" role="alert">{t('settings.unencryptedWarning')}</div>
+              {/if}
               <label class="form-row">
                 <span class="form-label">{t('settings.username')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.calDavUsername} placeholder={accountForm.email || 'username'} oninput={() => propagateUsername(accountForm.calDavUsername, 'caldav', 'cardDavUsername')} />
+                <input autocomplete="off" class="form-input" type="text" bind:value={davUsername} onblur={() => findDav(false)} placeholder={accountForm.email || 'username'} />
               </label>
               <label class="form-row">
                 <span class="form-label">{t('settings.password')}</span>
                 <div class="password-wrapper">
-                  {#if showCalDavPassword}
-                    <input autocomplete="off" class="form-input password-input" type="text" bind:value={accountForm.calDavPassword} />
-                  {:else}
-                    <input autocomplete="off" class="form-input password-input" type="password" bind:value={accountForm.calDavPassword} />
-                  {/if}
-                  <button class="password-toggle" type="button" onclick={() => showCalDavPassword = !showCalDavPassword} aria-label={showCalDavPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip={showCalDavPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip-position="bottom">
-                    {#if showCalDavPassword}
-                      <svg width="16" height="16" viewBox="0 0 24 24">
-                        <path fill="currentColor" d="m9.343 18.782l-1.932-.518l.787-2.939a11 11 0 0 1-3.237-1.872l-2.153 2.154l-1.414-1.414l2.153-2.154a10.96 10.96 0 0 1-2.371-5.07l1.968-.359a9.002 9.002 0 0 0 17.713 0l1.968.358a10.96 10.96 0 0 1-2.372 5.071l2.154 2.154l-1.414 1.414l-2.154-2.154a11 11 0 0 1-3.237 1.872l.788 2.94l-1.932.517l-.788-2.94a11 11 0 0 1-3.74 0z"/>
-                      </svg>
-                    {:else}
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                        <circle cx="12" cy="12" r="3" />
-                      </svg>
-                    {/if}
-                  </button>
+                  <input autocomplete="off" class="form-input password-input" type={showLoginPassword ? 'text' : 'password'} bind:value={davPassword} onblur={() => findDav(false)} />
+                  <button class="password-toggle" type="button" onclick={() => showLoginPassword = !showLoginPassword} aria-label={showLoginPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip={showLoginPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip-position="bottom">{@render eyeIcon(showLoginPassword)}</button>
                 </div>
               </label>
+              <div>
+                <button class="btn btn-secondary btn-sm" onclick={() => findDav(true)} disabled={!davServer.trim() || davSearching}>
+                  {davSearching ? t('settings.davFinding') : t('settings.davFind')}
+                </button>
+              </div>
+              {#if davFindError}
+                <div class="autodiscover-note error" role="alert">{davFindError}</div>
+              {/if}
+              {#if /(^|\.)gmail\.com$/i.test(accountForm.incomingServer.trim())}
+                {#if isGoogleToken(accountForm.incomingPassword)}
+                  <div class="autodiscover-note">{t('settings.googleSignedIn')}</div>
+                  <div class="collection-assign">
+                    {#each [['calendars', googleImportCalendars], ['contacts', googleImportContacts]] as [kind, on] (kind)}
+                      <div class="form-row toggle-row">
+                        <button type="button" class="toggle-switch" class:on={on === true} aria-pressed={on === true}
+                          aria-label={t(kind === 'calendars' ? 'settings.googleImportCalendars' : 'settings.googleImportContacts')}
+                          onclick={() => toggleGoogleImport(kind as 'calendars' | 'contacts')}>
+                          <span class="toggle-knob"></span>
+                        </button>
+                        <span class="form-label toggle-label">{t(kind === 'calendars' ? 'settings.googleImportCalendars' : 'settings.googleImportContacts')}</span>
+                      </div>
+                    {/each}
+                  </div>
+                {:else if googleAvailable}
+                  <div>
+                    <button class="btn btn-secondary btn-sm" onclick={signInWithGoogle} disabled={googleSigningIn}>
+                      {googleSigningIn ? t('settings.googleSigningIn') : t('settings.googleSignIn')}
+                    </button>
+                  </div>
+                {/if}
+              {/if}
+            </div>
+          </section>
+
+          <!-- Calendar -->
+          <section class="settings-section">
+            <div class="detail-form">
+              {@render davRowHead('cal')}
+              {#if calRow.own}
+                <div class="dav-own">
+                  <label class="form-row">
+                    <span class="form-label">{t('settings.calDavUrl')}</span>
+                    <input autocomplete="off" class="form-input" type="url" bind:value={accountForm.calDavUrl} oninput={() => { calRow.on = !!accountForm.calDavUrl.trim(); calRow.status = ''; }} placeholder="https://calendar.example.com/dav/" />
+                  </label>
+                  <label class="form-row">
+                    <span class="form-label">{t('settings.username')}</span>
+                    <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.calDavUsername} placeholder={accountForm.email || 'username'} />
+                  </label>
+                  <label class="form-row" style:display={hidesToken(accountForm.calDavPassword, accountForm.calDavUrl) ? 'none' : null}>
+                    <span class="form-label">{t('settings.password')}</span>
+                    <div class="password-wrapper">
+                      <input autocomplete="off" class="form-input password-input" type={showCalDavPassword ? 'text' : 'password'} bind:value={accountForm.calDavPassword} />
+                      <button class="password-toggle" type="button" onclick={() => showCalDavPassword = !showCalDavPassword} aria-label={showCalDavPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip={showCalDavPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip-position="bottom">{@render eyeIcon(showCalDavPassword)}</button>
+                    </div>
+                  </label>
+                </div>
+              {/if}
+              {#if calRow.on && accountForm.calDavUrl.trim()}
+                <div class="collection-assign">
+                  {#if serverCalendars && serverCalendars.length > 0}
+                    <span class="form-label">{t('settings.calendarsToShow')}</span>
+                    {#each serverCalendars as cal (cal.url)}
+                      <div class="form-row toggle-row">
+                        <button type="button" class="toggle-switch" class:on={cal.visible} aria-pressed={cal.visible} aria-label={cal.displayName || cal.url} onclick={() => { cal.visible = !cal.visible; }}>
+                          <span class="toggle-knob"></span>
+                        </button>
+                        <span class="form-label toggle-label">{cal.displayName || cal.url}</span>
+                      </div>
+                    {/each}
+                  {:else if serverCalendars}
+                    <div class="autodiscover-note error" role="alert">{t('settings.noServerCalendars')}</div>
+                  {:else if calendarFetch === 'error'}
+                    <div class="autodiscover-note error" role="alert">{t('settings.calendarFetchFailed', { error: calendarFetchError })}</div>
+                  {/if}
+                  <div>
+                    <button class="btn btn-secondary btn-sm" onclick={fetchServerCalendars} disabled={calendarFetch === 'loading'}>
+                      {calendarFetch === 'loading' ? t('settings.findingCalendars') : serverCalendars?.length === 0 || calendarFetch === 'error' ? t('settings.tryAgain') : t('settings.findCalendars')}
+                    </button>
+                  </div>
+                </div>
+              {/if}
               {#if isMailboxEnabled && calCollections.length > 0}
-                <!-- Assigning none leaves the mailbox seeing all of them, so
-                     the ticks only ever narrow. -->
+                <!-- Assigning none leaves the mailbox seeing all of them, so the ticks only ever narrow. -->
                 <div class="collection-assign">
                   <span class="form-label">{t('settings.mailboxCalendars')}</span>
                   {#each calCollections as col (col.url)}
                     <div class="form-row toggle-row">
-                      <button
-                        type="button"
-                        class="toggle-switch"
-                        class:on={col.assigned}
-                        aria-pressed={col.assigned}
-                        aria-label={col.displayName || col.url}
-                        onclick={() => selectedAccountId && toggleCollection(selectedAccountId, 'caldav', col.url, !col.assigned)}
-                      >
+                      <button type="button" class="toggle-switch" class:on={col.assigned} aria-pressed={col.assigned} aria-label={col.displayName || col.url}
+                        onclick={() => selectedAccountId && toggleCollection(selectedAccountId, 'caldav', col.url, !col.assigned)}>
                         <span class="toggle-knob"></span>
                       </button>
                       <span class="form-label toggle-label">{col.displayName || col.url}</span>
@@ -2377,53 +3328,36 @@
             </div>
           </section>
 
-          <!-- CardDAV (Contacts Sync) -->
+          <!-- Contacts -->
           <section class="settings-section">
-            <h4 class="section-title">{t('settings.cardDav')}</h4>
             <div class="detail-form">
-              <label class="form-row">
-                <span class="form-label">{t('settings.cardDavUrl')}</span>
-                <input autocomplete="off" class="form-input" type="url" bind:value={accountForm.cardDavUrl} placeholder="https://contacts.example.com/dav/" />
-              </label>
-              <label class="form-row">
-                <span class="form-label">{t('settings.username')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.cardDavUsername} placeholder={accountForm.email || 'username'} />
-              </label>
-              <label class="form-row">
-                <span class="form-label">{t('settings.password')}</span>
-                <div class="password-wrapper">
-                  {#if showCardDavPassword}
-                    <input autocomplete="off" class="form-input password-input" type="text" bind:value={accountForm.cardDavPassword} />
-                  {:else}
-                    <input autocomplete="off" class="form-input password-input" type="password" bind:value={accountForm.cardDavPassword} />
-                  {/if}
-                  <button class="password-toggle" type="button" onclick={() => showCardDavPassword = !showCardDavPassword} aria-label={showCardDavPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip={showCardDavPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip-position="bottom">
-                    {#if showCardDavPassword}
-                      <svg width="16" height="16" viewBox="0 0 24 24">
-                        <path fill="currentColor" d="m9.343 18.782l-1.932-.518l.787-2.939a11 11 0 0 1-3.237-1.872l-2.153 2.154l-1.414-1.414l2.153-2.154a10.96 10.96 0 0 1-2.371-5.07l1.968-.359a9.002 9.002 0 0 0 17.713 0l1.968.358a10.96 10.96 0 0 1-2.372 5.071l2.154 2.154l-1.414 1.414l-2.154-2.154a11 11 0 0 1-3.237 1.872l.788 2.94l-1.932.517l-.788-2.94a11 11 0 0 1-3.74 0z"/>
-                      </svg>
-                    {:else}
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                        <circle cx="12" cy="12" r="3" />
-                      </svg>
-                    {/if}
-                  </button>
+              {@render davRowHead('card')}
+              {#if cardRow.own}
+                <div class="dav-own">
+                  <label class="form-row">
+                    <span class="form-label">{t('settings.cardDavUrl')}</span>
+                    <input autocomplete="off" class="form-input" type="url" bind:value={accountForm.cardDavUrl} oninput={() => { cardRow.on = !!accountForm.cardDavUrl.trim(); cardRow.status = ''; }} placeholder="https://contacts.example.com/dav/" />
+                  </label>
+                  <label class="form-row">
+                    <span class="form-label">{t('settings.username')}</span>
+                    <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.cardDavUsername} placeholder={accountForm.email || 'username'} />
+                  </label>
+                  <label class="form-row" style:display={hidesToken(accountForm.cardDavPassword, accountForm.cardDavUrl) ? 'none' : null}>
+                    <span class="form-label">{t('settings.password')}</span>
+                    <div class="password-wrapper">
+                      <input autocomplete="off" class="form-input password-input" type={showCardDavPassword ? 'text' : 'password'} bind:value={accountForm.cardDavPassword} />
+                      <button class="password-toggle" type="button" onclick={() => showCardDavPassword = !showCardDavPassword} aria-label={showCardDavPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip={showCardDavPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip-position="bottom">{@render eyeIcon(showCardDavPassword)}</button>
+                    </div>
+                  </label>
                 </div>
-              </label>
+              {/if}
               {#if isMailboxEnabled && cardCollections.length > 0}
                 <div class="collection-assign">
                   <span class="form-label">{t('settings.mailboxAddressBooks')}</span>
                   {#each cardCollections as col (col.url)}
                     <div class="form-row toggle-row">
-                      <button
-                        type="button"
-                        class="toggle-switch"
-                        class:on={col.assigned}
-                        aria-pressed={col.assigned}
-                        aria-label={col.displayName || col.url}
-                        onclick={() => selectedAccountId && toggleCollection(selectedAccountId, 'carddav', col.url, !col.assigned)}
-                      >
+                      <button type="button" class="toggle-switch" class:on={col.assigned} aria-pressed={col.assigned} aria-label={col.displayName || col.url}
+                        onclick={() => selectedAccountId && toggleCollection(selectedAccountId, 'carddav', col.url, !col.assigned)}>
                         <span class="toggle-knob"></span>
                       </button>
                       <span class="form-label toggle-label">{col.displayName || col.url}</span>
@@ -2437,10 +3371,12 @@
             </div>
           </section>
 
+          {:else}
           <!-- AI features (per-account) -->
           <section class="settings-section">
             <h4 class="section-title">{t('settings.ai')}</h4>
             <p class="dav-description">{t('settings.aiAccountFeaturesDesc')}</p>
+            {#if !selectedAccount}<p class="dav-description">{t('settings.afterSaveNote')}</p>{/if}
             <div class="detail-form">
               {#each AI_FEATURE_ROWS as row}
                 <div class="form-row toggle-row">
@@ -2448,7 +3384,7 @@
                     type="button"
                     class="toggle-switch"
                     class:on={selectedAccountAiFeatures[row.key]}
-                    disabled={aiFeatureBusy === selectedAccountId}
+                    disabled={!selectedAccount || aiFeatureBusy === selectedAccountId}
                     aria-pressed={selectedAccountAiFeatures[row.key]}
                     aria-label={t(row.labelKey)}
                     onclick={() => selectedAccountId && toggleAiFeature(selectedAccountId, row.key)}
@@ -2461,9 +3397,16 @@
             </div>
           </section>
 
-          {#if accountFormError}
-            <section class="settings-section">
-              <div class="autodiscover-note error">{accountFormError}</div>
+          {/if}
+
+          {#if accountFormError || checkingServers}
+            <!-- Save sits at the top of a long form; bring its outcome into view. -->
+            <section class="settings-section" {@attach (el) => el.scrollIntoView({ block: 'nearest' })}>
+              {#if checkingServers}
+                <div class="autodiscover-note" role="status">{t('settings.checkingServers')}</div>
+              {:else}
+                <div class="autodiscover-note error" role="alert">{accountFormError}</div>
+              {/if}
             </section>
           {/if}
 
@@ -2503,6 +3446,64 @@
     overflow: hidden;
     outline: none;
     gap: 4px;
+  }
+
+  .dav-status {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .dav-status.error {
+    color: var(--danger, #d13438);
+  }
+
+  .dav-own-btn {
+    margin-left: auto;
+  }
+
+  .dav-found-url {
+    font-size: 11px;
+    color: var(--text-secondary);
+    word-break: break-all;
+  }
+
+  .dav-own {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .account-tabs {
+    display: flex;
+    gap: 4px;
+    margin: 0 0 12px;
+    border-bottom: 1px solid var(--border-light);
+  }
+
+  .account-tab {
+    padding: 8px 12px;
+    font-size: 13px;
+    color: var(--text-secondary);
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    cursor: pointer;
+  }
+
+  .account-tab:hover {
+    color: var(--text-primary);
+  }
+
+  .account-tab.selected {
+    color: var(--text-primary);
+    font-weight: 600;
+    border-bottom-color: var(--accent);
+  }
+
+  .account-tab:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 
   .setup-note {
@@ -2800,7 +3801,8 @@
     padding: 20px 0;
   }
 
-  .settings-section + .settings-section {
+  .settings-section + .settings-section,
+  :global(.collapsible) + .settings-section {
     border-top: 1px solid var(--border-light);
   }
 
@@ -2946,6 +3948,18 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+  }
+
+  .add-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  .add-row .form-input {
+    flex: 1;
+    min-width: 0;
   }
 
   .form-row {
@@ -3379,6 +4393,17 @@
     color: var(--text-secondary);
     margin-top: 4px;
   }
+  .regional-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .regional-row .form-select {
+    width: 280px;
+  }
+  .regional-row .storage-hint {
+    margin-top: 0;
+  }
   .toggle-row {
     flex-direction: row;
     align-items: center;
@@ -3458,6 +4483,12 @@
     padding: 4px 10px;
     font-size: 11px;
   }
+  .sync-profile {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-bottom: 12px;
+  }
   .dav-users-list {
     display: flex;
     flex-direction: column;
@@ -3501,5 +4532,25 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+  }
+  .blocked-types {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-bottom: 8px;
+  }
+  .blocked-type {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px 4px 1px 8px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    font-size: 12px;
+  }
+  .blocked-type button {
+    padding: 0 4px;
+    font-size: 10px;
+    color: var(--text-secondary);
   }
 </style>

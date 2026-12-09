@@ -32,6 +32,7 @@ use tokio::sync::watch;
 
 use crate::carddav_client;
 use crate::caldav_client;
+use crate::make_avatar_color;
 
 // ── Shared state ────────────────────────────────────────
 
@@ -42,6 +43,44 @@ pub struct DavState {
     /// Map of email → (account_id, password_hash) for Basic Auth.
     /// Populated from the `dav_server_users` settings table.
     pub users: Arc<Mutex<HashMap<String, (String, String)>>>,
+    auth_limiter: Arc<Mutex<AuthLimiter>>,
+}
+
+/// Failed logins allowed before the server refuses all logins for a while.
+const MAX_AUTH_FAILURES: u32 = 5;
+const AUTH_LOCKOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Server-wide brake on password guessing. Global rather than per client, so
+/// a guesser cannot sidestep it by changing address or user name.
+#[derive(Default)]
+struct AuthLimiter {
+    failures: u32,
+    locked_until: Option<std::time::Instant>,
+}
+
+impl AuthLimiter {
+    fn is_locked(&self, now: std::time::Instant) -> bool {
+        self.locked_until.is_some_and(|t| now < t)
+    }
+
+    fn record(&mut self, ok: bool, now: std::time::Instant) {
+        if ok {
+            self.failures = 0;
+            return;
+        }
+        self.failures += 1;
+        if self.failures >= MAX_AUTH_FAILURES {
+            self.failures = 0;
+            self.locked_until = Some(now + AUTH_LOCKOUT);
+        }
+    }
+}
+
+/// Compares passwords in constant time. Hashing first gives both sides the
+/// same length, so the length of the stored password does not leak either.
+fn password_matches(stored: &str, presented: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    crate::agent_mcp::ct_eq(&Sha256::digest(stored.as_bytes()), &Sha256::digest(presented.as_bytes()))
 }
 
 /// Handle for the running server — used to stop it.
@@ -74,6 +113,7 @@ pub async fn start_server(
     let state = DavState {
         db,
         users: Arc::new(Mutex::new(users)),
+        auth_limiter: Arc::new(Mutex::new(AuthLimiter::default())),
     };
 
     let app = Router::new()
@@ -178,59 +218,34 @@ fn authenticate(headers: &HeaderMap, state: &DavState) -> Result<String, Respons
                 .unwrap()
         })?;
 
-    if !auth_header.starts_with("Basic ") {
+    let now = std::time::Instant::now();
+    if state.auth_limiter.lock().unwrap().is_locked(now) {
         return Err(Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .header("WWW-Authenticate", "Basic realm=\"Mail DAV\"")
+            .status(StatusCode::TOO_MANY_REQUESTS)
             .body(Body::empty())
             .unwrap());
     }
 
+    let account_id = check_basic_credentials(auth_header, &state.users.lock().unwrap());
+    state.auth_limiter.lock().unwrap().record(account_id.is_some(), now);
+    account_id.ok_or_else(|| {
+        Response::builder()
+            .status(StatusCode::UNAUTHORIZED)
+            .header("WWW-Authenticate", "Basic realm=\"Mail DAV\"")
+            .body(Body::empty())
+            .unwrap()
+    })
+}
+
+/// Returns the account_id when the Basic credentials match a configured user.
+fn check_basic_credentials(auth_header: &str, users: &HashMap<String, (String, String)>) -> Option<String> {
     use base64::Engine;
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(auth_header.trim_start_matches("Basic "))
-        .map_err(|_| {
-            Response::builder()
-                .status(StatusCode::UNAUTHORIZED)
-                .header("WWW-Authenticate", "Basic realm=\"Mail DAV\"")
-                .body(Body::empty())
-                .unwrap()
-        })?;
-
-    let cred = String::from_utf8(decoded).map_err(|_| {
-        Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .header("WWW-Authenticate", "Basic realm=\"Mail DAV\"")
-            .body(Body::empty())
-            .unwrap()
-    })?;
-
-    let (email, password) = cred.split_once(':').ok_or_else(|| {
-        Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .header("WWW-Authenticate", "Basic realm=\"Mail DAV\"")
-            .body(Body::empty())
-            .unwrap()
-    })?;
-
-    let users = state.users.lock().unwrap();
-    let (stored_pw, account_id) = users.get(&email.to_lowercase()).ok_or_else(|| {
-        Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .header("WWW-Authenticate", "Basic realm=\"Mail DAV\"")
-            .body(Body::empty())
-            .unwrap()
-    })?;
-
-    if stored_pw != password {
-        return Err(Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .header("WWW-Authenticate", "Basic realm=\"Mail DAV\"")
-            .body(Body::empty())
-            .unwrap());
-    }
-
-    Ok(account_id.clone())
+    let encoded = auth_header.strip_prefix("Basic ")?;
+    let decoded = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
+    let cred = String::from_utf8(decoded).ok()?;
+    let (email, password) = cred.split_once(':')?;
+    let (stored_pw, account_id) = users.get(&email.to_lowercase())?;
+    password_matches(stored_pw, password).then(|| account_id.clone())
 }
 
 // ── Well-known redirects ────────────────────────────────
@@ -561,6 +576,8 @@ fn carddav_put(contact_id: &str, account_id: &str, state: &DavState, vcard_body:
         .map(|p| p.number.clone());
 
     let new_etag = generate_etag();
+    // Only an inline raster picture is kept, re-encoded; a URL would be a lookup elsewhere.
+    let photo = parsed.photo_url.as_deref().filter(|p| p.starts_with("data:")).and_then(crate::contact_photo::normalise_data_uri);
 
     if exists {
         conn.execute(
@@ -569,7 +586,7 @@ fn carddav_put(contact_id: &str, account_id: &str, state: &DavState, vcard_body:
                 contact_id, parsed.full_name, email, phone, mobile,
                 if parsed.title.is_empty() { None } else { Some(&parsed.title) },
                 if parsed.organization.is_empty() { None } else { Some(&parsed.organization) },
-                parsed.photo_url,
+                photo,
                 parsed.rev,
                 account_id,
             ],
@@ -585,7 +602,7 @@ fn carddav_put(contact_id: &str, account_id: &str, state: &DavState, vcard_body:
                 initials, color, phone, mobile,
                 if parsed.title.is_empty() { None } else { Some(&parsed.title) },
                 if parsed.organization.is_empty() { None } else { Some(&parsed.organization) },
-                parsed.photo_url,
+                photo,
                 parsed.rev,
             ],
         ).ok();
@@ -844,14 +861,16 @@ fn caldav_put(event_id: &str, account_id: &str, state: &DavState, ical_body: &st
         .unwrap_or_else(|_| "personal".to_string());
 
     let new_etag = generate_etag();
+    // The organiser decides whether a later delete or save mails the attendees.
+    let (org_name, org_email) = parsed.organizer.clone().unzip();
 
     if exists {
         conn.execute(
-            "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7 WHERE id=?1 AND account_id=?8",
+            "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, organizer_name=?9, organizer_email=?10 WHERE id=?1 AND account_id=?8",
             rusqlite::params![
                 event_id, parsed.summary, parsed.dtstart, parsed.dtend,
                 parsed.location, parsed.description, parsed.is_all_day as i32,
-                account_id,
+                account_id, org_name, org_email,
             ],
         ).ok();
 
@@ -859,23 +878,23 @@ fn caldav_put(event_id: &str, account_id: &str, state: &DavState, ical_body: &st
         conn.execute("DELETE FROM event_attendees WHERE event_id = ?1", rusqlite::params![event_id]).ok();
     } else {
         conn.execute(
-            "INSERT INTO calendar_events (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0)",
+            "INSERT INTO calendar_events (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, organizer_name, organizer_email)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12)",
             rusqlite::params![
                 event_id, account_id, parsed.summary, parsed.dtstart, parsed.dtend,
                 color, parsed.location, parsed.description, parsed.is_all_day as i32,
-                calendar_id,
+                calendar_id, org_name, org_email,
             ],
         ).ok();
     }
 
     // Insert attendees
-    for (name, email, role) in &parsed.attendees {
+    for (name, email, role, partstat) in &parsed.attendees {
         let initials = make_initials(name, email);
         let acolor = make_avatar_color(email);
         conn.execute(
-            "INSERT INTO event_attendees (event_id, name, email, initials, color, role) VALUES (?1,?2,?3,?4,?5,?6)",
-            rusqlite::params![event_id, name, email, initials, acolor, role],
+            "INSERT INTO event_attendees (event_id, name, email, initials, color, role, partstat) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            rusqlite::params![event_id, name, email, initials, acolor, role, caldav_client::ical_partstat(partstat)],
         ).ok();
     }
 
@@ -1127,11 +1146,11 @@ fn load_events_as_ical(
 
         let etag = generate_etag_from(&format!("{}{}{}{}", e.id, e.title, e.start, e.end));
 
-        let attendees: Vec<(String, String, String)> = e
+        let attendees: Vec<(String, String, String, String)> = e
             .attendees
             .unwrap_or_default()
             .iter()
-            .map(|a| (a.name.clone(), a.email.clone(), a.role.clone()))
+            .map(|a| (a.name.clone(), a.email.clone(), a.role.clone(), a.status.clone().unwrap_or_default()))
             .collect();
         let rrule = e.recurrence.as_ref().map(|r| crate::recurrence_to_rrule(r));
 
@@ -1144,12 +1163,15 @@ fn load_events_as_ical(
             location: e.location,
             description: e.description,
             is_all_day: e.is_all_day,
-            organizer: None,
+            organizer: e.organizer.as_ref().map(|o| (o.name.clone(), o.email.clone())),
             attendees,
             rrule,
             exdates,
             alert_minutes: e.alert_minutes,
             source_tzid: None,
+            dtstamp: None,
+            recurrence_id: None,
+            sequence: 0,
             resource_url: String::new(),
             etag: String::new(),
         };
@@ -1234,11 +1256,40 @@ fn make_initials(name: &str, email: &str) -> String {
         .to_uppercase()
 }
 
-fn make_avatar_color(email: &str) -> String {
-    let colors = [
-        "#0078d4", "#498205", "#8764b8", "#ca5010",
-        "#c50f1f", "#038387", "#6b69d6", "#bf0077",
-    ];
-    let hash = email.bytes().fold(0usize, |acc, b| acc.wrapping_add(b as usize));
-    colors[hash % colors.len()].to_string()
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine;
+
+    fn basic(user: &str, pw: &str) -> String {
+        format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pw}")))
+    }
+
+    #[test]
+    fn only_the_exact_password_authenticates() {
+        let users = HashMap::from([("a@example.com".to_string(), ("secret".to_string(), "acc1".to_string()))]);
+        assert_eq!(check_basic_credentials(&basic("A@example.com", "secret"), &users).as_deref(), Some("acc1"));
+        for wrong in ["", "secre", "secret ", "Secret", "secrex"] {
+            assert_eq!(check_basic_credentials(&basic("a@example.com", wrong), &users), None, "{wrong:?}");
+        }
+        assert_eq!(check_basic_credentials(&basic("b@example.com", "secret"), &users), None);
+    }
+
+    #[test]
+    fn repeated_failures_lock_logins_until_the_lockout_ends() {
+        let t0 = std::time::Instant::now();
+        let mut lim = AuthLimiter::default();
+        for _ in 0..MAX_AUTH_FAILURES - 1 {
+            lim.record(false, t0);
+        }
+        assert!(!lim.is_locked(t0));
+        lim.record(true, t0);
+        for _ in 0..MAX_AUTH_FAILURES - 1 {
+            lim.record(false, t0);
+        }
+        assert!(!lim.is_locked(t0), "a success must reset the count");
+        lim.record(false, t0);
+        assert!(lim.is_locked(t0 + AUTH_LOCKOUT / 2));
+        assert!(!lim.is_locked(t0 + AUTH_LOCKOUT));
+    }
 }

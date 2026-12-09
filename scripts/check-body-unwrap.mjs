@@ -23,7 +23,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { isHtmlDocument, unwrapHtmlDocument } from '../src/lib/emailBody.ts';
+import { buildMailDocument, isHtmlDocument, unwrapHtmlDocument } from '../src/lib/emailBody.ts';
+import { restoreRemoteImages, sanitizeComposeHtml, sanitizeMailHtml } from '../src/lib/sanitizeHtml.ts';
 
 const args = process.argv.slice(2);
 const verbose = args.includes('-v') || args.includes('--verbose');
@@ -115,6 +116,40 @@ for (const f of FIXTURES) {
 }
 
 console.log(`fixtures: ${FIXTURES.length - failures}/${FIXTURES.length} passed`);
+
+// Mail HTML placed in the app's own document must lose every way to run script
+// or navigate; the reading pane must not navigate or load remote images unasked.
+const HOSTILE = '<img src=x onerror=alert(1)><a href="jav&#x61;script:alert(1)" onclick="x()">l</a>'
+  + '<scr<script></script>ipt>alert(1)</script><svg onload=alert(1)><script>alert(1)</script></svg>'
+  + '<meta http-equiv="refresh" content="0;url=https://evil.invalid"><iframe src="https://evil.invalid"></iframe>'
+  + '<p STYLE="background:url(https://t.invalid/p.gif)" OnMouseOver="x()">SAFE_TEXT</p>';
+const sanitized = sanitizeMailHtml(HOSTILE);
+const mailDoc = buildMailDocument(HOSTILE);
+const leaks = [
+  [/\son\w+\s*=/i.test(sanitized), 'event handler attribute survived sanitising'],
+  [/<(script|iframe|svg|meta)\b|javascript:|https:\/\/t\.invalid/i.test(sanitized), 'script, frame, meta or remote URL survived sanitising'],
+  [!sanitized.includes('SAFE_TEXT'), 'sanitising dropped ordinary text'],
+  [/http-equiv="refresh"/i.test(mailDoc), 'meta refresh reached the reading pane'],
+  [/img-src[^;]*https:/.test(mailDoc), 'remote images load without being allowed'],
+];
+// A reply, forward or generated draft must not load the sender's tracking pixel.
+const composed = sanitizeComposeHtml('<p>Hi <b>there</b></p><img src="https://t.invalid/p.gif" onerror="x()">'
+  + '<td style="background-image:image-set(\'https://t.invalid/s.gif\' 1x)">x</td>'
+  + '<img src="cid:logo@x"><img src="data:image/png;base64,AAAA">');
+// The sources wait in inert attributes, survive a draft reopening, and come back only in what is sent.
+const reopened = sanitizeComposeHtml(composed);
+const sent = restoreRemoteImages(reopened);
+leaks.push(
+  [/\s(src|style)\s*=\s*"[^"]*t\.invalid|\son\w+\s*=/i.test(composed + reopened), 'remote image or handler can load in quoted or drafted HTML'],
+  [!sent.includes(' src="https://t.invalid/p.gif"') || !sent.includes(" style=\"background-image:image-set('https://t.invalid/s.gif' 1x)\""),
+    'sent mail lost the quoted remote images'],
+  [!composed.includes('src="cid:logo@x"') || !composed.includes('src="data:image/png') || !composed.includes('<b>there</b>'),
+    'quoted or drafted HTML lost inline images or formatting'],
+);
+for (const [failed, what] of leaks) {
+  if (failed) { failures++; console.error(`FAIL  sanitiser: ${what}`); }
+}
+console.log(`sanitiser: ${leaks.filter(([f]) => !f).length}/${leaks.length} passed`);
 
 // ── Corpus ─────────────────────────────────────────────────────────────────
 // Real mail is the part that matters: these bugs are found by volume and

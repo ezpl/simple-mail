@@ -1,16 +1,14 @@
 /**
- * Global network-activity counter driving the titlebar indicator, and the
- * record of what each pending operation is, so the indicator can be explained.
+ * The record of each pending network operation, which the activity toast
+ * describes.
  *
- * Increments when a fire-and-forget operation starts; decrements when its
- * backend echo arrives. That contract has a failure mode: if the echo never
- * comes — a missed emit, a killed session, an operation that dies past every
- * retry — the counter is stuck high and the indicator spins forever with no
- * one to decrement it. (This is exactly the "indicator active forever" the
- * user hit after a send whose post-send sync hung.)
+ * An entry is added when a fire-and-forget operation starts and released when
+ * its backend echo arrives. An echo that never comes — a missed emit, a
+ * force-ended session, an operation that dies past every retry — would leave
+ * its entry pending for good.
  *
- * Backend operations are all bounded now (IMAP connect 30s, SMTP 60s), so a
- * genuine op resolves — success or failure — well within a few minutes. This
+ * Backend operations are bounded (IMAP connect 30s, SMTP 60s), so a genuine
+ * op resolves — success or failure — well within a few minutes. This
  * watchdog is the backstop for the echo going missing regardless: it expires
  * increments that outlive any legitimate operation, oldest first. A late echo
  * after expiry is harmless — `dec` floors at zero and the stores guard their
@@ -19,13 +17,13 @@
  * Each increment records what the operation is — which server it talks to,
  * in which direction, for which account — and hands back a token. Decrement
  * with the token and exactly that entry is released; without one, the oldest
- * is, which keeps the count right but can mislabel what remains. Every caller
+ * is, which keeps the number pending right but can mislabel what remains. Every caller
  * in the app passes its token.
  */
 
 /** What an operation is doing, from the user's point of view. `local` is a
- *  database write that never leaves the machine; it counts toward the
- *  indicator but is not worth a toast. */
+ *  database write that never leaves the machine; it is recorded but is not
+ *  worth a toast. */
 export type ActivityKind = 'imap-fetch' | 'imap-update' | 'smtp' | 'caldav' | 'carddav' | 'ai' | 'local';
 
 export interface Activity {
@@ -39,13 +37,12 @@ export interface PendingActivity extends Activity {
 }
 
 export const networkActivity = $state({
-  count: 0,
   /** Pending operations, oldest first. A fresh array on every change. */
   active: [] as PendingActivity[],
 });
 
 /** Completed operations with how long they took, newest last, for answering
- *  "why did the indicator light?" from the console: `__mailActivity.recent()`.
+ *  "what was running?" from the console: `__mailActivity.recent()`.
  *  Not reactive; nothing renders from it. */
 export interface CompletedActivity extends Activity {
   ms: number;
@@ -87,7 +84,6 @@ let nextToken = 1;
 let sweeper: ReturnType<typeof setInterval> | null = null;
 
 function publish() {
-  networkActivity.count = pending.length;
   networkActivity.active = pending.slice();
 }
 

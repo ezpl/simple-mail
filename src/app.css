@@ -387,3 +387,27 @@ a {
     display: none !important;
   }
 }
+
+/* Badge that follows the pointer while messages or a folder are dragged onto a folder. */
+.folder-drag-badge {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 10000;
+  pointer-events: none;
+  max-width: 240px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--accent-text-active, #0078d4);
+  color: #fff;
+  font: 600 12px sans-serif;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body.folder-dragging,
+body.folder-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
