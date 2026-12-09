@@ -48,3 +48,17 @@ export function buildQuotedBody(email: Email): string {
 export function textToHtml(text: string): string {
   return text.split('\n').map((line) => escapeHtml(line) || '<br>').map((line) => `<div>${line}</div>`).join('');
 }
+
+/** Who a reply to all goes to: the sender (or, for the user's own message, its recipients) in To,
+ *  everyone else in Cc, the user's own addresses (lowercased in `own`) left out, each once. */
+export function replyAllRecipients(email: Email, own: string[]): { to: ReplyRecipient[]; cc: ReplyRecipient[] } {
+  const isOwn = (address: string) => own.includes(address.toLowerCase());
+  const chip = (c: { name: string; email: string }): ReplyRecipient => ({ name: c.name, email: c.email, display: c.name ? `${c.name} <${c.email}>` : c.email });
+  const sender = replyRecipient(email);
+  const to = isOwn(sender.email) ? email.to.filter((c) => !isOwn(c.email)).map(chip) : [sender];
+  const seen = new Set(to.map((c) => c.email.toLowerCase()));
+  const cc = [...(isOwn(sender.email) ? [] : email.to), ...(email.cc ?? [])]
+    .filter((c) => !isOwn(c.email) && !seen.has(c.email.toLowerCase()) && !!seen.add(c.email.toLowerCase()))
+    .map(chip);
+  return { to, cc };
+}

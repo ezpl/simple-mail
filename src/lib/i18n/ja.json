@@ -125,6 +125,8 @@
     "conversation": "スレッド",
     "conversationSummary": "{count} 件のメッセージ · 送信 {sent} · 受信 {received} · {people}",
     "openFullConversation": "会話全体で開く",
+    "newestFirst": "新しい順",
+    "oldestFirst": "古い順",
     "unsubscribe": "配信停止",
     "unsubscribed": "配信を停止しました",
     "unsubscribeFrom": "{target} の配信を停止しますか？",

@@ -55,9 +55,11 @@
     onFullReply?: (email: Email, text: string) => void;
     /** Leave the mailing list the message came from; resolves once done. */
     onUnsubscribe?: (email: Email) => Promise<boolean>;
+    /** Reverse the conversation order (a stored setting). */
+    onToggleOrder?: () => void;
   }
 
-  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe }: Props = $props();
+  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder }: Props = $props();
 
   // Messages whose list was left this session; their link goes.
   let unsubscribedIds = $state(new Set<string>());
@@ -523,10 +525,37 @@
   {#if email && inConversation}
     <!-- A conversation reads like a chat: every message one under the other, each as tall as its content. -->
     <div class="email-content" class:pane-focused={focused}>
+      {#snippet quickReply()}
+        <div class="quick-reply" class:at-top={newestFirst}>
+          <textarea
+            class="quick-reply-text"
+            rows="2"
+            bind:value={replyText}
+            placeholder={t('compose.reply')}
+            aria-label={t('compose.reply')}
+            onkeydown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendQuickReply(); } }}
+          ></textarea>
+          <div class="quick-reply-actions">
+            <button type="button" class="quick-reply-full" onclick={openFullReply}>{t('readingPane.openFullConversation')}</button>
+            <button type="button" class="quick-reply-send" disabled={!canQuickReply} onclick={sendQuickReply}>{t('compose.replyAll')}</button>
+          </div>
+        </div>
+      {/snippet}
       <div class="conversation-top">
-        <div class="conversation-summary">{summary}</div>
+        <div class="conversation-summary-row">
+          <div class="conversation-summary">{summary}</div>
+          {#if onToggleOrder}
+            <button type="button" class="order-toggle" onclick={onToggleOrder}>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4" />
+              </svg>
+              {newestFirst ? t('readingPane.newestFirst') : t('readingPane.oldestFirst')}
+            </button>
+          {/if}
+        </div>
         {@render subjectRow(email)}
       </div>
+      {#if newestFirst}{@render quickReply()}{/if}
       <div class="conversation-scroll" bind:this={scrollEl} tabindex="-1" role="feed" aria-label={t('readingPane.conversation')}>
         {#each orderedConversation as m (m.id)}
           {@const own = isOwn(m)}
@@ -596,20 +625,7 @@
           </article>
         {/each}
       </div>
-      <div class="quick-reply">
-        <textarea
-          class="quick-reply-text"
-          rows="2"
-          bind:value={replyText}
-          placeholder={t('compose.reply')}
-          aria-label={t('compose.reply')}
-          onkeydown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendQuickReply(); } }}
-        ></textarea>
-        <div class="quick-reply-actions">
-          <button type="button" class="quick-reply-full" onclick={openFullReply}>{t('readingPane.openFullConversation')}</button>
-          <button type="button" class="quick-reply-send" disabled={!canQuickReply} onclick={sendQuickReply}>{t('compose.send')}</button>
-        </div>
-      </div>
+      {#if !newestFirst}{@render quickReply()}{/if}
     </div>
     {#if hoveredLink}
       <div class="link-tooltip">{hoveredLink}</div>
@@ -744,9 +760,34 @@
     border-bottom: 1px solid var(--border-light);
   }
 
+  .conversation-summary-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
   .conversation-summary {
+    flex: 1;
+    min-width: 0;
     font-size: 12px;
     color: var(--text-secondary);
+  }
+
+  .order-toggle {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+
+  .order-toggle:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
   }
 
   .conversation-scroll {
@@ -757,12 +798,13 @@
     padding: 4px 0 12px;
   }
 
-  /* Each message is as tall as its content. Sent ones sit in from the left with the accent tint,
-     received ones in from the right with the sender's contact colour on their edge. */
+  /* Each message is as tall as its content and at most 80 % of the width. The user's own sit on the
+     right with a faint accent tint; received ones on the left with the sender's contact colour on their edge. */
   .message-card {
     display: flex;
     flex-direction: column;
     gap: 8px;
+    max-width: 80%;
     margin: 10px 16px 0;
     padding: 10px 12px;
     border: 1px solid var(--border);
@@ -771,14 +813,13 @@
   }
 
   .message-card.received {
-    margin-right: calc(16px + 12%);
+    margin-right: auto;
     border-left: 3px solid var(--contact-colour);
   }
 
   .message-card.sent {
-    margin-left: calc(16px + 12%);
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 8%, var(--bg-primary));
+    margin-left: auto;
+    background: color-mix(in srgb, var(--accent) 6%, var(--bg-primary));
   }
 
   .message-card.open {
@@ -896,6 +937,11 @@
     gap: 6px;
     padding: 8px 16px 12px;
     border-top: 1px solid var(--border-light);
+  }
+
+  .quick-reply.at-top {
+    border-top: none;
+    border-bottom: 1px solid var(--border-light);
   }
 
   .quick-reply-text {

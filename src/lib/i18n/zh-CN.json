@@ -125,6 +125,8 @@
     "conversation": "会话",
     "conversationSummary": "{count} 封邮件 · 已发送 {sent} · 已接收 {received} · {people}",
     "openFullConversation": "以完整对话打开",
+    "newestFirst": "最新在前",
+    "oldestFirst": "最早在前",
     "unsubscribe": "退订",
     "unsubscribed": "已退订",
     "unsubscribeFrom": "从 {target} 退订？",

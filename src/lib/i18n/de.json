@@ -125,6 +125,8 @@
     "conversation": "Unterhaltung",
     "conversationSummary": "{count} Nachrichten · {sent} gesendet · {received} empfangen · {people}",
     "openFullConversation": "Als vollständige Unterhaltung öffnen",
+    "newestFirst": "Neueste zuerst",
+    "oldestFirst": "Älteste zuerst",
     "unsubscribe": "Abbestellen",
     "unsubscribed": "Abbestellt",
     "unsubscribeFrom": "Bei {target} abbestellen?",

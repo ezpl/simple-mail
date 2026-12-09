@@ -125,6 +125,8 @@
     "conversation": "Conversation",
     "conversationSummary": "{count} messages · {sent} sent · {received} received · {people}",
     "openFullConversation": "Open as full conversation",
+    "newestFirst": "Newest first",
+    "oldestFirst": "Oldest first",
     "unsubscribe": "Unsubscribe",
     "unsubscribed": "Unsubscribed",
     "unsubscribeFrom": "Unsubscribe from {target}?",
