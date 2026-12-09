@@ -3656,6 +3656,59 @@ fn mark_meeting_requests_filed(state: tauri::State<'_, AppState>, account_id: St
     Ok(())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SenderSignatureInputs {
+    /// The stored messages the signature is learned from, newest first.
+    basis: String,
+    /// The tail learned from exactly these messages, when one is stored.
+    cached: Option<String>,
+    /// Their bodies, given only when the tail has to be learned again.
+    bodies: Vec<String>,
+}
+
+/// What a sender's signature is learned from: their newest stored messages with a body. The tail
+/// stored for the same messages comes back instead of the bodies.
+#[tauri::command]
+fn sender_signature_inputs(state: tauri::State<'_, AppState>, address: String) -> Result<SenderSignatureInputs, String> {
+    let address = address.trim().to_lowercase();
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, body FROM emails WHERE lower(from_email) = ?1 AND body != ''
+               AND folder NOT IN ('drafts', 'deleted', 'junk')
+             ORDER BY date DESC LIMIT 10",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows: Vec<(String, String)> = stmt
+        .query_map(rusqlite::params![address], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(|e| e.to_string())?
+        .filter_map(|r| r.ok())
+        .collect();
+    let basis = rows.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(",");
+    let cached: Option<String> = conn
+        .query_row(
+            "SELECT tail FROM sender_signatures WHERE address = ?1 AND basis = ?2",
+            rusqlite::params![address, basis],
+            |r| r.get(0),
+        )
+        .ok();
+    let bodies = if cached.is_some() { Vec::new() } else { rows.into_iter().map(|(_, b)| b).collect() };
+    Ok(SenderSignatureInputs { basis, cached, bodies })
+}
+
+/// Keep the tail learned for a sender from the messages named by `basis`.
+#[tauri::command]
+fn store_sender_signature(state: tauri::State<'_, AppState>, address: String, basis: String, tail: String) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT OR REPLACE INTO sender_signatures (address, basis, tail) VALUES (?1, ?2, ?3)",
+        rusqlite::params![address.trim().to_lowercase(), basis, tail],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// RSVP to a meeting invitation: mail the organiser an iTIP reply.
 ///
 /// `response` is "accepted", "declined" or "tentative". Returns the address
@@ -7745,6 +7798,8 @@ pub fn run() {
             save_attachment,
             preview_calendar_attachment,
             filed_meeting_requests,
+            sender_signature_inputs,
+            store_sender_signature,
             mark_meeting_requests_filed,
             respond_to_calendar_invite,
             respond_to_calendar_event,

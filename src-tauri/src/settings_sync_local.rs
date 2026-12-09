@@ -1066,7 +1066,7 @@ mod tests {
         "emails", "email_recipients", "email_attachments", "email_labels", "calendar_events", "event_attendees",
         "contacts", "contact_emails", "contact_phones", "contact_addresses", "contact_lists", "contact_list_members",
         "tasks", "outbox_queue", "invitation_outbox", "filed_meeting_requests", "email_ai_classification",
-        "email_reply_verdict",
+        "email_reply_verdict", "sender_signatures",
     ];
 
     /// A new table or column is a setting until someone decides otherwise: it must be carried, or named

@@ -744,6 +744,22 @@ export async function markMeetingRequestsFiled(accountId: string, emailIds: stri
   await inv('mark_meeting_requests_filed', { accountId, emailIds });
 }
 
+/** A sender's newest stored bodies to learn their signature from, or the tail already learned from them. */
+export async function senderSignatureInputs(address: string): Promise<{ basis: string; cached: string | null; bodies: string[] } | null> {
+  if (!isTauri()) return null;
+  const inv = await getInvoke();
+  if (!inv) return null;
+  return (await inv('sender_signature_inputs', { address })) as { basis: string; cached: string | null; bodies: string[] };
+}
+
+/** Keep the tail learned for a sender from the messages named by `basis`. */
+export async function storeSenderSignature(address: string, basis: string, tail: string): Promise<void> {
+  if (!isTauri()) return;
+  const inv = await getInvoke();
+  if (!inv) return;
+  await inv('store_sender_signature', { address, basis, tail });
+}
+
 /** RSVP to a meeting invitation. Sends an iTIP reply to the organiser the
  *  moment it is called; returns the address it went to. */
 export async function respondToCalendarInvite(

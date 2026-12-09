@@ -581,6 +581,16 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
         )",
     ).ok();
 
+    // The run of lines each sender ends their messages with, learned from stored mail; `basis` names
+    // the messages it was learned from, so it is learned again once a newer one is stored.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sender_signatures (
+            address TEXT PRIMARY KEY,
+            basis   TEXT NOT NULL,
+            tail    TEXT NOT NULL
+        )",
+    ).ok();
+
     // Messages with a winmail.dat are read again once, so they show as converted mail (one-time, flagged)
     migrate_winmail_bodies(conn);
 
