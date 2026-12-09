@@ -1255,7 +1255,7 @@ mod tests {
     }
 
     fn features(junk: bool, prio: bool) -> AccountAiFeatures {
-        AccountAiFeatures { junk_filter: junk, priority_detect: prio, auto_draft: false, external_access: false, reply_detect: false }
+        AccountAiFeatures { junk_filter: junk, priority_detect: prio, external_access: false, reply_detect: false }
     }
 
     #[test]

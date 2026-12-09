@@ -406,7 +406,6 @@
     "ai": "AI",
     "aiJunkFilter": "垃圾郵件過濾",
     "aiPriorityDetect": "優先順序偵測",
-    "aiAutoDraft": "AI 回覆草稿",
     "aiReplyDetect": "免回覆偵測",
     "aiExternalAccess": "外部代理程式存取",
     "aiAccountFeaturesDesc": "為此帳戶啟用 AI 功能。所有功能都需要開啟 AI 並在 AI 設定中設定模型 API；草稿需要語言模型。",

@@ -624,7 +624,6 @@ pub struct SettingsAiFeaturesChangedEvent {
     pub account_id: String,
     pub junk_filter: bool,
     pub priority_detect: bool,
-    pub auto_draft: bool,
     pub external_access: bool,
     pub reply_detect: bool,
     pub seq: u64,

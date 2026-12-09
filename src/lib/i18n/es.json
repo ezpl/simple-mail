@@ -406,7 +406,6 @@
     "ai": "AI",
     "aiJunkFilter": "Filtrado de correo no deseado",
     "aiPriorityDetect": "Detección de prioridad",
-    "aiAutoDraft": "Borradores de respuesta con AI",
     "aiReplyDetect": "Detección de no-reply",
     "aiExternalAccess": "Acceso de agentes externos",
     "aiAccountFeaturesDesc": "Activa las funciones de IA para esta cuenta. Todas requieren la IA activada y una API de modelo en la configuración de IA; los borradores requieren el modelo de lenguaje.",

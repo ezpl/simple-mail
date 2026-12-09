@@ -690,7 +690,6 @@ fn set_account_ai_features(
         account_id: account_id.clone(),
         junk_filter: features.junk_filter,
         priority_detect: features.priority_detect,
-        auto_draft: features.auto_draft,
         external_access: features.external_access,
         reply_detect: features.reply_detect,
         seq,

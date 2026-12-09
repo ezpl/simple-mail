@@ -406,7 +406,6 @@
     "ai": "AI",
     "aiJunkFilter": "Filtro posta indesiderata",
     "aiPriorityDetect": "Rilevamento priorità",
-    "aiAutoDraft": "Bozze di risposta con AI",
     "aiReplyDetect": "Rilevamento no-reply",
     "aiExternalAccess": "Accesso agenti esterni",
     "aiAccountFeaturesDesc": "Attiva le funzioni IA per questo account. Tutte richiedono l'IA attiva e un'API del modello nelle impostazioni IA; le bozze richiedono il modello linguistico.",

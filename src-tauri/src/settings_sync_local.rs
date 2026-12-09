@@ -128,9 +128,9 @@ fn gather_account(conn: &Connection, id: &str) -> Result<Option<Value>, String> 
     let Some(mut v) = base else { return Ok(None) };
     let ai = conn
         .query_row(
-            "SELECT junk_filter, priority_detect, auto_draft, external_access, reply_detect FROM account_ai_features WHERE account_id = ?1",
+            "SELECT junk_filter, priority_detect, external_access, reply_detect FROM account_ai_features WHERE account_id = ?1",
             [id],
-            |r| Ok(json!([r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?])),
+            |r| Ok(json!([r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?])),
         )
         .optional()
         .map_err(s)?;
@@ -320,8 +320,8 @@ fn apply_account(conn: &Connection, profile: &str, id: &str, v: &Value) -> Resul
     if let Some(f) = v.get("ai").and_then(Value::as_array) {
         let flag = |i: usize| f.get(i).and_then(Value::as_i64).unwrap_or(0);
         conn.execute(
-            "INSERT INTO account_ai_features (account_id, junk_filter, priority_detect, auto_draft, external_access, reply_detect) VALUES (?1,?2,?3,?4,?5,?6)",
-            params![id, flag(0), flag(1), flag(2), flag(3), flag(4)],
+            "INSERT INTO account_ai_features (account_id, junk_filter, priority_detect, external_access, reply_detect) VALUES (?1,?2,?3,?4,?5)",
+            params![id, flag(0), flag(1), flag(2), flag(3)],
         )
         .map_err(s)?;
     }

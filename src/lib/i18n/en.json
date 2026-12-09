@@ -400,7 +400,6 @@
     "aiNoAccounts": "No accounts configured.",
     "aiJunkFilter": "Junk Filtering",
     "aiPriorityDetect": "Priority Detection",
-    "aiAutoDraft": "AI Draft Replies",
     "aiReplyDetect": "No-reply Detection",
     "aiExternalAccess": "External Agent Access",
     "aiAccountFeaturesDesc": "Enable AI features for this account. All need AI enabled and a model API set in AI settings; drafting needs the language model.",

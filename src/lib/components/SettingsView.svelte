@@ -1478,7 +1478,6 @@
   const AI_FEATURE_ROWS: { key: keyof AccountAiFeatures; labelKey: string }[] = [
     { key: 'junkFilter', labelKey: 'settings.aiJunkFilter' },
     { key: 'priorityDetect', labelKey: 'settings.aiPriorityDetect' },
-    { key: 'autoDraft', labelKey: 'settings.aiAutoDraft' },
     { key: 'replyDetect', labelKey: 'settings.aiReplyDetect' },
     { key: 'externalAccess', labelKey: 'settings.aiExternalAccess' },
   ];
@@ -1517,7 +1516,7 @@
   // Feature flags for the account currently open in the Accounts tab.
   let selectedAccountAiFeatures = $derived<AccountAiFeatures>(
     (selectedAccountId ? aiFeaturesByAccount[selectedAccountId] : undefined)
-      ?? { junkFilter: false, priorityDetect: false, autoDraft: false, externalAccess: false, replyDetect: false }
+      ?? { junkFilter: false, priorityDetect: false, externalAccess: false, replyDetect: false }
   );
 
   async function loadAiSettings() {
@@ -1629,7 +1628,7 @@
 
   async function toggleAiFeature(accountId: string, key: keyof AccountAiFeatures) {
     const cur: AccountAiFeatures = aiFeaturesByAccount[accountId]
-      ?? { junkFilter: false, priorityDetect: false, autoDraft: false, externalAccess: false, replyDetect: false };
+      ?? { junkFilter: false, priorityDetect: false, externalAccess: false, replyDetect: false };
     const next: AccountAiFeatures = { ...cur, [key]: !cur[key] };
     aiFeaturesByAccount = { ...aiFeaturesByAccount, [accountId]: next };
     aiFeatureBusy = accountId;

@@ -406,7 +406,6 @@
     "ai": "AI",
     "aiJunkFilter": "Spam-Filterung",
     "aiPriorityDetect": "Prioritätserkennung",
-    "aiAutoDraft": "AI-Antwortentwürfe",
     "aiReplyDetect": "No-Reply-Erkennung",
     "aiExternalAccess": "Externer Agentenzugriff",
     "aiAccountFeaturesDesc": "KI-Funktionen für dieses Konto aktivieren. Alle erfordern aktivierte KI und eine Modell-API in den KI-Einstellungen; Entwürfe erfordern das Sprachmodell.",

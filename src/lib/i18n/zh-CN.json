@@ -406,7 +406,6 @@
     "ai": "AI",
     "aiJunkFilter": "垃圾邮件过滤",
     "aiPriorityDetect": "优先级检测",
-    "aiAutoDraft": "AI 回复草稿",
     "aiReplyDetect": "免回复检测",
     "aiExternalAccess": "外部代理访问",
     "aiAccountFeaturesDesc": "为此账户启用 AI 功能。所有功能都需要开启 AI 并在 AI 设置中设置模型 API；草稿需要语言模型。",

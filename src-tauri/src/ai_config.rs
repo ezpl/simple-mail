@@ -104,7 +104,6 @@ impl AiConfig {
 pub struct AccountAiFeatures {
     pub junk_filter: bool,
     pub priority_detect: bool,
-    pub auto_draft: bool,
     pub external_access: bool,
     /// Let a model judge whether replies to this account's mail can reach
     /// anyone. Off, the address pattern alone decides (no mail leaves).
@@ -117,7 +116,6 @@ impl Default for AccountAiFeatures {
         AccountAiFeatures {
             junk_filter: false,
             priority_detect: false,
-            auto_draft: false,
             external_access: false,
             reply_detect: false,
         }
@@ -145,7 +143,6 @@ pub fn init_ai_tables(conn: &Connection) -> Result<()> {
             account_id      TEXT PRIMARY KEY,
             junk_filter     INTEGER NOT NULL DEFAULT 0,
             priority_detect INTEGER NOT NULL DEFAULT 0,
-            auto_draft      INTEGER NOT NULL DEFAULT 0,
             external_access INTEGER NOT NULL DEFAULT 0,
             FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
         );
@@ -280,7 +277,7 @@ pub fn save_ai_config(conn: &Connection, cfg: &AiConfig) -> Result<()> {
 /// Load a account's feature toggles, defaulting to all-off when no row exists.
 pub fn load_account_features(conn: &Connection, account_id: &str) -> Result<AccountAiFeatures> {
     let mut stmt = conn.prepare(
-        "SELECT junk_filter, priority_detect, auto_draft, external_access, reply_detect
+        "SELECT junk_filter, priority_detect, external_access, reply_detect
          FROM account_ai_features WHERE account_id = ?1",
     )?;
     let mut rows = stmt.query(params![account_id])?;
@@ -288,9 +285,8 @@ pub fn load_account_features(conn: &Connection, account_id: &str) -> Result<Acco
         Ok(AccountAiFeatures {
             junk_filter: row.get::<_, i32>(0)? != 0,
             priority_detect: row.get::<_, i32>(1)? != 0,
-            auto_draft: row.get::<_, i32>(2)? != 0,
-            external_access: row.get::<_, i32>(3)? != 0,
-            reply_detect: row.get::<_, i32>(4)? != 0,
+            external_access: row.get::<_, i32>(2)? != 0,
+            reply_detect: row.get::<_, i32>(3)? != 0,
         })
     } else {
         Ok(AccountAiFeatures::default())
@@ -300,9 +296,9 @@ pub fn load_account_features(conn: &Connection, account_id: &str) -> Result<Acco
 pub fn save_account_features(conn: &Connection, account_id: &str, f: &AccountAiFeatures) -> Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO account_ai_features
-         (account_id, junk_filter, priority_detect, auto_draft, external_access, reply_detect)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![account_id, f.junk_filter as i32, f.priority_detect as i32, f.auto_draft as i32, f.external_access as i32, f.reply_detect as i32],
+         (account_id, junk_filter, priority_detect, external_access, reply_detect)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![account_id, f.junk_filter as i32, f.priority_detect as i32, f.external_access as i32, f.reply_detect as i32],
     )?;
     Ok(())
 }

@@ -406,7 +406,6 @@
     "ai": "AI",
     "aiJunkFilter": "迷惑メールフィルタリング",
     "aiPriorityDetect": "優先度検出",
-    "aiAutoDraft": "AI 返信下書き",
     "aiReplyDetect": "返信不可の検出",
     "aiExternalAccess": "外部エージェントアクセス",
     "aiAccountFeaturesDesc": "このアカウントの AI 機能を有効にします。すべて AI の有効化と AI 設定のモデル API が必要で、下書きには言語モデルが必要です。",

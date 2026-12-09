@@ -406,7 +406,6 @@
     "ai": "AI",
     "aiJunkFilter": "Filtrage du courrier indésirable",
     "aiPriorityDetect": "Détection de priorité",
-    "aiAutoDraft": "Brouillons de réponse par AI",
     "aiReplyDetect": "Détection des no-reply",
     "aiExternalAccess": "Accès des agents externes",
     "aiAccountFeaturesDesc": "Activez les fonctions d'IA pour ce compte. Toutes nécessitent l'IA activée et une API de modèle dans les paramètres d'IA ; les brouillons nécessitent le modèle de langage.",

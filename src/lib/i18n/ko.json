@@ -406,7 +406,6 @@
     "ai": "AI",
     "aiJunkFilter": "정크 필터링",
     "aiPriorityDetect": "우선순위 감지",
-    "aiAutoDraft": "AI 답장 초안",
     "aiReplyDetect": "회신 불가 감지",
     "aiExternalAccess": "외부 에이전트 접근",
     "aiAccountFeaturesDesc": "이 계정의 AI 기능을 켭니다. 모두 AI 활성화와 AI 설정의 모델 API가 필요하며, 초안 작성에는 언어 모델이 필요합니다.",
