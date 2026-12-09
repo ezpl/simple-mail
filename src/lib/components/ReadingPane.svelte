@@ -1178,8 +1178,13 @@
     background: color-mix(in srgb, var(--accent) 6%, var(--bg-primary));
   }
 
+  /* One colour per card in every state: the ring of an open received card is the contact's colour. */
   .message-card.open {
     box-shadow: 0 0 0 1px var(--accent-active, var(--accent));
+  }
+
+  .message-card.received.open {
+    box-shadow: 0 0 0 1px var(--contact-colour);
   }
 
   .card-head {
@@ -1211,13 +1216,23 @@
     text-decoration: underline;
   }
 
+  /* Unread changes no border, so the card keeps its colour and size: bold name and date, and a dot. */
   .message-card.unread {
-    border-width: 2px;
-    border-color: var(--accent);
     cursor: pointer;
   }
-  .message-card.unread .bubble-direction {
+  .message-card.unread .bubble-direction,
+  .message-card.unread .conversation-date {
     font-weight: 700;
+  }
+  .message-card.unread .bubble-direction::before {
+    content: '';
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    vertical-align: middle;
   }
   .bubble-direction {
     font-weight: 600;
