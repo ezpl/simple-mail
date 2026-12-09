@@ -1527,12 +1527,12 @@
   });
 
   function syncCarrierOptions(ids: string[]) {
-    return [{ value: '', label: t('settingsSync.filesOnly') }, ...accounts.filter((a) => ids.includes(a.id)).map((a) => ({ value: a.id, label: a.email }))];
+    return [{ value: '', label: t('settingsSync.carrierOff') }, ...accounts.filter((a) => ids.includes(a.id)).map((a) => ({ value: a.id, label: t('settingsSync.carrierVia', { account: a.email }) }))];
   }
 
   function syncStatus(p: SyncProfile): string {
     if (p.lastError) return p.lastError;
-    if (!p.carrierAccountId) return t('settingsSync.filesOnly');
+    if (!p.carrierAccountId) return t('settingsSync.autoOff');
     if (!p.lastSync) return t('settingsSync.neverSynced');
     const at = new Date(p.lastSync.replace(' ', 'T') + 'Z');
     return t('settingsSync.lastSync', { time: `${formatShortDate(at)} ${formatTime(at)}` });
@@ -1553,9 +1553,12 @@
   }
 
   function handleCreateSyncProfile() {
+    if (!syncNew.name.trim()) { syncError = t('settingsSync.nameMissing'); return; }
+    if (!syncNew.passphrase) { syncError = t('settingsSync.passphraseMissing'); return; }
     if (syncNew.passphrase !== syncNew.repeat) { syncError = t('settingsSync.passphraseMismatch'); return; }
+    if (syncNew.accountIds.length === 0) { syncError = t('settingsSync.accountsMissing'); return; }
     void syncAction(async () => {
-      await createSyncProfile(syncNew.name.trim() || t('settingsSync.namePlaceholder'), syncNew.passphrase, syncNew.accountIds, syncNew.carrier);
+      await createSyncProfile(syncNew.name.trim(),syncNew.passphrase, syncNew.accountIds, syncNew.carrier);
       syncNew = { name: '', passphrase: '', repeat: '', accountIds: [], carrier: '' };
       await runSettingsSync();
     });
@@ -2288,7 +2291,7 @@
             <div class="detail-form">
               <label class="form-row">
                 <span class="form-label">{t('settingsSync.name')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={syncNew.name} placeholder={t('settingsSync.namePlaceholder')} />
+                <input autocomplete="off" class="form-input" type="text" bind:value={syncNew.name} />
               </label>
               <label class="form-row">
                 <span class="form-label">{t('settingsSync.passphrase')}</span>
@@ -2303,7 +2306,12 @@
               {#each syncFree as a (a.id)}
                 <div class="form-row toggle-row">
                   <button type="button" class="toggle-switch" class:on={syncNew.accountIds.includes(a.id)} aria-pressed={syncNew.accountIds.includes(a.id)} aria-label={a.email}
-                    onclick={() => { syncNew.accountIds = syncNew.accountIds.includes(a.id) ? syncNew.accountIds.filter((x) => x !== a.id) : [...syncNew.accountIds, a.id]; }}>
+                    onclick={() => {
+                      const wasEmpty = syncNew.accountIds.length === 0;
+                      syncNew.accountIds = syncNew.accountIds.includes(a.id) ? syncNew.accountIds.filter((x) => x !== a.id) : [...syncNew.accountIds, a.id];
+                      if (wasEmpty) syncNew.carrier = a.id;
+                      else if (syncNew.carrier === a.id && !syncNew.accountIds.includes(a.id)) syncNew.carrier = syncNew.accountIds[0] ?? '';
+                    }}>
                     <span class="toggle-knob"></span>
                   </button>
                   <span class="form-label toggle-label">{a.email}</span>
@@ -2317,7 +2325,7 @@
               </label>
               <div>
                 <button class="btn btn-primary btn-sm" onclick={handleCreateSyncProfile}
-                  disabled={syncBusy || !syncNew.passphrase || syncNew.accountIds.length === 0}>{t('settingsSync.create')}</button>
+                  disabled={syncBusy}>{t('settingsSync.create')}</button>
               </div>
             </div>
           </section>
