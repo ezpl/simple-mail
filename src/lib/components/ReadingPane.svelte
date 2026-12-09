@@ -6,7 +6,7 @@
   import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
   import { formatDate, formatFullDate, formatRegional, formatTime } from '$lib/utils';
   import { learnedSignature, refreshLearnedSignature } from '$lib/learnedSignatures.svelte';
-  import { replySubject, type QuickReplyOptions } from '$lib/replyBody';
+  import { replySubject, type PendingReply, type QuickReplyOptions } from '$lib/replyBody';
   import { isCalendarAttachment, shouldForceSaveAs } from '$lib/utils/attachments';
   import { ensureReadableTextColors } from '$lib/readableColors';
   import { buildMailDocument, hasRemoteContent, isHtmlDocument, unwrapHtmlDocument } from '$lib/emailBody';
@@ -66,9 +66,16 @@
     onToggleView?: (chat: boolean) => void;
     /** The accounts a reply can be sent from, the active one first. */
     sendAccounts?: { id: string; email: string }[];
+    /** Replies from the reply box not yet back as sent copies. */
+    pendingReplies?: PendingReply[];
+    /** Undo the reply whose countdown is running. */
+    onUndoPending?: () => void;
+    /** An undone reply to put back into the reply box. */
+    restoreReply?: { replyToId: string; text: string; options: QuickReplyOptions } | null;
+    onReplyRestored?: () => void;
   }
 
-  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [] }: Props = $props();
+  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, restoreReply = null, onReplyRestored }: Props = $props();
 
   // Messages whose list was left this session; their link goes.
   let unsubscribedIds = $state(new Set<string>());
@@ -247,6 +254,76 @@
       console.error('File picker error:', e);
     }
   }
+
+  // An undone reply comes back into the box, as it was.
+  $effect(() => {
+    const r = restoreReply;
+    if (!r) return;
+    untrack(() => {
+      if (thread.some((m) => m.id === r.replyToId)) {
+        replyText = r.text; replyAll = r.options.all; replyFiles = [...r.options.attachments]; replyAccountId = r.options.accountId;
+        replyField?.focus();
+      }
+      onReplyRestored?.();
+    });
+  });
+
+  // The field starts at four lines and grows with the text up to half the pane, then scrolls.
+  let replyField: HTMLTextAreaElement | undefined = $state();
+  let paneEl: HTMLElement | undefined = $state();
+  function fitReplyField() {
+    const el = replyField;
+    if (!el) return;
+    const max = Math.max(96, (paneEl?.clientHeight ?? 600) / 2);
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, max)}px`;
+    el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden';
+  }
+  $effect(() => {
+    void replyText; void replyField;
+    fitReplyField();
+  });
+
+  // Replies sent from here show at the newest end until their sent copy is in the conversation.
+  let shownPending = $derived(inConversation
+    ? pendingReplies
+      .filter((p) => thread.some((m) => m.id === p.replyToId)
+        && !(p.sent && thread.some((m) => isOwn(m) && new Date(m.date).getTime() >= p.createdAt - 1000)))
+      .sort((a, b) => (newestFirst ? b.createdAt - a.createdAt : a.createdAt - b.createdAt))
+    : []);
+
+  // The newest message stays in full view above the reply box: after a reply is sent off, when its
+  // sent copy takes its place, and while the reply box grows (the scroll area shrinks by as much).
+  let atNewest = false;
+  function showNewest() {
+    const el = scrollEl;
+    if (!el) return;
+    el.scrollTop = newestFirst ? 0 : el.scrollHeight;
+    atNewest = true;
+  }
+  function trackNewest() {
+    const el = scrollEl;
+    if (el) atNewest = newestFirst ? el.scrollTop < 4 : el.scrollHeight - el.scrollTop - el.clientHeight < 4;
+  }
+  let lastPendingIds = '';
+  let lastNewestId = '';
+  $effect(() => {
+    const ids = shownPending.map((p) => p.id).join();
+    const newest = thread.length ? thread[thread.length - 1].id : '';
+    untrack(() => {
+      const added = shownPending.some((p) => !lastPendingIds.split(',').includes(p.id));
+      const replaced = !!lastPendingIds && newest !== lastNewestId;
+      lastPendingIds = ids; lastNewestId = newest;
+      if (added || replaced) requestAnimationFrame(showNewest);
+    });
+  });
+  $effect(() => {
+    const el = scrollEl;
+    if (!el) return;
+    const observer = new ResizeObserver(() => { if (atNewest) showNewest(); });
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
 
   $effect(() => {
     if (!replyMenuOpen && !fromMenuOpen) return;
@@ -612,7 +689,7 @@
   {/if}
 {/snippet}
 
-<section class="reading-pane">
+<section class="reading-pane" bind:this={paneEl}>
   <div class="reading-pane-indicator"></div>
   {#if email && inConversation}
     <!-- A conversation reads like a chat: every message one under the other, each as tall as its content. -->
@@ -649,7 +726,8 @@
             </div>
             <textarea
               class="quick-reply-text"
-              rows="2"
+              rows="4"
+              bind:this={replyField}
               bind:value={replyText}
               placeholder={replyToName ? t('readingPane.replyToName', { name: replyToName }) : t('compose.reply')}
               aria-label={t('compose.reply')}
@@ -709,7 +787,22 @@
         {@render subjectRow(email)}
       </div>
       {#if newestFirst}{@render quickReply()}{/if}
-      <div class="conversation-scroll" bind:this={scrollEl} tabindex="-1" role="feed" aria-label={t('readingPane.conversation')}>
+      {#snippet pendingBubbles()}
+        {#each shownPending as p (p.id)}
+          <article class="message-card sent" class:pending={!p.sent} aria-busy={!p.sent}>
+            <div class="card-head">
+              <span class="card-who"><span class="bubble-direction">{t('readingPane.directionSent')}</span></span>
+              {#if p.remaining !== null}
+                <span class="conversation-date">{t('sendDelay.sending', { seconds: p.remaining })}</span>
+                <button type="button" class="part-toggle" onclick={() => onUndoPending?.()}>{t('sendDelay.cancel')}</button>
+              {/if}
+            </div>
+            <div class="pending-text">{p.text}</div>
+          </article>
+        {/each}
+      {/snippet}
+      <div class="conversation-scroll" bind:this={scrollEl} onscroll={trackNewest} tabindex="-1" role="feed" aria-label={t('readingPane.conversation')}>
+        {#if newestFirst}{@render pendingBubbles()}{/if}
         {#each orderedConversation as m (m.id)}
           {@const own = isOwn(m)}
           {@const open = m.id === email.id}
@@ -778,6 +871,7 @@
             {/if}
           </article>
         {/each}
+        {#if !newestFirst}{@render pendingBubbles()}{/if}
       </div>
       {#if !newestFirst}{@render quickReply()}{/if}
     </div>
@@ -1184,11 +1278,22 @@
     bottom: 100%;
   }
 
+  .message-card.pending {
+    border-style: dashed;
+    border-color: var(--accent);
+  }
+
+  .pending-text {
+    font-size: 13px;
+    color: var(--text-primary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
   .quick-reply-text {
     width: 100%;
-    resize: vertical;
-    min-height: 40px;
-    max-height: 200px;
+    resize: none;
+    overflow-y: hidden;
     padding: 2px 0;
     font: inherit;
     font-size: 13px;

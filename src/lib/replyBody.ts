@@ -71,6 +71,18 @@ export function replyRecipients(email: Email, own: string[], all: boolean): { to
   return { to, cc: [] };
 }
 
+/** A reply from the reply box shown in its conversation before the sent copy arrives. `remaining` is
+ *  the delayed-send countdown while it can still be undone; `sent` once it has gone out. */
+export interface PendingReply {
+  id: string;
+  replyToId: string;
+  text: string;
+  from: string;
+  createdAt: number;
+  sent: boolean;
+  remaining: number | null;
+}
+
 /** What the reply box sends besides its text: to whom, from which account, with which files. */
 export interface QuickReplyOptions {
   all: boolean;

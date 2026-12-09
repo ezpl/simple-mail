@@ -179,7 +179,7 @@
   import { startBenchIfConfigured, installBenchConsole } from '$lib/bench';
   import { ensureReadableTextColors } from '$lib/readableColors';
   import { sanitizeComposeHtml } from '$lib/sanitizeHtml';
-  import { replyRecipients, replySubject, signatureBlock, buildQuotedBody, textToHtml, type QuickReplyOptions } from '$lib/replyBody';
+  import { replyRecipients, replySubject, signatureBlock, buildQuotedBody, textToHtml, type QuickReplyOptions, type PendingReply } from '$lib/replyBody';
   import { cancellationApplies } from '$lib/meetingCancel';
   import { applyAccent, DEFAULT_ACCENT_ID } from '$lib/theme';
   import { setLocale, detectLocale, locale, LANGUAGE_NAMES, t } from '$lib/i18n/index.svelte';
@@ -1373,8 +1373,20 @@
   }
 
   // ── Delayed send: the message waits in the Outbox while a toast counts down ──
-  type DelayedSend = { id: string; accountId: string; remaining: number; restore: { draft: ComposeDraft; mode: ComposeMode | null; replyTo: Email | null } | null };
+  type DelayedSend = { id: string; accountId: string; remaining: number; restore: { draft: ComposeDraft; mode: ComposeMode | null; replyTo: Email | null; quick?: { pendingId: string; text: string; options: QuickReplyOptions } } | null };
   let delayedSend = $state<DelayedSend | null>(null);
+
+  // Replies from the reply box, shown in their conversation from the moment they are sent off.
+  type PendingQuickReply = { id: string; replyToId: string; text: string; from: string; createdAt: number; sent: boolean };
+  let pendingQuickReplies = $state<PendingQuickReply[]>([]);
+  let pendingReplyViews = $derived<PendingReply[]>(pendingQuickReplies.map((p) => ({
+    ...p, remaining: !p.sent && delayedSend?.restore?.quick?.pendingId === p.id ? delayedSend.remaining : null,
+  })));
+  const markPendingSent = (id: string | undefined) => {
+    if (id) pendingQuickReplies = pendingQuickReplies.map((p) => (p.id === id ? { ...p, sent: true } : p));
+  };
+  // An undone reply goes back into the reply box it came from.
+  let restoreQuickReply = $state<{ replyToId: string; text: string; options: QuickReplyOptions } | null>(null);
   let delayedTimer: ReturnType<typeof setInterval> | null = null;
   let sendDelayAsk = $state<((seconds: number) => void) | null>(null);
 
@@ -1390,7 +1402,7 @@
     if (delayedSend) void sendDelayedNow();
     let id: string;
     try { id = await queueDelayedEmail(accountId, outbound, delay); }
-    catch { fireSendEmail(accountId, outbound); return; }
+    catch { fireSendEmail(accountId, outbound); markPendingSent(restore?.quick?.pendingId); return; }
     delayedSend = { id, accountId, remaining: delay, restore };
     void refreshOutbox();
     if (delayedTimer) clearInterval(delayedTimer);
@@ -1411,6 +1423,7 @@
     if (!d) return;
     delayedSend = null;
     stopDelayedTimer();
+    markPendingSent(d.restore?.quick?.pendingId);
     await rescheduleOutboxMessage(d.id, 0).catch(() => {});
     await refreshOutbox();
     await flushOutbox(d.accountId).catch(() => {});
@@ -1427,6 +1440,16 @@
     catch { showToast(t('sendDelay.alreadySending')); void refreshOutbox(); return; }
     void refreshOutbox();
     if (!d.restore) return;
+    const quick = d.restore.quick;
+    if (quick) {
+      pendingQuickReplies = pendingQuickReplies.filter((p) => p.id !== quick.pendingId);
+      const replyToId = d.restore.replyTo?.id ?? '';
+      // Back into the reply box while its conversation is open; otherwise into the composer.
+      if (activeNav === 'mail' && selectedConversation.some((m) => m.id === replyToId)) {
+        restoreQuickReply = { replyToId, text: quick.text, options: quick.options };
+        return;
+      }
+    }
     activeNav = 'mail';
     activeDraftId = createDraftEmail();
     composeAutoFocus = true;
@@ -2064,8 +2087,16 @@
       replyToEmailId: target.id,
     };
     undoMail = null; dismissToast();
-    if (delay > 0) void startDelayedSend(accountId, outbound, delay, { draft, mode: options.all ? 'replyAll' : 'reply', replyTo: target });
-    else fireSendEmail(accountId, outbound);
+    const pending: PendingQuickReply = {
+      id: crypto.randomUUID(), replyToId: target.id, text,
+      from: accounts.find((a) => a.id === accountId)?.email ?? '', createdAt: Date.now(), sent: delay <= 0,
+    };
+    pendingQuickReplies = [...pendingQuickReplies, pending];
+    if (delay > 0) {
+      void startDelayedSend(accountId, outbound, delay, {
+        draft, mode: options.all ? 'replyAll' : 'reply', replyTo: target, quick: { pendingId: pending.id, text, options },
+      });
+    } else fireSendEmail(accountId, outbound);
     setTimeout(() => void refreshOutbox(), 300);
   }
 
@@ -4198,7 +4229,7 @@
                   {/if}
                 </div>
               {/if}
-              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} /></div>
+              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onSaveAttachment={handleSaveAttachment} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} /></div>
             </div>
           {/if}
         {:else if activeNav === 'calendar'}
