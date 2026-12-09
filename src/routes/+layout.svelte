@@ -3,6 +3,7 @@
   import type { Snippet } from 'svelte';
   import { onMount } from 'svelte';
   import { loadRegional } from '$lib/regional.svelte';
+  import { installZoom, zoom } from '$lib/zoom.svelte';
 
   interface Props {
     children: Snippet;
@@ -12,6 +13,7 @@
 
   onMount(() => {
     loadRegional().catch((err) => console.error('regional_settings failed:', err));
+    const removeZoom = installZoom();
 
     // Renderer errors into the backend log file (no devtools in a release
     // build). Best effort: never throws, never recurses.
@@ -144,6 +146,7 @@
     document.addEventListener('scroll', hide, true);
 
     return () => {
+      removeZoom();
       document.removeEventListener('pointerenter', onPointerEnter, true);
       document.removeEventListener('pointerleave', onPointerLeave, true);
       document.removeEventListener('pointerdown', hide, true);
@@ -155,3 +158,30 @@
 </script>
 
 {@render children()}
+{#if zoom.flash}
+  {#key zoom.flash}<div class="zoom-flash" role="status">{zoom.flash}</div>{/key}
+{/if}
+
+<style>
+  .zoom-flash {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 10000;
+    padding: 6px 14px;
+    font-size: 15px;
+    color: var(--text-primary);
+    background: var(--bg-primary);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+    pointer-events: none;
+    animation: zoom-flash-fade 1.2s ease-out forwards;
+  }
+
+  @keyframes zoom-flash-fade {
+    0%, 60% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+</style>

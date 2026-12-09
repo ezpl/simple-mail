@@ -21,6 +21,8 @@ const PER_PC_SETTINGS: &[&str] = &[
     "gmail_all_mail_repaired", "spacer_previews_cleared", "labels_unescape_normalized",
     "logins_extracted", "placeholder_calendars_dropped", "winmail_bodies_cleared", "lastAccountId", "lastFolder",
     "tasks.selectedList", "tasks.showCompleted",
+    // Whole-window zoom depends on this PC's screen; message-text zoom travels.
+    "windowZoom",
 ];
 
 fn is_per_pc_setting(key: &str) -> bool {

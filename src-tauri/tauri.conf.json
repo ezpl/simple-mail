@@ -16,7 +16,8 @@
         "height": 800,
         "minWidth": 950,
         "minHeight": 800,
-        "decorations": false
+        "decorations": false,
+        "zoomHotkeysEnabled": false
       }
     ],
     "security": {

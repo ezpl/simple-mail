@@ -19,6 +19,8 @@ pub async fn open_mail_window(app: AppHandle, requests: State<'_, MailWindowRequ
         .title("Mail")
         .inner_size(900.0, 760.0)
         .min_inner_size(480.0, 400.0)
+        // Ctrl with + / - / wheel is the app's own message-text and window zoom (src/lib/zoom.svelte.ts).
+        .zoom_hotkeys_enabled(false)
         .build()
         .map_err(|e| e.to_string())?;
     Ok(())

@@ -4,6 +4,8 @@
   import { beginRenderTrace, DISABLED_TRACE, type RenderTrace } from '$lib/renderTrace';
   import { open } from '@tauri-apps/plugin-shell';
   import { t } from '$lib/i18n/index.svelte';
+  import { untrack } from 'svelte';
+  import { zoom, handleZoomWheel } from '$lib/zoom.svelte';
 
   interface Props {
     /** The complete document, as built by buildMailDocument. */
@@ -58,9 +60,11 @@
         de.classList.add('__mailSqueeze');
       }
 
+      // Zoomed text: the body's own scroll height is in unzoomed pixels, its box on screen is not.
+      const zoomed = !!doc.body.style.zoom;
       const h = Math.ceil(Math.max(
         doc.documentElement.getBoundingClientRect().height,
-        doc.body.scrollHeight,
+        zoomed ? doc.body.getBoundingClientRect().bottom : doc.body.scrollHeight,
       ));
       const cur = parseInt(iframe.style.height) || 0;
 
@@ -238,6 +242,7 @@
       doc.close();
       writtenDoc = doc;
       writtenHtml = html;
+      applyTextZoom(doc);
       trace.mark('write');
 
       const { schedule, cancel } = makeResizeScheduler(iframe);
@@ -331,6 +336,9 @@
           if (cancelled) evt.preventDefault();
         });
 
+        // Ctrl+wheel over the message zooms like it does anywhere else in the window.
+        doc.addEventListener('wheel', (evt) => { handleZoomWheel(evt); }, { passive: false });
+
         // Notify parent when iframe content gets focus
         doc.addEventListener('focus', () => onFocus?.(), true);
 
@@ -349,6 +357,24 @@
       }
     } catch { /* ignore */ }
   }
+
+  /** The message text zoom (Ctrl with + / - / wheel), on the body so the frame is measured zoomed. */
+  function applyTextZoom(doc: Document) {
+    if (doc.body) doc.body.style.zoom = zoom.text === 1 ? '' : String(zoom.text);
+  }
+
+  // A zoom change re-measures the frame, smaller included.
+  $effect(() => {
+    void zoom.text;
+    untrack(() => {
+      const iframe = iframeEl;
+      const doc = iframe?.contentDocument;
+      if (!iframe || !doc?.body) return;
+      applyTextZoom(doc);
+      iframeInitialized = false;
+      requestAnimationFrame(() => resizeIframe(iframe));
+    });
+  });
 
   // An iframe moved in the page (a conversation turned round) starts over with an empty document;
   // the message is written into it again and the frame sized afresh.
