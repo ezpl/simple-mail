@@ -5,6 +5,7 @@
   import { flattenFolders } from '$lib/folderTree';
   import { folderDisplayName } from '$lib/folderName';
   import { FOLDER_COLOURS, type FolderColour } from '$lib/folderColours.svelte';
+  import { folderDrag, setFolderDropTarget, beginFolderDrag, type FolderDragKind } from '$lib/folderDrag.svelte';
 
   interface Props {
     folders: Folder[];
@@ -46,10 +47,6 @@
     onDropMessages,
     onMarkFolderRead,
   }: Props = $props();
-
-  /** Drag payload types: a folder of this pane, or messages from the list. */
-  const FOLDER_DRAG = 'application/x-simple-mail-folder';
-  const MESSAGES_DRAG = 'application/x-simple-mail-messages';
 
   // ── Inline name field: a new folder under `parent`, or a new name for `id` ──
   let editing = $state<{ mode: 'create'; parent: string } | { mode: 'rename'; id: string } | null>(null);
@@ -112,49 +109,52 @@
     return parent === '' || (canHoldFolders(parent) && !subtree(id).has(parent));
   }
 
-  // ── Drag and drop ──
-  let draggedFolder = $state<string | null>(null);
-  let dropTarget = $state<string | null>(null);
+  // ── Drag and drop (pointer events, see folderDrag) ──
+  let dropTarget = $derived(folderDrag.over);
+  let paneEl = $state<HTMLElement>();
 
-  function dragStart(ev: DragEvent, id: string) {
-    if (!isOwn(id) || editing) { ev.preventDefault(); return; }
-    draggedFolder = id;
-    ev.dataTransfer?.setData(FOLDER_DRAG, id);
-    if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move';
+  $effect(() => {
+    setFolderDropTarget({
+      accepts(kind: FolderDragKind, source: string, target: string) {
+        if (kind === 'folder') return canMoveInto(source, target);
+        const f = folders.find((x) => x.id === target);
+        return !!f && f.selectable !== false && target !== 'outbox' && target !== 'drafts';
+      },
+      drop(kind: FolderDragKind, source: string, target: string) {
+        if (kind === 'folder') onMoveFolder?.(source, target, true);
+        else onDropMessages?.(target);
+      },
+    });
+    return () => setFolderDropTarget(null);
+  });
+
+  function pressRow(ev: PointerEvent, folder: Folder) {
+    if (isOwn(folder.id) && !editing) beginFolderDrag(ev, 'folder', folder.id, () => folderDisplayName(folder));
   }
 
-  function accepts(ev: DragEvent, target: string): boolean {
-    const types = ev.dataTransfer?.types ?? [];
-    if (types.includes(FOLDER_DRAG)) return !!draggedFolder && canMoveInto(draggedFolder, target);
-    if (types.includes(MESSAGES_DRAG)) {
-      const f = folders.find((x) => x.id === target);
-      return !!f && f.selectable !== false && target !== 'outbox' && target !== 'drafts';
-    }
-    return false;
-  }
+  // A collapsed folder opens after the pointer rests on it.
+  const EXPAND_AFTER_MS = 700;
+  $effect(() => {
+    const id = folderDrag.hover;
+    if (!folderDrag.kind || !id || expanded.has(id) || !sortedFolders.find((r) => r.folder.id === id)?.hasChildren) return;
+    const timer = setTimeout(() => (expanded = new Set([...expanded, id])), EXPAND_AFTER_MS);
+    return () => clearTimeout(timer);
+  });
 
-  function dragOver(ev: DragEvent, target: string) {
-    if (!accepts(ev, target)) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
-    dropTarget = target;
-  }
-
-  function drop(ev: DragEvent, target: string) {
-    if (!accepts(ev, target)) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    dropTarget = null;
-    if (ev.dataTransfer?.types.includes(FOLDER_DRAG) && draggedFolder) onMoveFolder?.(draggedFolder, target, true);
-    else onDropMessages?.(target);
-    draggedFolder = null;
-  }
-
-  function dragEnd() {
-    draggedFolder = null;
-    dropTarget = null;
-  }
+  // The pane scrolls while the pointer is near its top or bottom edge.
+  const SCROLL_EDGE_PX = 32;
+  $effect(() => {
+    if (!folderDrag.kind || !paneEl) return;
+    const pane = paneEl;
+    const timer = setInterval(() => {
+      const r = pane.getBoundingClientRect();
+      const { x, y } = folderDrag;
+      if (x < r.left || x > r.right || y < r.top || y > r.bottom) return;
+      if (y < r.top + SCROLL_EDGE_PX) pane.scrollTop -= 8;
+      else if (y > r.bottom - SCROLL_EDGE_PX) pane.scrollTop += 8;
+    }, 16);
+    return () => clearInterval(timer);
+  });
 
   function doMove(id: string, parent: string) {
     closeMenu();
@@ -394,14 +394,9 @@
     class:drop-target={dropTarget === folder.id}
     style:padding-left="{16 + depth * 22}px"
     data-folder-id={folder.id}
-    draggable={isOwn(folder.id)}
+    onpointerdown={(ev) => pressRow(ev, folder)}
     onclick={() => { if (folder.selectable !== false) onSelectFolder(folder.id); }}
     oncontextmenu={(ev) => contextMenu(ev, folder.id)}
-    ondragstart={(ev) => dragStart(ev, folder.id)}
-    ondragend={dragEnd}
-    ondragover={(ev) => dragOver(ev, folder.id)}
-    ondragleave={() => { if (dropTarget === folder.id) dropTarget = null; }}
-    ondrop={(ev) => drop(ev, folder.id)}
   >
     {#if hasChildren}
       <span
@@ -460,7 +455,7 @@
   {/if}
 {/snippet}
 
-<aside class="folder-pane" class:active>
+<aside class="folder-pane" class:active bind:this={paneEl}>
   <!-- Folders -->
   <div class="folder-section">
     <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -495,10 +490,8 @@
   <div
     class="folder-pane-rest"
     class:drop-target={dropTarget === ''}
+    data-folder-drop-root
     oncontextmenu={(ev) => contextMenu(ev, null)}
-    ondragover={(ev) => dragOver(ev, '')}
-    ondragleave={() => { if (dropTarget === '') dropTarget = null; }}
-    ondrop={(ev) => drop(ev, '')}
   ></div>
 
   {#if menu}

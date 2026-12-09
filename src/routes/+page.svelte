@@ -736,7 +736,7 @@
       const isEditing = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.isContentEditable;
 
       // ── Don't intercept shortcuts when a modal/overlay/dialog is open ──
-      if (showSettings || requireAccountSetup || folderModal) return;
+      if (showSettings || requireAccountSetup || folderModal || movePicker) return;
       if (target instanceof Element && target.closest('[role="alertdialog"]')) return;
       if (target instanceof Element && target.closest('.ev-modal')) return;
       if (document.querySelector('.ev-delete-recur-dialog')) return;
@@ -1144,6 +1144,8 @@
       if (e.key === 'Backspace' && !mod && !e.shiftKey) { e.preventDefault(); handleArchiveSelectedEmail(); return; }
       // Move: Ctrl+Shift+V — toggle move menu in CommandBar
       if (mod && e.shiftKey && e.key === 'V') { e.preventDefault(); showMoveMenu = !showMoveMenu; return; }
+      // Move to…: Ctrl+Shift+M, a picker with a filter field (the folder pane uses it to move the folder)
+      if (mod && e.shiftKey && !e.altKey && e.code === 'KeyM' && (focusedPane === 'messages' || focusedPane === 'reading')) { e.preventDefault(); openMovePicker(); return; }
       // Reply: Ctrl+R / Reply All: Ctrl+Shift+R
       if (mod && e.key === 'r') { e.preventDefault(); if (!selectedEmail?.noReply) handleCompose(e.shiftKey ? 'replyAll' : 'reply'); return; }
       // Forward: Ctrl+Shift+F
@@ -3073,7 +3075,7 @@
   function handleRowContextMenu(email: Email, ev: MouseEvent) {
     ev.preventDefault();
     if (!checkedEmailIds.has(email.id)) handleSelectEmail(email);
-    rowMenu = { x: Math.min(ev.clientX, window.innerWidth - 200), y: Math.min(ev.clientY, window.innerHeight - 40), open: false };
+    rowMenu = { x: Math.min(ev.clientX, window.innerWidth - 248), y: Math.min(ev.clientY, window.innerHeight - 40), open: false };
   }
   $effect(() => {
     if (!rowMenu) return;
@@ -3081,6 +3083,25 @@
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
   });
+
+  // Ctrl+Shift+M: Move to… under the selected row, keyboard first.
+  let movePicker = $state<{ x: number; y: number } | null>(null);
+  let movePickerReturn: HTMLElement | null = null;
+  function openMovePicker() {
+    const row = document.querySelector<HTMLElement>('.email-item.selected')?.getBoundingClientRect();
+    movePickerReturn = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    rowMenu = null;
+    showMoveMenu = false;
+    movePicker = {
+      x: Math.max(8, Math.min(row ? row.left + 24 : window.innerWidth / 2 - 130, window.innerWidth - 280)),
+      y: Math.max(8, Math.min(row ? row.bottom + 2 : 120, window.innerHeight - 380)),
+    };
+  }
+  function closeMovePicker() {
+    movePicker = null;
+    movePickerReturn?.focus();
+    movePickerReturn = null;
+  }
 
   function handleMoveEmail(targetFolder: string) {
     rowMenu = null;
@@ -4322,14 +4343,23 @@
             </button>
           {/if}
           <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = true)} onclick={() => rowMenu && (rowMenu.open = true)}>
-            <span>{t('folders.moveTo')}</span><span aria-hidden="true">›</span>
+            <span>{t('folders.moveTo')}</span><span class="row-menu-shortcut">Ctrl+Shift+M ›</span>
           </button>
           {#if rowMenu.open}
             {@const top = Math.max(8, Math.min(rowMenu.y, window.innerHeight - 420))}
-            <div class="row-submenu" style="top: {top}px; max-height: calc(100vh - {top + 8}px); {rowMenu.x + 400 > window.innerWidth ? `right: ${window.innerWidth - rowMenu.x}px` : `left: ${rowMenu.x + 196}px`};">
+            <div class="row-submenu" style="top: {top}px; max-height: calc(100vh - {top + 8}px); {rowMenu.x + 448 > window.innerWidth ? `right: ${window.innerWidth - rowMenu.x}px` : `left: ${rowMenu.x + 244}px`};">
               <MoveMenu folders={activeFolders} currentFolder={activeFolder} recent={recentMoveFolders} onMove={handleMoveEmail} />
             </div>
           {/if}
+        </div>
+      {/if}
+
+      {#if movePicker}
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div class="row-menu-backdrop" onclick={closeMovePicker} oncontextmenu={(e) => { e.preventDefault(); closeMovePicker(); }}></div>
+        <div class="row-submenu" role="menu" tabindex="-1" style="left: {movePicker.x}px; top: {movePicker.y}px; max-height: calc(100vh - {movePicker.y + 8}px);">
+          <MoveMenu folders={activeFolders} currentFolder={activeFolder} recent={recentMoveFolders} filterable onMove={(id) => { closeMovePicker(); handleMoveEmail(id); }} onCancel={closeMovePicker} />
         </div>
       {/if}
 
@@ -4819,7 +4849,7 @@
   }
 
   .row-menu {
-    width: 192px;
+    width: 240px;
   }
 
   .row-submenu {
@@ -4836,6 +4866,10 @@
     color: var(--text-primary);
     border-radius: 4px;
     text-align: left;
+  }
+
+  .row-menu-shortcut {
+    color: var(--text-secondary);
   }
 
   .row-menu-item:hover {

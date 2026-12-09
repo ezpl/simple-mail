@@ -9,16 +9,51 @@
     currentFolder: string;
     recent: string[];
     onMove: (folderId: string) => void;
+    /** A filter field, focused, with arrows, Enter and Esc. */
+    filterable?: boolean;
+    onCancel?: () => void;
   }
 
-  let { folders, currentFolder, recent, onMove }: Props = $props();
+  let { folders, currentFolder, recent, onMove, filterable = false, onCancel }: Props = $props();
 
   let rows = $derived(flattenFolders(folders, folderDisplayName));
+  const canTake = (f: Folder) => f.selectable !== false && f.id !== currentFolder;
   let recentFolders = $derived(
     recent
       .map((id) => folders.find((f) => f.id === id))
-      .filter((f): f is Folder => !!f && f.selectable !== false && f.id !== currentFolder)
+      .filter((f): f is Folder => !!f && canTake(f))
   );
+
+  let query = $state('');
+  let active = $state(0);
+  let listEl = $state<HTMLElement>();
+  let matches = $derived.by(() => {
+    const q = query.trim().toLocaleLowerCase();
+    return q ? rows.map((r) => r.folder).filter((f) => canTake(f) && folderDisplayName(f).toLocaleLowerCase().includes(q)) : [];
+  });
+  /** The options the arrows step through, in the order shown. */
+  let nav = $derived(
+    query.trim()
+      ? matches.map((f) => `f:${f.id}`)
+      : [...recentFolders.map((f) => `r:${f.id}`), ...rows.filter((r) => canTake(r.folder)).map((r) => `t:${r.folder.id}`)]
+  );
+  let activeKey = $derived(filterable ? nav[Math.min(active, nav.length - 1)] : undefined);
+
+  $effect(() => {
+    if (activeKey) listEl?.querySelector(`[data-nav="${CSS.escape(activeKey)}"]`)?.scrollIntoView({ block: 'nearest' });
+  });
+
+  function focusField(node: HTMLInputElement) {
+    node.focus();
+  }
+
+  function filterKey(ev: KeyboardEvent) {
+    ev.stopPropagation();
+    if (ev.key === 'ArrowDown') { ev.preventDefault(); active = Math.min(active + 1, nav.length - 1); }
+    else if (ev.key === 'ArrowUp') { ev.preventDefault(); active = Math.max(active - 1, 0); }
+    else if (ev.key === 'Enter') { ev.preventDefault(); if (activeKey) onMove(activeKey.slice(2)); }
+    else if (ev.key === 'Escape') { ev.preventDefault(); onCancel?.(); }
+  }
 </script>
 
 {#snippet icon(folder: Folder)}
@@ -27,22 +62,44 @@
   </svg>
 {/snippet}
 
+{#if filterable}
+  <input
+    class="move-filter"
+    type="text"
+    placeholder={t('messageList.filter')}
+    aria-label={t('messageList.filter')}
+    bind:value={query}
+    use:focusField
+    oninput={() => (active = 0)}
+    onkeydown={filterKey}
+  />
+{/if}
+<div bind:this={listEl}>
+{#if query.trim()}
+  {#each matches as folder (folder.id)}
+    <button class="move-option" class:highlight={activeKey === `f:${folder.id}`} data-nav="f:{folder.id}" tabindex="-1" onclick={() => onMove(folder.id)}>{@render icon(folder)}{folderDisplayName(folder)}</button>
+  {/each}
+{:else}
 {#if recentFolders.length > 0}
   <div class="move-heading">{t('folders.recentFolders')}</div>
   {#each recentFolders as folder (folder.id)}
-    <button class="move-option" tabindex="-1" onclick={() => onMove(folder.id)}>{@render icon(folder)}{folderDisplayName(folder)}</button>
+    <button class="move-option" class:highlight={activeKey === `r:${folder.id}`} data-nav="r:{folder.id}" tabindex="-1" onclick={() => onMove(folder.id)}>{@render icon(folder)}{folderDisplayName(folder)}</button>
   {/each}
   <div class="move-separator"></div>
 {/if}
 {#each rows as row (row.folder.id)}
   <button
     class="move-option"
+    class:highlight={activeKey === `t:${row.folder.id}`}
+    data-nav="t:{row.folder.id}"
     tabindex="-1"
     style:padding-left="{10 + row.depth * 14}px"
-    disabled={row.folder.selectable === false || row.folder.id === currentFolder}
+    disabled={!canTake(row.folder)}
     onclick={() => onMove(row.folder.id)}
   >{@render icon(row.folder)}{folderDisplayName(row.folder)}</button>
 {/each}
+{/if}
+</div>
 
 <style>
   .move-heading {
@@ -77,6 +134,18 @@
     color: var(--text-secondary);
   }
 
+  .move-filter {
+    width: 100%;
+    margin-bottom: 4px;
+    padding: 5px 8px;
+    font-size: 12.5px;
+    border: 1px solid var(--border-light);
+    border-radius: 4px;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+  }
+
+  .move-option.highlight,
   .move-option:hover:not(:disabled) {
     background: var(--bg-hover);
   }

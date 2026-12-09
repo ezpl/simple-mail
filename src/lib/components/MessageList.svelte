@@ -4,6 +4,7 @@
   import { formatDate } from '$lib/utils';
   import { contactColour } from '$lib/contactColour';
   import { t } from '$lib/i18n/index.svelte';
+  import { beginFolderDrag } from '$lib/folderDrag.svelte';
   import { mailView, setThreadPreview, type ThreadPreview } from '$lib/mailView.svelte';
 
   interface Props {
@@ -227,19 +228,10 @@
   }
 
   /** Drag a row: the selection when the row is in it, else the row alone. */
-  function dragRow(ev: DragEvent, email: Email) {
+  function dragRow(ev: PointerEvent, email: Email) {
+    if ((ev.target as HTMLElement).closest('button, input, a')) return;
     const ids = checkedIds.has(email.id) ? [...checkedIds] : [email.id];
-    const count = onDragMessages?.(ids) ?? ids.length;
-    if (!ev.dataTransfer) return;
-    ev.dataTransfer.setData('application/x-simple-mail-messages', String(count));
-    ev.dataTransfer.effectAllowed = 'move';
-    const badge = document.createElement('div');
-    badge.className = 'drag-count-badge';
-    badge.textContent = String(count);
-    badge.style.cssText = 'position:fixed;top:-100px;left:-100px;padding:2px 8px;border-radius:10px;background:var(--accent-text-active,#0078d4);color:#fff;font:600 12px sans-serif;';
-    document.body.appendChild(badge);
-    ev.dataTransfer.setDragImage(badge, -8, -8);
-    setTimeout(() => badge.remove(), 0);
+    beginFolderDrag(ev, 'messages', email.id, () => String(onDragMessages?.(ids) ?? ids.length));
   }
 
   // Clear reading pane if selected email isn't in the current visible list
@@ -454,8 +446,7 @@
         class:unread={!email.isRead}
         role="button"
         tabindex="0"
-        draggable="true"
-        ondragstart={(e) => dragRow(e, email)}
+        onpointerdown={(e) => dragRow(e, email)}
         onclick={(e) => clickRow(email, e)}
         oncontextmenu={(e) => onContextMenu?.(email, e)}
         ondblclick={() => onOpenWindow?.(email)}
@@ -482,8 +473,7 @@
         class:checked={checkedIds.has(email.id)}
         role="button"
         tabindex="0"
-        draggable="true"
-        ondragstart={(e) => dragRow(e, email)}
+        onpointerdown={(e) => dragRow(e, email)}
         onclick={(e) => clickRow(email, e)}
         oncontextmenu={(e) => onContextMenu?.(email, e)}
         ondblclick={() => { if (email.folder === 'drafts') onOpenDraft?.(email); else onOpenWindow?.(email); }}

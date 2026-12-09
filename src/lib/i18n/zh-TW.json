@@ -266,7 +266,7 @@
     "archive": "封存",
     "archiveShortcut": "封存 (Backspace)",
     "junk": "垃圾郵件",
-    "moveTo": "移動至 (Ctrl+Shift+V)",
+    "moveTo": "移動至 (Ctrl+Shift+M)",
     "headers": "郵件標頭",
     "print": "列印",
     "printShortcut": "列印 (Ctrl+P)",
