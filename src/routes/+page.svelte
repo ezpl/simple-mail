@@ -173,6 +173,7 @@
   import { groupThreads } from '$lib/threading';
   import { mailView, loadMailView, setConversationOrder, setConversationView, FLAT_FOLDERS } from '$lib/mailView.svelte';
   import { sendDelay, loadSendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
+  import { loadBlockedTypes } from '$lib/blockedTypes.svelte';
   import { loadRemoteImages, applyRemoteImagesSetting } from '$lib/remoteImages.svelte';
   import { openMailWindow, openMailArg, launchMailArg } from '$lib/mailWindow';
   import { folderColour, loadFolderColours, setFolderColour, type FolderColour } from '$lib/folderColours.svelte';
@@ -1145,7 +1146,7 @@
       const loadedLocale = await loadLocale();
       setLocale(loadedLocale ?? detectLocale());
       const [, lastAccountId, lastFolder] = await Promise.all([
-        Promise.all([loadMailView(), loadFolderColours(), loadSendDelay(), loadRemoteImages()]),
+        Promise.all([loadMailView(), loadFolderColours(), loadSendDelay(), loadRemoteImages(), loadBlockedTypes()]),
         loadSetting('lastAccountId'), loadSetting('lastFolder'),
       ]);
       accounts = loadedAccounts;

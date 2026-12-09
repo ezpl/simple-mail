@@ -3401,8 +3401,8 @@ fn sanitize_attachment_filename(filename: &str) -> String {
     if base.is_empty() { "attachment".to_string() } else { base.to_string() }
 }
 
-/// Extensions that run code or carry it when opened; kept in step with
-/// src/lib/utils/attachments.ts, which forces Save As for the same set.
+/// Extensions that run code or carry it when opened: the default of the synced `blockedFileTypes` setting.
+/// Kept in step with src/lib/utils/attachments.ts, which forces Save As for the same set.
 const BLOCKED_OPEN_EXTENSIONS: &[&str] = &[
     "exe", "com", "scr", "pif", "cpl", "dll", "sys", "drv",
     "bat", "cmd", "ps1", "ps2", "psc1", "psc2", "psm1", "psd1",
@@ -3438,12 +3438,38 @@ fn mark_from_internet(path: &std::path::Path) {
     let _ = path;
 }
 
-/// True when a sanitised attachment name must be saved, never opened.
-fn is_blocked_for_open(sanitized: &str) -> bool {
-    match sanitized.rsplit_once('.') {
-        Some((_, ext)) => BLOCKED_OPEN_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()),
+/// The settings key holding the blocked extensions as a JSON array; empty or missing means the default list.
+const BLOCKED_TYPES_KEY: &str = "blockedFileTypes";
+
+/// The extensions that are saved, never opened or previewed: the stored list, or the default.
+fn blocked_extensions(conn: &rusqlite::Connection) -> Vec<String> {
+    let stored: Vec<String> = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [BLOCKED_TYPES_KEY], |r| r.get::<_, String>(0))
+        .ok()
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default();
+    let stored: Vec<String> = stored.iter().map(|e| e.trim().trim_start_matches('.').to_lowercase()).filter(|e| !e.is_empty()).collect();
+    if stored.is_empty() {
+        BLOCKED_OPEN_EXTENSIONS.iter().map(|e| e.to_string()).collect()
+    } else {
+        stored
+    }
+}
+
+/// True when an attachment name must be saved, never opened. Matches the final extension, case-insensitively,
+/// after trailing dots and spaces are dropped as Windows drops them: "invoice.exe." and "a.tar.GZ " both match.
+fn is_blocked_for_open(name: &str, blocked: &[String]) -> bool {
+    let name = name.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    match name.rsplit_once('.') {
+        Some((_, ext)) => blocked.iter().any(|b| b.eq_ignore_ascii_case(ext.trim())),
         None => false,
     }
+}
+
+/// The blocked extensions of `state`'s database.
+fn blocked_list(state: &tauri::State<'_, AppState>) -> Result<Vec<String>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    Ok(blocked_extensions(&conn))
 }
 
 /// Fetch one attachment's bytes from the server.
@@ -3543,7 +3569,7 @@ async fn open_attachment(
     // A per-email temp directory so different attachments don't collide
     let tmp_dir = opened_attachments_dir().join(&email_id);
     let safe_name = sanitize_attachment_filename(&filename);
-    if is_blocked_for_open(&safe_name) {
+    if is_blocked_for_open(&safe_name, &blocked_list(&state)?) {
         return Err(format!("\"{}\" can run code when opened. Use Save As… instead.", safe_name));
     }
     let tmp_path = place_attachment(&tmp_dir, &safe_name, &bytes)?;
@@ -3627,7 +3653,7 @@ async fn attachment_content(
     attachment_index: usize,
 ) -> Result<tauri::ipc::Response, String> {
     let (filename, bytes) = load_attachment_bytes(&state, &account_id, &email_id, attachment_index).await?;
-    if is_blocked_for_open(&sanitize_attachment_filename(&filename)) {
+    if is_blocked_for_open(&sanitize_attachment_filename(&filename), &blocked_list(&state)?) {
         return Err(format!("\"{filename}\" can run code when opened. Use Save As… instead."));
     }
     Ok(tauri::ipc::Response::new(bytes))
@@ -3643,12 +3669,13 @@ async fn save_all_attachments(
     dir: String,
 ) -> Result<usize, String> {
     let (_, raw) = load_attachment_bytes(&state, &account_id, &email_id, ALL_ATTACHMENTS).await?;
+    let blocked = blocked_list(&state)?;
     let raw = String::from_utf8_lossy(&raw).into_owned();
     let dir = std::path::Path::new(&dir);
     let mut saved = 0;
     for (name, bytes) in (0..).map_while(|i| imap_client::extract_attachment_bytes(&raw, i)) {
         let safe = sanitize_attachment_filename(&name);
-        if is_blocked_for_open(&safe) {
+        if is_blocked_for_open(&safe, &blocked) {
             continue;
         }
         let (stem, ext) = match safe.rsplit_once('.') {
@@ -8473,12 +8500,25 @@ SUMMARY:Planning Review\r\n",
 
     #[test]
     fn dangerous_attachments_cannot_be_opened() {
-        for name in ["invoice.exe", "invoice.exe.", "invoice.EXE . .", "help.chm", "page.html", "disk.vhdx", "app.msix", "add.xll", "snap.msc"] {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)").unwrap();
+        let default = blocked_extensions(&conn);
+        for name in ["invoice.exe", "invoice.exe.", "invoice.EXE . .", "help.chm", "page.html", "disk.vhdx", "app.msix", "add.xll", "snap.msc", "x.tar.gz"] {
             let safe = sanitize_attachment_filename(name);
-            assert!(is_blocked_for_open(&safe), "{name} opened as {safe}");
+            assert!(is_blocked_for_open(&safe, &default), "{name} opened as {safe}");
+            assert!(is_blocked_for_open(name, &default), "{name} opened unsanitised");
         }
         assert_eq!(sanitize_attachment_filename("invoice.pdf:x.exe"), "invoice.pdf");
-        assert!(!is_blocked_for_open(&sanitize_attachment_filename("report.pdf.")));
+        assert!(!is_blocked_for_open(&sanitize_attachment_filename("report.pdf."), &default));
+
+        // A user-edited list replaces the default; an empty one means the default again.
+        conn.execute("INSERT INTO settings VALUES (?1, ?2)", [BLOCKED_TYPES_KEY, r#"[".PDF", "exe"]"#]).unwrap();
+        let edited = blocked_extensions(&conn);
+        assert!(is_blocked_for_open("report.pdf. ", &edited));
+        assert!(is_blocked_for_open("invoice.exe.", &edited));
+        assert!(!is_blocked_for_open("archive.zip", &edited));
+        conn.execute("UPDATE settings SET value = '[]' WHERE key = ?1", [BLOCKED_TYPES_KEY]).unwrap();
+        assert!(is_blocked_for_open("archive.zip", &blocked_extensions(&conn)));
     }
 
     #[test]

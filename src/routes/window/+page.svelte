@@ -11,6 +11,7 @@
   import type { ComposeDraft, ComposeMode, Contact, Email } from '$lib/types';
   import { deleteOutboxMessage, fetchEmailBody, flushOutbox, loadAccentColor, loadLocale, loadTheme, openAttachment, queueDelayedEmail, saveAttachment } from '$lib/data/dataService';
   import { sendDelay, loadSendDelay } from '$lib/sendDelay.svelte';
+  import { loadBlockedTypes } from '$lib/blockedTypes.svelte';
   import { fireDeleteEmail, fireSendEmail } from '$lib/stores/mailStore.svelte';
   import { applyAccent } from '$lib/theme';
   import { setLocale, detectLocale, t } from '$lib/i18n/index.svelte';
@@ -47,7 +48,7 @@
   }
 
   onMount(async () => {
-    const [theme, accent, loc] = await Promise.all([loadTheme(), loadAccentColor(), loadLocale(), loadRemoteImages(), loadSendDelay()]);
+    const [theme, accent, loc] = await Promise.all([loadTheme(), loadAccentColor(), loadLocale(), loadRemoteImages(), loadSendDelay(), loadBlockedTypes()]);
     setLocale(loc ?? detectLocale());
     darkMode = theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
     document.documentElement.setAttribute('data-theme', darkMode ? 'dark' : 'light');

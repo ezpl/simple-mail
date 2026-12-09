@@ -10,6 +10,7 @@
   import { replySubject, type PendingReply, type QuickReplyOptions } from '$lib/replyBody';
   import { isCalendarAttachment, shouldForceSaveAs } from '$lib/utils/attachments';
   import AttachmentPreview from './AttachmentPreview.svelte';
+  import { blockedTypes } from '$lib/blockedTypes.svelte';
   import { ensureReadableTextColors } from '$lib/readableColors';
   import { buildMailDocument, hasRemoteContent, isHtmlDocument, unwrapHtmlDocument } from '$lib/emailBody';
   import { escapeHtml, sanitizeMailHtml } from '$lib/sanitizeHtml';
@@ -410,7 +411,7 @@
     e.preventDefault();
     attachMenu = {
       x: e.clientX, y: e.clientY, index, filename, email: m,
-      unsafe: shouldForceSaveAs(filename, mimeType),
+      unsafe: shouldForceSaveAs(filename, mimeType, blockedTypes.list),
       calendar: isCalendarAttachment(filename, mimeType),
     };
   }

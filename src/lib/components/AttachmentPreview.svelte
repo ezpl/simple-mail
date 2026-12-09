@@ -9,6 +9,7 @@
   import type { Attachment } from '$lib/types';
   import { t } from '$lib/i18n/index.svelte';
   import { getExtension, shouldForceSaveAs } from '$lib/utils/attachments';
+  import { blockedTypes } from '$lib/blockedTypes.svelte';
 
   interface Props {
     attachments: Attachment[];
@@ -40,7 +41,7 @@
   let position = $state(0);
   $effect(() => { position = Math.max(0, Math.min(attachments.length - 1, start)); });
   let current = $derived(attachments[position]);
-  let blocked = $derived(current ? shouldForceSaveAs(current.filename, current.mimeType) : true);
+  let blocked = $derived(current ? shouldForceSaveAs(current.filename, current.mimeType, blockedTypes.list) : true);
   let shape = $derived(current && !blocked ? KINDS[getExtension(current.filename)] : undefined);
 
   let url = $state<string | null>(null);

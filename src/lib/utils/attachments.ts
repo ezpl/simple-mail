@@ -130,12 +130,16 @@ export function isArchiveAttachment(filename: string, mimeType?: string): boolea
   return false;
 }
 
+/** The default of the editable blocked list: every executable and archive extension above. */
+export const DEFAULT_BLOCKED_EXTENSIONS: readonly string[] = [...EXECUTABLE_EXTENSIONS, ...ARCHIVE_EXTENSIONS];
+
 /**
- * Force Save As (no Open) when an attachment could execute code. Archives
- * count, since they commonly carry executables and we want the user to
- * extract them deliberately.
+ * Force Save As (no Open) when an attachment could execute code. A name with an extension is judged by the
+ * blocked list in force (`blocked`, the user's edited list); a name without one by its MIME type.
  */
-export function shouldForceSaveAs(filename: string, mimeType?: string): boolean {
+export function shouldForceSaveAs(filename: string, mimeType?: string, blocked: readonly string[] = DEFAULT_BLOCKED_EXTENSIONS): boolean {
+  const ext = getExtension(filename);
+  if (ext) return blocked.includes(ext);
   return isExecutableAttachment(filename, mimeType) || isArchiveAttachment(filename, mimeType);
 }
 

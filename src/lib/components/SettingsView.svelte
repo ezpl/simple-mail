@@ -1,5 +1,17 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+
+  // ── Blocked file types ──
+  let newBlockedType = $state('');
+  async function removeBlockedType(ext: string) {
+    if (!(await ask(t('settings.blockedTypesRemoveConfirm', { ext })))) return;
+    setBlockedTypes(blockedTypes.list.filter((e) => e !== ext));
+  }
+  function addBlockedType() {
+    const ext = newBlockedType.trim().replace(/^\.+/, '').toLowerCase();
+    if (ext) setBlockedTypes([...blockedTypes.list, ext]);
+    newBlockedType = '';
+  }
   import { getVersion } from '@tauri-apps/api/app';
   import type { Account, MailServerSettings, CalDavSettings, CardDavSettings, Theme, AiConfigInput, AccountAiFeatures } from '$lib/types';
   import { standardFolderChoices, setStandardFolder, type StandardFolderChoices } from '$lib/data/dataService';
@@ -8,6 +20,8 @@
   import { mailView, setThreaded, setConversationOrder, type ConversationOrder } from '$lib/mailView.svelte';
   import { sendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
   import { remoteImages, forgetSender, forgetDomain } from '$lib/remoteImages.svelte';
+  import { blockedTypes, setBlockedTypes, restoreBlockedTypes } from '$lib/blockedTypes.svelte';
+  import { ask } from '@tauri-apps/plugin-dialog';
   import type { StorageInfo } from '$lib/data/dataService';
   import { ACCENT_PRESETS, accentPreset, accentSwatch } from '$lib/theme';
   import {
@@ -2078,6 +2092,21 @@
                   />
                 </div>
               </div>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.blockedTypes')}</h4>
+            <div class="blocked-types">
+              {#each blockedTypes.list as ext (ext)}
+                <span class="blocked-type">.{ext}<button type="button" aria-label={t('common.remove')} title={t('common.remove')} onclick={() => removeBlockedType(ext)}>✕</button></span>
+              {/each}
+            </div>
+            <div class="form-row">
+              <input class="form-input" bind:value={newBlockedType} placeholder=".exe" aria-label={t('settings.blockedTypesAdd')}
+                onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addBlockedType(); } }} />
+              <button class="btn btn-sm" onclick={addBlockedType} disabled={!newBlockedType.trim()}>{t('settings.blockedTypesAdd')}</button>
+              <button class="btn btn-sm" onclick={restoreBlockedTypes}>{t('settings.blockedTypesRestore')}</button>
             </div>
           </section>
 
@@ -4312,5 +4341,25 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+  }
+  .blocked-types {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-bottom: 8px;
+  }
+  .blocked-type {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px 4px 1px 8px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    font-size: 12px;
+  }
+  .blocked-type button {
+    padding: 0 4px;
+    font-size: 10px;
+    color: var(--text-secondary);
   }
 </style>
