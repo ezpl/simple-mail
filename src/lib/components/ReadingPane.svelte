@@ -5,6 +5,8 @@
   import { SvelteMap } from 'svelte/reactivity';
   import type { Email } from '$lib/types';
   import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
+  import { getCurrentWebview } from '@tauri-apps/api/webview';
+  import { isOverChatReply } from '$lib/composeDrop';
   import { formatDate, formatFullDate, formatRegional, formatTime } from '$lib/utils';
   import { learnedSignature, refreshLearnedSignature } from '$lib/learnedSignatures.svelte';
   import { replySubject, type PendingReply, type QuickReplyOptions } from '$lib/replyBody';
@@ -275,17 +277,44 @@
     onFullReply?.(replyTarget, replyText.trim(), replyOptions());
     replyText = ''; replyFiles = [];
   }
+  function addReplyFiles(paths: string[]) {
+    const added = paths.filter((p, i) => p && paths.indexOf(p) === i && !replyFiles.some((f) => f.path === p))
+      .map((p) => ({ name: p.split(/[\\/]/).pop() ?? p, path: p, size: 0 }));
+    if (added.length) replyFiles = [...replyFiles, ...added];
+  }
   async function attachReplyFiles() {
     try {
       const picked = await openFileDialog({ multiple: true, title: t('compose.attachFiles') });
-      const paths = !picked ? [] : Array.isArray(picked) ? picked : [picked];
-      const added = paths.filter((p) => p && !replyFiles.some((f) => f.path === p))
-        .map((p) => ({ name: p.split(/[\\/]/).pop() ?? p, path: p, size: 0 }));
-      if (added.length) replyFiles = [...replyFiles, ...added];
+      addReplyFiles(!picked ? [] : Array.isArray(picked) ? picked : [picked]);
     } catch (e) {
       console.error('File picker error:', e);
     }
   }
+
+  // Files dragged from Explorer anywhere onto the chat view are attached to the reply.
+  // The window's file drop arrives as a Tauri event with paths; a drag inside the page
+  // (messages onto a folder) carries no paths and is left alone.
+  let replyDropActive = $state(false);
+  $effect(() => {
+    if (!inConversation || !('__TAURI_INTERNALS__' in window)) return;
+    let unlisten: (() => void) | undefined;
+    let gone = false;
+    let files = false;
+    getCurrentWebview().onDragDropEvent((e) => {
+      const p = e.payload;
+      if (p.type === 'enter') files = p.paths.length > 0;
+      if (p.type === 'leave') { files = false; replyDropActive = false; return; }
+      const over = files && isOverChatReply(p.position);
+      if (p.type === 'drop') {
+        if (over) addReplyFiles(p.paths);
+        files = false;
+        replyDropActive = false;
+        return;
+      }
+      replyDropActive = over;
+    }).then((u) => { if (gone) u(); else unlisten = u; }).catch(() => {});
+    return () => { gone = true; unlisten?.(); replyDropActive = false; };
+  });
 
   // An undone reply comes back into the box, as it was.
   $effect(() => {
@@ -769,15 +798,16 @@
 <section class="reading-pane" bind:this={paneEl}>
   <div class="reading-pane-indicator"></div>
   {#if email && inConversation}
-    <!-- A conversation reads like a chat: every message one under the other, each as tall as its content. -->
-    <div class="email-content" class:pane-focused={focused}>
+    <!-- A conversation reads like a chat: every message one under the other, each as tall as its content.
+         Files dropped anywhere on it go to the reply box. -->
+    <div class="email-content chat-drop-zone" class:pane-focused={focused}>
       {#snippet quickReply()}
         <div class="quick-reply" class:at-top={newestFirst} bind:this={replyBoxEl}>
           <div class="quick-reply-stats">
             <span>{thread.length - 1 === 1 ? t('readingPane.replyCountOne') : t('readingPane.replyCount', { count: thread.length - 1 })}</span>
             {#if lastReplyAt}<span>{t('readingPane.lastReply', { time: lastReplyAt })}</span>{/if}
           </div>
-          <div class="quick-reply-box">
+          <div class="quick-reply-box" class:drop-active={replyDropActive}>
             <div class="quick-reply-head">
               {#if replyTarget}<span class="quick-reply-subject">{replySubject(replyTarget)}</span>{/if}
               {#if replyFrom}
@@ -1347,6 +1377,14 @@
     border: 1px solid var(--border);
     border-radius: 8px;
     background: var(--bg-primary);
+  }
+
+  /* Files are being dragged over the chat view: they will land here. */
+  .quick-reply-box.drop-active {
+    border-color: var(--accent);
+    outline: 2px dashed var(--accent);
+    outline-offset: 2px;
+    background: color-mix(in srgb, var(--accent) 8%, var(--bg-primary));
   }
 
   .quick-reply-box:focus-within {
