@@ -627,6 +627,8 @@
     "changePhoto": "Cambia foto",
     "addPhoto": "Aggiungi foto",
     "removePhoto": "Rimuovi",
+    "photoHint": "Incolla o trascina un'immagine",
+    "photoRefused": "Immagine non supportata",
     "editListTitle": "Modifica lista",
     "newListTitle": "Nuova lista contatti",
     "listName": "Nome lista",

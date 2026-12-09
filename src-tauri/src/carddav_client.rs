@@ -107,32 +107,29 @@ fn build_client() -> Result<Client> {
         .context("Failed to build HTTP client")
 }
 
-/// Download a remote photo URL and return it as a `data:image/...;base64,...` URI.
-/// Returns `None` if the download fails or the response isn't an image.
-pub async fn download_photo_as_data_uri(url: &str) -> Option<String> {
-    use base64::Engine;
-    let client = build_client().ok()?;
-    let resp = client.get(url).send().await.ok()?;
+/// A contact's PHOTO given as a URL, fetched only over https from the address book's own host,
+/// with the address book's login; never from anywhere else. The bytes are decoded by the caller.
+pub async fn download_photo(url: &str, book_url: &str, username: &str, password: &str) -> Option<Vec<u8>> {
+    let photo = url::Url::parse(url).ok()?;
+    let book = url::Url::parse(book_url).ok()?;
+    if photo.scheme() != "https" || photo.host_str()? != book.host_str()? || photo.port_or_known_default() != book.port_or_known_default() {
+        return None;
+    }
+    // No redirects: one could lead to another host.
+    let client = Client::builder()
+        .user_agent(crate::identity::http_user_agent())
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    let resp = client.get(photo).basic_auth(username, Some(password)).send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
-    let content_type = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("image/jpeg")
-        .to_string();
-    // Only allow image types
-    if !content_type.starts_with("image/") {
+    if resp.content_length().is_some_and(|n| n as usize > crate::contact_photo::MAX_INPUT_BYTES) {
         return None;
     }
-    let mime = content_type.split(';').next().unwrap_or("image/jpeg").trim();
     let bytes = resp.bytes().await.ok()?;
-    if bytes.is_empty() {
-        return None;
-    }
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    Some(format!("data:{mime};base64,{b64}"))
+    (bytes.len() <= crate::contact_photo::MAX_INPUT_BYTES).then(|| bytes.to_vec())
 }
 // ── Address book discovery ──────────────────────────────
 
@@ -711,7 +708,8 @@ fn parse_vcard(vcard_data: &str, resource_url: &str, etag: &str) -> Option<Parse
                     });
                 }
                 "PHOTO" => {
-                    if value.starts_with("http://") || value.starts_with("https://") {
+                    // vCard 4 carries a data: URI; a URL is fetched (or refused) at sync.
+                    if value.starts_with("http://") || value.starts_with("https://") || value.starts_with("data:") {
                         photo_url = Some(value.to_string());
                     } else if !value.is_empty() {
                         // Inline base64 photo — detect encoding/type from params

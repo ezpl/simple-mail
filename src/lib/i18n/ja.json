@@ -627,6 +627,8 @@
     "changePhoto": "写真を変更",
     "addPhoto": "写真を追加",
     "removePhoto": "削除",
+    "photoHint": "画像を貼り付けまたはドロップ",
+    "photoRefused": "対応していない画像です",
     "editListTitle": "リストを編集",
     "newListTitle": "新規連絡先リスト",
     "listName": "リスト名",

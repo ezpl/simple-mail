@@ -22,6 +22,7 @@
   import { installRenderTraceConsole } from '$lib/renderTrace';
   import { t } from '$lib/i18n/index.svelte';
   import { contactColour } from '$lib/contactColour';
+  import { pictureFile, PICTURE_ACCEPT } from '$lib/picture';
   import { splitBody, visibleBody, type ShowParts } from '$lib/quoteStrip';
   import { remoteImagesAlwaysAllowed, allowSender, allowDomain, domainOf } from '$lib/remoteImages.svelte';
   import MailBodyFrame from './MailBodyFrame.svelte';
@@ -91,9 +92,27 @@
     /** An undone reply to put back into the reply box. */
     restoreReply?: { replyToId: string; text: string; options: QuickReplyOptions } | null;
     onReplyRestored?: () => void;
+    /** A picture chosen or dropped on a sender's avatar: saved to that sender's contact, or a new local one. */
+    onSetSenderPicture?: (sender: { name: string; email: string }, file: File) => void;
   }
 
-  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored }: Props = $props();
+  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored, onSetSenderPicture }: Props = $props();
+
+  // The sender whose avatar was clicked, waiting for the file picker.
+  let pictureInput = $state<HTMLInputElement>(undefined!);
+  let pictureSender: { name: string; email: string } | null = null;
+  function pickSenderPicture(e: MouseEvent, sender: { name: string; email: string }) {
+    e.stopPropagation();
+    pictureSender = sender;
+    pictureInput?.click();
+  }
+  function dropSenderPicture(e: DragEvent, sender: { name: string; email: string }) {
+    const file = pictureFile(e.dataTransfer);
+    if (!file) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onSetSenderPicture?.(sender, file);
+  }
 
   // Messages whose list was left this session; their link goes.
   let unsubscribedIds = $state(new Set<string>());
@@ -678,6 +697,9 @@
   installRenderTraceConsole();
 </script>
 
+<input autocomplete="off" type="file" accept={PICTURE_ACCEPT} class="sender-picture-input" bind:this={pictureInput}
+  onchange={(e) => { const input = e.currentTarget; const file = input.files?.[0]; if (file && pictureSender) onSetSenderPicture?.(pictureSender, file); input.value = ''; }} />
+
 {#snippet recipientLine(label: string, list: Email['to'])}
   {@const hidden = list.length - RECIPIENTS_SHOWN}
   <div class="meta-to">
@@ -1097,9 +1119,11 @@
             onclick={() => { if (!m.isRead) onMarkRead?.([m]); }}>
             <div class="card-head">
               {#if !own}
-                <span class="meta-avatar card-avatar" style="background-color: {contactColour(m.from.email)}" aria-hidden="true">
+                <button type="button" class="meta-avatar card-avatar avatar-button" style="background-color: {contactColour(m.from.email)}"
+                  data-tooltip={t('contacts.addPhoto')} aria-label={t('contacts.addPhoto')}
+                  onclick={(e) => pickSenderPicture(e, m.from)} ondragover={(e) => e.preventDefault()} ondrop={(e) => dropSenderPicture(e, m.from)}>
                   {#if m.from.photoUrl}<img class="meta-avatar-img" src={m.from.photoUrl} alt="" />{:else}{m.from.initials}{/if}
-                </span>
+                </button>
               {/if}
               <button type="button" class="card-who" onclick={() => onSelectMessage?.(m)}>
                 <span class="bubble-direction">{own ? t('readingPane.directionSent') : senderName(m)}</span>
@@ -1180,13 +1204,15 @@
           {@render allHeaders(email)}
         {:else}
           <div class="email-meta">
-            <span class="meta-avatar" style="background-color: {contactColour(email.from.email)}">
+            <button type="button" class="meta-avatar avatar-button" style="background-color: {contactColour(email.from.email)}"
+              data-tooltip={t('contacts.addPhoto')} aria-label={t('contacts.addPhoto')}
+              onclick={(e) => pickSenderPicture(e, email.from)} ondragover={(e) => e.preventDefault()} ondrop={(e) => dropSenderPicture(e, email.from)}>
               {#if email.from.photoUrl}
                 <img class="meta-avatar-img" src={email.from.photoUrl} alt={email.from.name} />
               {:else}
                 {email.from.initials}
               {/if}
-            </span>
+            </button>
             <div class="meta-details">
               <div class="meta-from">
                 <strong>{email.from.name}</strong>
@@ -1277,6 +1303,16 @@
 </section>
 
 <style>
+  .sender-picture-input {
+    display: none;
+  }
+
+  .avatar-button {
+    padding: 0;
+    border: none;
+    cursor: pointer;
+  }
+
   .reading-pane {
     flex: 1;
     background: var(--bg-primary);

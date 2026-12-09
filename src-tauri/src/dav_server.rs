@@ -576,6 +576,8 @@ fn carddav_put(contact_id: &str, account_id: &str, state: &DavState, vcard_body:
         .map(|p| p.number.clone());
 
     let new_etag = generate_etag();
+    // Only an inline raster picture is kept, re-encoded; a URL would be a lookup elsewhere.
+    let photo = parsed.photo_url.as_deref().filter(|p| p.starts_with("data:")).and_then(crate::contact_photo::normalise_data_uri);
 
     if exists {
         conn.execute(
@@ -584,7 +586,7 @@ fn carddav_put(contact_id: &str, account_id: &str, state: &DavState, vcard_body:
                 contact_id, parsed.full_name, email, phone, mobile,
                 if parsed.title.is_empty() { None } else { Some(&parsed.title) },
                 if parsed.organization.is_empty() { None } else { Some(&parsed.organization) },
-                parsed.photo_url,
+                photo,
                 parsed.rev,
                 account_id,
             ],
@@ -600,7 +602,7 @@ fn carddav_put(contact_id: &str, account_id: &str, state: &DavState, vcard_body:
                 initials, color, phone, mobile,
                 if parsed.title.is_empty() { None } else { Some(&parsed.title) },
                 if parsed.organization.is_empty() { None } else { Some(&parsed.organization) },
-                parsed.photo_url,
+                photo,
                 parsed.rev,
             ],
         ).ok();

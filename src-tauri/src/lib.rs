@@ -10,6 +10,7 @@ mod imap_client;
 mod smtp_client;
 mod caldav_client;
 mod carddav_client;
+mod contact_photo;
 mod autodiscover;
 mod google_oauth;
 pub mod dav_server;
@@ -5215,15 +5216,19 @@ async fn sync_contacts(
             format!("CardDAV sync failed for {}: {:#}", book.display_name, e)
         })?;
 
-        // Download remote photo URLs as data URIs so they're cached locally
+        // Pictures are stored locally, re-encoded: inline ones decoded here, a URL fetched only
+        // over https from the address book's own host. Anything else is dropped.
         let mut new_contacts = new_contacts;
         let mut updated_contacts = updated_contacts;
         for contact in new_contacts.iter_mut().chain(updated_contacts.iter_mut()) {
-            if let Some(ref url) = contact.photo_url {
-                if url.starts_with("http://") || url.starts_with("https://") {
-                    contact.photo_url = carddav_client::download_photo_as_data_uri(url).await;
-                }
-            }
+            let Some(photo) = contact.photo_url.take() else { continue };
+            contact.photo_url = if photo.starts_with("data:") {
+                contact_photo::normalise_data_uri(&photo)
+            } else {
+                carddav_client::download_photo(&photo, &book.url, &dav_settings.username, &dav_settings.password)
+                    .await
+                    .and_then(|bytes| contact_photo::normalise_bytes(&bytes))
+            };
         }
 
         {
@@ -6103,10 +6108,16 @@ async fn save_contact_entry(
     notes: Option<String>,
     is_favorite: bool,
     photo_url: Option<String>,
+    local_only: Option<bool>,
 ) -> Result<String, String> {
     let seq = state.next_seq();
     let event_account_id = account_id.clone();
     let event_requested_id = contact_id.clone();
+    // A hand-set picture is re-encoded like a synced one; a URL already stored stays as it is.
+    let photo_url = match photo_url {
+        Some(p) if p.starts_with("data:") => contact_photo::normalise_data_uri(&p),
+        other => other,
+    };
     let result: Result<String, String> = async {
     // Per-login, like sync_contacts: `contacts` and `carddav_resource_state` rows
     // are keyed by the LOGIN id, so `account_id` is rebound to it for the whole
@@ -6117,8 +6128,7 @@ async fn save_contact_entry(
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         let login = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
         let settings = sync_state::load_carddav_settings(&conn, &login)
-            .map_err(|e| e.to_string())?
-            .ok_or("No CardDAV settings configured")?;
+            .map_err(|e| e.to_string())?;
         (login.to_string(), settings)
     };
 
@@ -6132,7 +6142,19 @@ async fn save_contact_entry(
         ).ok()
     };
 
-    let is_new = existing.is_none();
+    // A local contact lives only in this app's database: an account without an address book, a
+    // contact that was never on the server, or one created from a picture for a sender.
+    let row_exists: bool = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.query_row("SELECT 1 FROM contacts WHERE id = ?1 AND account_id = ?2", rusqlite::params![contact_id, account_id], |_| Ok(()))
+            .is_ok()
+    };
+    let dav_settings = match dav_settings {
+        Some(s) if !local_only.unwrap_or(false) && !(row_exists && existing.is_none()) => Some(s),
+        _ => None,
+    };
+    let local = dav_settings.is_none();
+    let is_new = if local { !row_exists } else { existing.is_none() };
     // The UID written into the card must be the one the server already holds:
     // Radicale answers 409 to a PUT whose UID differs from the file's, and the
     // local contact id never was that UID (2026-08-30). Rows synced before the
@@ -6147,9 +6169,7 @@ async fn save_contact_entry(
     let uid = if uid.is_empty() { contact_id.clone() } else { uid };
 
     // For new contacts, pick the first address book
-    let book_url = if let Some((_, _, ref coll, _)) = existing {
-        coll.clone()
-    } else {
+    let book_url = if let Some(dav_settings) = dav_settings.as_ref().filter(|_| existing.is_none()) {
         let normalized = normalize_url(&dav_settings.url);
         let (_home, books) = carddav_client::discover_address_books(
             &normalized, &dav_settings.username, &dav_settings.password,
@@ -6157,6 +6177,8 @@ async fn save_contact_entry(
         .await
         .map_err(|e| format!("CardDAV discovery failed: {:#}", e))?;
         books.into_iter().next().map(|b| b.url).ok_or("No address books found")?
+    } else {
+        existing.as_ref().map(|(_, _, coll, _)| coll.clone()).unwrap_or_default()
     };
 
     let (resource_url, etag) = existing.map(|(r, e, _, _)| (r, e)).unwrap_or_default();
@@ -6235,11 +6257,12 @@ async fn save_contact_entry(
         etag,
     };
 
-    let new_etag = carddav_client::put_contact(
-        &book_url, &dav_settings.username, &dav_settings.password, &parsed,
-    )
-    .await
-    .map_err(|e| format!("CardDAV PUT failed: {}", e))?;
+    let new_etag = match &dav_settings {
+        Some(dav) => carddav_client::put_contact(&book_url, &dav.username, &dav.password, &parsed)
+            .await
+            .map_err(|e| format!("CardDAV PUT failed: {}", e))?,
+        None => String::new(),
+    };
 
     // Persist to local DB
     let local_id = {
@@ -6255,6 +6278,9 @@ async fn save_contact_entry(
             ).map_err(|e| e.to_string())?;
 
             write_contact_children_local(&conn, &local_id, &emails, &phones, &addresses);
+            if local {
+                return Ok(local_id);
+            }
 
             let res_url = format!("{}/{}.vcf", book_url.trim_end_matches('/'), uid);
             conn.execute(
@@ -6271,6 +6297,9 @@ async fn save_contact_entry(
             ).map_err(|e| e.to_string())?;
 
             write_contact_children_local(&conn, &contact_id, &emails, &phones, &addresses);
+            if local {
+                return Ok(contact_id.clone());
+            }
 
             conn.execute(
                 "UPDATE carddav_resource_state SET etag = ?3 WHERE account_id = ?1 AND contact_id = ?2",
@@ -6438,25 +6467,28 @@ async fn delete_contact_entry(
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         let login = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
         let settings = sync_state::load_carddav_settings(&conn, &login)
-            .map_err(|e| e.to_string())?
-            .ok_or("No CardDAV settings configured")?;
+            .map_err(|e| e.to_string())?;
         (login.to_string(), settings)
     };
 
-    let (resource_url, etag): (String, String) = {
+    // A local contact has no server copy: only the database row goes.
+    let remote: Option<(String, String)> = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         conn.query_row(
             "SELECT resource_url, etag FROM carddav_resource_state WHERE account_id = ?1 AND contact_id = ?2",
             rusqlite::params![account_id, contact_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
-        ).map_err(|e| format!("Contact not found in CardDAV state: {}", e))?
+        ).ok()
     };
 
-    carddav_client::delete_contact(
-        &resource_url, &dav_settings.username, &dav_settings.password, &etag,
-    )
-    .await
-    .map_err(|e| format!("CardDAV DELETE failed: {}", e))?;
+    if let Some((resource_url, etag)) = remote {
+        let dav_settings = dav_settings.ok_or("No CardDAV settings configured")?;
+        carddav_client::delete_contact(
+            &resource_url, &dav_settings.username, &dav_settings.password, &etag,
+        )
+        .await
+        .map_err(|e| format!("CardDAV DELETE failed: {}", e))?;
+    }
 
     {
         let conn = state.db.lock().map_err(|e| e.to_string())?;

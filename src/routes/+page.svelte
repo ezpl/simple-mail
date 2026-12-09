@@ -70,6 +70,8 @@
   import { listen } from '$lib/stores/safeListen';
   import { runSettingsSync, storedSyncProfiles, discoverSyncProfiles } from '$lib/settingsSync';
   import { formatFullDate } from '$lib/utils';
+  import { pictureFromBlob } from '$lib/picture';
+  import { contactColour } from '$lib/contactColour';
   import {
     fireToggleStar,
     fireMarkRead,
@@ -4067,7 +4069,7 @@
   }
 
   // Contact handlers — network-bearing (CardDAV), no optimistic update.
-  function handleSaveContact(contact: FullContact) {
+  function handleSaveContact(contact: FullContact, localOnly = false) {
     const acct = accounts.find((a) => a.id === activeAccountId);
     if (!acct) return;
 
@@ -4088,10 +4090,33 @@
       const next = existing >= 0 ? a.contacts.map((c, i) => (i === existing ? contact : c)) : [...a.contacts, contact];
       return { ...a, contacts: next };
     });
+    // Loaded messages from any of the contact's addresses show the picture at once.
+    const addresses = new Set([contact.email, ...contact.emails.map((e) => e.email)].map((e) => e.toLowerCase()));
+    emails = emails.map((e) => (addresses.has(e.from.email.toLowerCase()) && e.from.photoUrl !== contact.photoUrl
+      ? { ...e, from: { ...e.from, photoUrl: contact.photoUrl } } : e));
 
-    if (acct.cardDavSettings?.url) {
-      fireSaveContactEntry(acct.id, contact);
+    // Without an address book the backend keeps the contact locally.
+    fireSaveContactEntry(acct.id, contact, localOnly);
+  }
+
+  /** A picture set on a sender's avatar: the matching contact gets it, or a new local contact is made. */
+  async function setSenderPicture(sender: { name: string; email: string }, file: File) {
+    const photoUrl = await pictureFromBlob(file);
+    const acct = accounts.find((a) => a.id === activeAccountId);
+    if (!photoUrl || !acct) return;
+    const key = sender.email.toLowerCase();
+    const match = acct.contacts.find((c) => c.email.toLowerCase() === key || c.emails.some((e) => e.email.toLowerCase() === key));
+    if (match) {
+      if (!match.isReadOnly) handleSaveContact({ ...match, photoUrl });
+      return;
     }
+    const name = sender.name || sender.email;
+    handleSaveContact({
+      id: crypto.randomUUID(), name, email: sender.email,
+      initials: name.split(/s+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 2).toUpperCase(),
+      color: contactColour(sender.email), photoUrl,
+      emails: [{ email: sender.email, label: 'work', isDefault: true }], phones: [], addresses: [], isFavorite: false,
+    }, true);
   }
 
   function handleDeleteContact(contactId: string) {
@@ -4106,7 +4131,7 @@
       accounts = accounts.map((a) => (a.id === acct.id ? { ...a, contacts: a.contacts.filter((c) => c.id !== contactId) } : a));
     }
 
-    if (acct.cardDavSettings?.url) {
+    {
       fireDeleteContactEntry(acct.id, contactId);
     }
   }
@@ -4399,7 +4424,7 @@
                   {/if}
                 </div>
               {/if}
-              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} /></div>
+              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} onSetSenderPicture={setSenderPicture} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} /></div>
             </div>
           {/if}
         {:else if activeNav === 'calendar'}

@@ -55,7 +55,8 @@
   import { computerRegional, regionalOverrides, setRegionalOverride, formatLocale, type RegionalOverrides } from '$lib/regional.svelte';
   import type { DiscoveredConfig, ServerConfig } from '$lib/data/dataService';
   import Select from './Select.svelte';
-  import { shrinkAvatar, listSyncProfiles, createSyncProfile, addAccountToSyncProfile, setSyncCarrier, forgetSyncProfile, exportSyncProfile, importSyncFile, discoverSyncProfiles, runSettingsSync, type SyncProfile } from '$lib/settingsSync';
+  import { pictureFromBlob, pictureFile, PICTURE_ACCEPT } from '$lib/picture';
+  import { listSyncProfiles, createSyncProfile, addAccountToSyncProfile, setSyncCarrier, forgetSyncProfile, exportSyncProfile, importSyncFile, discoverSyncProfiles, runSettingsSync, type SyncProfile } from '$lib/settingsSync';
   import { save as dialogSave, open as dialogOpen } from '@tauri-apps/plugin-dialog';
 
   // 'computer' stands for no override in the regional dropdowns.
@@ -851,14 +852,24 @@
     return name.split(' ').filter(Boolean).map(w => w[0]).join('').toUpperCase().slice(0, 2);
   }
 
+  async function takeAccountPicture(file: File | null | undefined) {
+    if (!file) return;
+    const url = await pictureFromBlob(file);
+    if (url) accountForm.avatarUrl = url;
+  }
+
   function handleEditPhotoChange(e: Event) {
     const input = e.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file || !file.type.startsWith('image/')) return;
-    const reader = new FileReader();
-    reader.onload = async () => { accountForm.avatarUrl = await shrinkAvatar(reader.result as string); };
-    reader.readAsDataURL(file);
+    void takeAccountPicture(input.files?.[0]);
     input.value = '';
+  }
+
+  /** A picture pasted or dropped onto the account's circle. */
+  function handleAccountPictureTransfer(e: Event, data: DataTransfer | null) {
+    const file = pictureFile(data);
+    if (!file) return;
+    e.preventDefault();
+    void takeAccountPicture(file);
   }
 
   function defaultIncomingPort(protocol: 'imap' | 'pop3', security: 'ssl' | 'tls' | 'none') {
@@ -2798,8 +2809,9 @@
           <section class="settings-section">
             <div class="detail-form">
               <!-- Avatar picker -->
-              <input autocomplete="off" type="file" accept="image/*" class="acct-photo-file-input" bind:this={editPhotoInput} onchange={handleEditPhotoChange} />
-              <div class="acct-photo-picker">
+              <input autocomplete="off" type="file" accept={PICTURE_ACCEPT} class="acct-photo-file-input" bind:this={editPhotoInput} onchange={handleEditPhotoChange} />
+              <div class="acct-photo-picker" role="group" ondragover={(e) => e.preventDefault()}
+                ondrop={(e) => handleAccountPictureTransfer(e, e.dataTransfer)} onpaste={(e) => handleAccountPictureTransfer(e, e.clipboardData)}>
                 <button type="button" class="acct-photo-avatar"
                   onclick={() => accountForm.avatarUrl ? accountForm.avatarUrl = '' : editPhotoInput?.click()}
                   data-tooltip-position="right"

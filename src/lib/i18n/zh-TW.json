@@ -627,6 +627,8 @@
     "changePhoto": "變更相片",
     "addPhoto": "新增相片",
     "removePhoto": "移除",
+    "photoHint": "貼上或拖放圖片",
+    "photoRefused": "不支援的圖片",
     "editListTitle": "編輯清單",
     "newListTitle": "新聯絡人清單",
     "listName": "清單名稱",
