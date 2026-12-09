@@ -8,6 +8,7 @@
   import { t } from '$lib/i18n/index.svelte';
   import { escapeHtml } from '$lib/sanitizeHtml';
   import { hasFormatting, htmlToPlainText, sanitizePastedHtml } from '$lib/richText';
+  import { LANGUAGES, PLAIN, canFormat, detectLanguage, formatCode, highlightCode } from '$lib/codeBlocks';
 
   interface Props {
     html: string;
@@ -54,20 +55,107 @@
 
   // The body is written only when it differs, so typing never moves the caret.
   $effect(() => {
-    if (editorEl && editorEl.innerHTML !== html) editorEl.innerHTML = html;
+    if (editorEl && editorEl.innerHTML !== html) {
+      editorEl.innerHTML = html;
+      refreshBlocks();
+    }
   });
 
   // Toolbar actions need the selection the editor last had, after focus has moved to a button or field.
+  // A code block is coloured when the caret leaves it, so typing inside never moves the caret.
+  let activePre: HTMLElement | null = null;
   $effect(() => {
     function onSelectionChange() {
       const sel = window.getSelection();
-      if (sel && sel.rangeCount > 0 && editorEl?.contains(sel.anchorNode)) savedSelection = sel.getRangeAt(0).cloneRange();
+      if (!sel || sel.rangeCount === 0 || !editorEl?.contains(sel.anchorNode)) return;
+      savedSelection = sel.getRangeAt(0).cloneRange();
+      const pre = closestIn(sel.anchorNode, 'pre');
+      if (pre !== activePre) leavePre(pre);
     }
     document.addEventListener('selectionchange', onSelectionChange);
     return () => document.removeEventListener('selectionchange', onSelectionChange);
   });
 
-  function sync() { if (editorEl) html = editorEl.innerHTML; }
+  function leavePre(next: HTMLElement | null) {
+    const left = activePre;
+    activePre = next;
+    if (left && editorEl?.contains(left)) void colourBlock(left);
+  }
+
+  // Each code block carries its language label and format button, placed over its top right corner.
+  let blocks = $state<{ el: HTMLElement; lang: string; top: number; right: number }[]>([]);
+  let wrapEl: HTMLDivElement | undefined = $state();
+  let blockMessage = $state<{ el: HTMLElement; text: string } | null>(null);
+
+  function refreshBlocks() {
+    const body = editorEl;
+    if (!body || !wrapEl) { blocks = []; return; }
+    const pres = Array.from(body.querySelectorAll('pre'));
+    if (pres.length === 0 && blocks.length === 0) return;
+    const top0 = body.offsetTop - body.scrollTop;
+    const width = wrapEl.clientWidth;
+    blocks = pres
+      .map((el) => ({ el, lang: el.dataset.lang || PLAIN, top: top0 + el.offsetTop, right: width - (body.offsetLeft + el.offsetLeft + el.offsetWidth) }))
+      .filter((b) => b.top >= body.offsetTop - 8 && b.top <= body.offsetTop + body.clientHeight - 12);
+  }
+
+  $effect(() => {
+    if (!editorEl) return;
+    const ro = new ResizeObserver(refreshBlocks);
+    ro.observe(editorEl);
+    return () => ro.disconnect();
+  });
+
+  /** Detect (unless chosen by hand) and colour a code block. With the caret inside, only the label follows. */
+  async function colourBlock(pre: HTMLElement, force = false) {
+    const code = htmlToPlainText(pre.innerHTML);
+    const lang = pre.dataset.langSet ? (pre.dataset.lang || PLAIN) : await detectLanguage(code);
+    const coloured = await highlightCode(code, lang);
+    if (!editorEl?.contains(pre)) return;
+    pre.dataset.lang = lang;
+    if (force || closestIn(caretRange()?.startContainer, 'pre') !== pre) pre.innerHTML = coloured || '<br>';
+    sync();
+  }
+
+  function setLanguage(pre: HTMLElement, lang: string) {
+    pre.dataset.lang = lang;
+    pre.dataset.langSet = '1';
+    void colourBlock(pre, true);
+  }
+
+  function flash(pre: HTMLElement, text: string) {
+    blockMessage = { el: pre, text };
+    setTimeout(() => { if (blockMessage?.el === pre && blockMessage.text === text) blockMessage = null; }, 3000);
+  }
+
+  /** Reformat a block's code as one editing step, so Ctrl+Z brings the original back. */
+  async function formatBlockCode(pre: HTMLElement) {
+    const lang = pre.dataset.lang || PLAIN;
+    if (!canFormat(lang)) { flash(pre, t('compose.formatUnavailable')); return; }
+    const code = htmlToPlainText(pre.innerHTML);
+    let formatted: string;
+    try {
+      formatted = await formatCode(code, lang);
+    } catch {
+      flash(pre, t('compose.formatFailed'));
+      return;
+    }
+    if (formatted === code || !editorEl?.contains(pre)) return;
+    const coloured = (await highlightCode(formatted, lang)).replace(/\n/g, '<br>');
+    editorEl.focus();
+    const r = document.createRange();
+    r.selectNodeContents(pre);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(r);
+    document.execCommand('insertHTML', false, coloured);
+    sync();
+  }
+
+  function sync() {
+    if (editorEl) html = editorEl.innerHTML;
+    refreshBlocks();
+  }
 
   function restoreSelection() {
     if (!savedSelection) return;
@@ -193,7 +281,12 @@
       document.execCommand('insertHTML', false, `<code style="${CODE_STYLE}">${escapeHtml(text)}</code>`);
     } else {
       document.execCommand('formatBlock', false, 'pre');
-      closestIn(caretRange()?.startContainer, 'pre')?.setAttribute('style', PRE_STYLE);
+      const block = closestIn(caretRange()?.startContainer, 'pre');
+      if (block) {
+        block.setAttribute('style', PRE_STYLE);
+        activePre = block;
+        void colourBlock(block);
+      }
     }
     sync();
   }
@@ -219,6 +312,15 @@
     }
     const r = caretRange();
     if (!r) return;
+
+    if (mod && e.altKey && e.key.toLowerCase() === 'f') {
+      const pre = closestIn(r.startContainer, 'pre');
+      if (pre) {
+        e.preventDefault();
+        void formatBlockCode(pre);
+      }
+      return;
+    }
 
     if (e.key === 'Enter' && !mod && !e.shiftKey && !e.altKey) {
       const pre = closestIn(r.startContainer, 'pre');
@@ -292,6 +394,14 @@
     const text = data?.getData('text/plain') ?? '';
     const image = [...(data?.files ?? [])].find((f) => f.type.startsWith('image/'));
     const r = caretRange();
+
+    // Inside a code block only the text goes in; the block colours it when the caret leaves.
+    if (r && closestIn(r.startContainer, 'pre')) {
+      e.preventDefault();
+      document.execCommand('insertText', false, text);
+      sync();
+      return;
+    }
 
     // An address pasted over selected text links that text.
     if (r && !r.collapsed && LINK_RE.test(text.trim())) {
@@ -506,7 +616,7 @@
 
   {@render between?.()}
 
-  <div class="rich-body-wrap">
+  <div class="rich-body-wrap" bind:this={wrapEl}>
     <div
       class="rich-body"
       contenteditable="true"
@@ -518,8 +628,28 @@
       oninput={sync}
       onpaste={handlePaste}
       onkeydown={handleKeydown}
+      onblur={() => leavePre(null)}
+      onscroll={refreshBlocks}
       data-placeholder={placeholder || t('compose.messagePlaceholder')}
     ></div>
+    {#each blocks as b (b.el)}
+      {@const formattable = canFormat(b.lang)}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="code-tools" style="top:{b.top - 11}px; right:{b.right + 8}px"
+        onmousedown={(e) => { if (!(e.target instanceof HTMLSelectElement)) e.preventDefault(); }}>
+        {#if blockMessage?.el === b.el}<span class="code-message" role="status">{blockMessage.text}</span>{/if}
+        <select class="code-lang" aria-label={t('compose.codeLanguage')} value={b.lang} onchange={(e) => setLanguage(b.el, (e.currentTarget as HTMLSelectElement).value)}>
+          <option value={PLAIN}>{t('compose.plainText')}</option>
+          {#each LANGUAGES as l (l.id)}<option value={l.id}>{l.label}</option>{/each}
+        </select>
+        <button type="button" class="code-format" aria-disabled={!formattable}
+          title={formattable ? t('compose.formatCode') : t('compose.formatUnavailable')}
+          aria-label={formattable ? t('compose.formatCode') : t('compose.formatUnavailable')}
+          onclick={() => { if (formattable) void formatBlockCode(b.el); }}>
+          <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M2 3.5a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5m2 3a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 0 1h-9a.5.5 0 0 1-.5-.5m0 3a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 0 1h-9a.5.5 0 0 1-.5-.5m-2 3a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5"/></svg>
+        </button>
+      </div>
+    {/each}
   </div>
 </div>
 
@@ -678,9 +808,59 @@
 
   /* ── Body ── */
   .rich-body-wrap {
+    position: relative;
     flex: 1;
     overflow: hidden;
     padding: 0 24px;
+  }
+
+  /* A code block's language label (a dropdown) and format button, over its top right corner. */
+  .code-tools {
+    position: absolute;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px 2px;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-light);
+    border-radius: 4px;
+    font-size: 11px;
+  }
+
+  .code-lang {
+    font-size: 11px;
+    color: var(--text-secondary);
+    background: transparent;
+    border: none;
+    outline: none;
+    cursor: pointer;
+  }
+
+  .code-format {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 3px;
+    color: var(--text-secondary);
+  }
+
+  .code-format:hover:not([aria-disabled="true"]) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .code-format[aria-disabled="true"] {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .code-message {
+    padding: 0 4px;
+    color: var(--danger, #d13438);
+    white-space: nowrap;
   }
 
   .rich-editor.compact .rich-body-wrap {
@@ -690,6 +870,7 @@
   }
 
   .rich-body {
+    position: relative;
     width: 100%;
     height: 100%;
     border: none;
@@ -755,6 +936,11 @@
     background: var(--bg-secondary) !important;
     border-color: var(--border) !important;
     color: var(--text-primary) !important;
+  }
+
+  /* Syntax colours are chosen for a white page; in dark theme they are shown turned round. */
+  :global([data-theme="dark"]) .rich-body :global(pre span[style]) {
+    filter: invert(1) hue-rotate(180deg);
   }
 
   /* The caret belongs to the editor, not the document. Mail written in WebKit
