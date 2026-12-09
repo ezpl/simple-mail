@@ -13,7 +13,7 @@
   import { formatDate, formatFullDate, formatRegional, formatTime } from '$lib/utils';
   import { learnedSignature, refreshLearnedSignature } from '$lib/learnedSignatures.svelte';
   import { replySubject, type PendingReply, type QuickReplyOptions } from '$lib/replyBody';
-  import { isCalendarAttachment, shouldForceSaveAs } from '$lib/utils/attachments';
+  import { getExtension, isCalendarAttachment, shouldForceSaveAs } from '$lib/utils/attachments';
   import AttachmentPreview from './AttachmentPreview.svelte';
   import { blockedTypes } from '$lib/blockedTypes.svelte';
   import { ensureReadableTextColors } from '$lib/readableColors';
@@ -38,6 +38,8 @@
     onFocus?: () => void;
     onOpenAttachment?: (index: number, email: Email) => void;
     onSaveAttachment?: (index: number, filename: string, email: Email) => void;
+    /** Put an attachment on the clipboard as a file. */
+    onCopyAttachment?: (index: number, email: Email) => void;
     /** An attachment's bytes for the in-app preview. */
     onLoadAttachment?: (index: number, email: Email) => Promise<ArrayBuffer>;
     /** Save every attachment of the message into a chosen folder. */
@@ -89,7 +91,7 @@
     onReplyRestored?: () => void;
   }
 
-  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, restoreReply = null, onReplyRestored }: Props = $props();
+  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, restoreReply = null, onReplyRestored }: Props = $props();
 
   // Messages whose list was left this session; their link goes.
   let unsubscribedIds = $state(new Set<string>());
@@ -464,16 +466,84 @@
     else onOpenAttachment?.(index, m);
   }
 
-  function openAttachMenu(e: MouseEvent, m: Email, index: number, filename: string, mimeType: string) {
+  /** The chip whose menu is open, to return focus to when it closes. */
+  let attachMenuChip: HTMLElement | null = null;
+  let attachMenuEl: HTMLDivElement | undefined = $state();
+
+  /** Opens the menu at the pointer, or below the chip when `e` is a key or the arrow button. */
+  function openAttachMenu(e: MouseEvent | KeyboardEvent, m: Email, index: number, filename: string, mimeType: string) {
     e.preventDefault();
+    e.stopPropagation();
+    const chip = (e.currentTarget as HTMLElement).closest('.attachment-chip') as HTMLElement | null;
+    const box = chip?.getBoundingClientRect();
+    const atPointer = e instanceof MouseEvent && e.type === 'contextmenu';
+    attachMenuChip = chip;
     attachMenu = {
-      x: e.clientX, y: e.clientY, index, filename, email: m,
+      x: atPointer || !box ? (e as MouseEvent).clientX : box.left,
+      y: atPointer || !box ? (e as MouseEvent).clientY : box.bottom + 2,
+      index, filename, email: m,
       unsafe: shouldForceSaveAs(filename, mimeType, blockedTypes.list),
       calendar: isCalendarAttachment(filename, mimeType),
     };
   }
 
-  function closeAttachMenu() { attachMenu = null; }
+  function closeAttachMenu() {
+    const hadFocus = attachMenuEl?.contains(document.activeElement);
+    attachMenu = null;
+    if (hadFocus) (attachMenuChip?.querySelector('.attachment-body') as HTMLElement | null)?.focus();
+  }
+
+  // The menu takes focus on its first enabled item and keeps itself inside the window.
+  $effect(() => {
+    const menu = attachMenuEl;
+    if (!menu || !attachMenu) return;
+    const r = menu.getBoundingClientRect();
+    if (r.right > window.innerWidth) menu.style.left = `${Math.max(4, window.innerWidth - r.width - 4)}px`;
+    if (r.bottom > window.innerHeight) menu.style.top = `${Math.max(4, window.innerHeight - r.height - 4)}px`;
+    (menu.querySelector('button:not(:disabled)') as HTMLElement | null)?.focus();
+  });
+
+  function attachMenuKeydown(e: KeyboardEvent) {
+    const items = Array.from(attachMenuEl?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
+    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      items[(at + step + items.length) % items.length]?.focus();
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      items[e.key === 'Home' ? 0 : items.length - 1]?.focus();
+    } else if (e.key === 'Escape' || e.key === 'Tab') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeAttachMenu();
+    }
+  }
+
+  /** Enter previews (the button's own click); the menu key or Shift+F10 opens the menu. */
+  function chipKeydown(e: KeyboardEvent, m: Email, index: number, filename: string, mimeType: string) {
+    if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) openAttachMenu(e, m, index, filename, mimeType);
+  }
+
+  type FileKind = 'calendar' | 'pdf' | 'image' | 'text' | 'archive' | 'word' | 'excel' | 'powerpoint' | 'file';
+  const KIND_BY_EXTENSION: Record<string, FileKind> = {
+    pdf: 'pdf',
+    png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', bmp: 'image', svg: 'image', heic: 'image', tif: 'image', tiff: 'image',
+    txt: 'text', csv: 'text', log: 'text', md: 'text', json: 'text', xml: 'text', rtf: 'text',
+    zip: 'archive', '7z': 'archive', rar: 'archive', gz: 'archive', tar: 'archive', tgz: 'archive',
+    doc: 'word', docx: 'word', odt: 'word',
+    xls: 'excel', xlsx: 'excel', xlsm: 'excel', ods: 'excel',
+    ppt: 'powerpoint', pptx: 'powerpoint', odp: 'powerpoint',
+  };
+  function fileKind(filename: string, mimeType: string): FileKind {
+    if (isCalendarAttachment(filename, mimeType)) return 'calendar';
+    return KIND_BY_EXTENSION[getExtension(filename)] ?? (mimeType.startsWith('image/') ? 'image' : 'file');
+  }
+  /** The badge on a file icon: its label and colour. */
+  const KIND_BADGE: Partial<Record<FileKind, [string, string]>> = {
+    pdf: ['PDF', '#c4302b'], text: ['TXT', '#5f6b7a'], archive: ['ZIP', '#8a6a1f'],
+    word: ['W', '#2b579a'], excel: ['X', '#217346'], powerpoint: ['P', '#c43e1c'],
+  };
 
   function activateAttachment(m: Email, index: number, filename: string, mimeType: string) {
     if (isCalendarAttachment(filename, mimeType) && onPreviewCalendar) {
@@ -484,7 +554,15 @@
   }
 
   function doPreviewAttach() {
-    if (attachMenu) onPreviewCalendar?.(attachMenu.index, attachMenu.email);
+    const menu = attachMenu;
+    closeAttachMenu();
+    if (!menu) return;
+    if (menu.calendar && onPreviewCalendar) onPreviewCalendar(menu.index, menu.email);
+    else if (!menu.unsafe) openPreview(menu.email, menu.index);
+  }
+
+  function doCopyAttach() {
+    if (attachMenu && !attachMenu.unsafe) onCopyAttachment?.(attachMenu.index, attachMenu.email);
     closeAttachMenu();
   }
 
@@ -729,28 +807,31 @@
   {#if attachments.length > 0}
     <div class="attachments">
       {#each attachments as attachment (attachment.index)}
-        <button
-          class="attachment-chip"
-          onclick={() => activateAttachment(m, attachment.index, attachment.filename, attachment.mimeType)}
-          oncontextmenu={(e) => openAttachMenu(e, m, attachment.index, attachment.filename, attachment.mimeType)}
-        >
-          {#if isCalendarAttachment(attachment.filename, attachment.mimeType)}
-            <!-- A calendar icon: this chip opens the invitation in-app,
-                 not in whatever the desktop has registered for .ics. -->
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="4.5" width="18" height="16" rx="2" />
-              <path d="M3 9.5h18M8 2.5v4M16 2.5v4" />
-            </svg>
-          {:else}
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48" />
-            </svg>
-          {/if}
-          <span class="attachment-name">{attachment.filename}</span>
-          {#if attachment.size > 0}
-            <span class="attachment-size">{formatBytes(attachment.size)}</span>
-          {/if}
-        </button>
+        {@const a = attachment}
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div class="attachment-chip file-chip" oncontextmenu={(e) => openAttachMenu(e, m, a.index, a.filename, a.mimeType)}>
+          <button
+            class="attachment-body"
+            title={a.filename}
+            onclick={() => activateAttachment(m, a.index, a.filename, a.mimeType)}
+            onkeydown={(e) => chipKeydown(e, m, a.index, a.filename, a.mimeType)}
+          >
+            {@render fileIcon(fileKind(a.filename, a.mimeType))}
+            <span class="attachment-text">
+              <span class="attachment-name">{a.filename}</span>
+              {#if a.size > 0}<span class="attachment-size">{formatBytes(a.size)}</span>{/if}
+            </span>
+          </button>
+          <button
+            class="attachment-arrow"
+            aria-haspopup="menu"
+            aria-label={t('readingPane.attachActions')}
+            title={t('readingPane.attachActions')}
+            onclick={(e) => openAttachMenu(e, m, a.index, a.filename, a.mimeType)}
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          </button>
+        </div>
       {/each}
     </div>
   {/if}
@@ -797,6 +878,45 @@
       {/if}
     </div>
   {/if}
+{/snippet}
+
+{#snippet fileIcon(kind: FileKind)}
+  {#if kind === 'calendar'}
+    <!-- A calendar icon: this chip opens the invitation in-app, not in whatever the desktop has registered for .ics. -->
+    <svg class="file-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="3" y="4.5" width="18" height="16" rx="2" />
+      <path d="M3 9.5h18M8 2.5v4M16 2.5v4" />
+    </svg>
+  {:else}
+    {@const badge = KIND_BADGE[kind]}
+    <svg class="file-icon" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M5 1.5h9.5L20 7v15.5H5z" fill="var(--bg-primary)" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+      <path d="M14.5 1.5V7H20" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+      {#if kind === 'image'}
+        <path d="M7 19l3.5-4.5 2.5 3 2-2.5 2.5 4z" fill="#2e8b57" />
+        <circle cx="10" cy="11" r="1.6" fill="#d9a400" />
+      {:else if badge}
+        <rect x="1.5" y="11" width={badge[0].length > 1 ? 15 : 10} height="8.5" rx="1.5" fill={badge[1]} />
+        <text x={badge[0].length > 1 ? 9 : 6.5} y="17.6" text-anchor="middle" font-size="6.2" font-weight="700" font-family="Segoe UI, sans-serif" fill="#fff">{badge[0]}</text>
+      {/if}
+    </svg>
+  {/if}
+{/snippet}
+
+{#snippet menuIcon(name: 'preview' | 'open' | 'copy' | 'save' | 'saveAll')}
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    {#if name === 'preview'}
+      <path d="M1.5 12S5.5 5 12 5s10.5 7 10.5 7-4 7-10.5 7S1.5 12 1.5 12z" /><circle cx="12" cy="12" r="3" />
+    {:else if name === 'open'}
+      <path d="M14 3h7v7M21 3l-9 9" /><path d="M19 14v6a1 1 0 01-1 1H4a1 1 0 01-1-1V6a1 1 0 011-1h6" />
+    {:else if name === 'copy'}
+      <rect x="8" y="8" width="13" height="13" rx="2" /><path d="M16 8V4a1 1 0 00-1-1H4a1 1 0 00-1 1v11a1 1 0 001 1h4" />
+    {:else if name === 'save'}
+      <path d="M12 3v12M7 10l5 5 5-5" /><path d="M4 17v3a1 1 0 001 1h14a1 1 0 001-1v-3" />
+    {:else}
+      <path d="M12 3v9M8 8.5l4 4 4-4" /><path d="M3 14h5l1.5 2.5h5L16 14h5v6a1 1 0 01-1 1H4a1 1 0 01-1-1z" />
+    {/if}
+  </svg>
 {/snippet}
 
 {#snippet bodyStatus()}
@@ -1122,14 +1242,18 @@
     </div>
   {/if}
   {#if attachMenu}
-    <div class="attach-context-menu" style="left: {attachMenu.x}px; top: {attachMenu.y}px;">
-      {#if attachMenu.calendar && onPreviewCalendar}
-        <button class="attach-menu-item" onclick={doPreviewAttach}>{t('readingPane.attachPreview')}</button>
-      {/if}
-      <button class="attach-menu-item" onclick={doOpenAttach} disabled={attachMenu.unsafe}>{t('readingPane.attachOpen')}</button>
-      <button class="attach-menu-item" onclick={doSaveAttach}>{t('readingPane.attachSaveAs')}</button>
+    {@const previewable = attachMenu.calendar ? !!onPreviewCalendar : !attachMenu.unsafe}
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <div class="attach-context-menu" role="menu" tabindex="-1" bind:this={attachMenuEl}
+      style="left: {attachMenu.x}px; top: {attachMenu.y}px;"
+      onkeydown={attachMenuKeydown} onclick={(e) => e.stopPropagation()}>
+      <button class="attach-menu-item" role="menuitem" onclick={doPreviewAttach} disabled={!previewable}>{@render menuIcon('preview')}{t('readingPane.attachPreview')}</button>
+      <button class="attach-menu-item" role="menuitem" onclick={doOpenAttach} disabled={attachMenu.unsafe || !onOpenAttachment}>{@render menuIcon('open')}{t('readingPane.attachOpen')}</button>
+      <button class="attach-menu-item" role="menuitem" onclick={doCopyAttach} disabled={attachMenu.unsafe || !onCopyAttachment}>{@render menuIcon('copy')}{t('readingPane.attachCopy')}</button>
+      <button class="attach-menu-item" role="menuitem" onclick={doSaveAttach} disabled={!onSaveAttachment}>{@render menuIcon('save')}{t('readingPane.attachSaveAs')}</button>
       {#if listedAttachments(attachMenu.email).length > 1 && onSaveAllAttachments}
-        <button class="attach-menu-item" onclick={doSaveAllAttach}>{t('readingPane.attachSaveAll')}</button>
+        <div class="attach-menu-divider" role="separator"></div>
+        <button class="attach-menu-item" role="menuitem" onclick={doSaveAllAttach}>{@render menuIcon('saveAll')}{t('readingPane.attachSaveAll')}</button>
       {/if}
     </div>
   {/if}
@@ -1141,6 +1265,7 @@
       load={(i) => onLoadAttachment(i, shown.email)}
       onOpen={(i) => onOpenAttachment?.(i, shown.email)}
       onSave={(i, name) => onSaveAttachment?.(i, name, shown.email)}
+      onCopy={onCopyAttachment ? (i) => onCopyAttachment(i, shown.email) : undefined}
       onClose={() => (preview = null)}
     />
   {/if}
@@ -1955,8 +2080,95 @@
     background: var(--bg-hover);
   }
 
+  /* A received attachment: icon, name over size, and a split-off arrow that opens the actions menu. */
+  .file-chip {
+    padding: 0;
+    gap: 0;
+    align-items: stretch;
+    cursor: default;
+  }
+
+  .file-chip:hover {
+    background: var(--bg-tertiary);
+  }
+
+  .attachment-body,
+  .attachment-arrow {
+    display: flex;
+    align-items: center;
+    color: inherit;
+    background: none;
+    border: none;
+    font-family: inherit;
+    cursor: pointer;
+  }
+
+  .attachment-body {
+    gap: 8px;
+    padding: 5px 10px 5px 8px;
+    min-width: 0;
+    text-align: left;
+    border-radius: 3px 0 0 3px;
+  }
+
+  .attachment-arrow {
+    padding: 0 8px;
+    border-left: 1px solid var(--border-light);
+    border-radius: 0 3px 3px 0;
+    color: var(--text-secondary);
+  }
+
+  .attachment-body:hover,
+  .attachment-arrow:hover,
+  .attachment-arrow[aria-haspopup]:focus-visible {
+    background: var(--bg-hover);
+  }
+
+  .attachment-body:focus-visible,
+  .attachment-arrow:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .attachment-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.3;
+  }
+
+  .attachment-text .attachment-size {
+    font-size: 11px;
+  }
+
+  .file-icon {
+    flex-shrink: 0;
+    color: var(--text-secondary);
+  }
+
+  .attach-context-menu .attach-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 12px;
+    font-size: 13px;
+  }
+
+  .attach-context-menu .attach-menu-item:focus-visible {
+    outline: none;
+    background: var(--bg-hover);
+  }
+
+  .attach-menu-divider {
+    height: 1px;
+    margin: 4px 0;
+    background: var(--border-light);
+  }
+
   .attach-context-menu {
     position: fixed;
+    padding: 4px;
+    outline: none;
     min-width: 160px;
     background: var(--bg-primary);
     border: 1px solid var(--border-light);

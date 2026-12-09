@@ -133,6 +133,8 @@
     "attachOpen": "열기",
     "attachSaveAs": "다른 이름으로 저장…",
     "attachSaveAll": "모두 저장…",
+    "attachCopy": "복사",
+    "attachActions": "추가 작업",
     "attachPrevious": "이전",
     "attachNext": "다음",
     "markAllRead": "모두 읽음으로 표시",

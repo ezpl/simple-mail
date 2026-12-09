@@ -133,6 +133,8 @@
     "attachOpen": "開啟",
     "attachSaveAs": "另存新檔…",
     "attachSaveAll": "全部儲存…",
+    "attachCopy": "複製",
+    "attachActions": "更多動作",
     "attachPrevious": "上一個",
     "attachNext": "下一個",
     "markAllRead": "全部標示為已讀",

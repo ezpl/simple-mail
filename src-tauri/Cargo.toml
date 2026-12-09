@@ -102,3 +102,7 @@ argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 # Already in the tree via tauri's Linux stack; used directly to set the WebKit
 # cache model, which wry leaves at the browser default. See `install_webview_cache_model`.
 webkit2gtk = "3"
+
+[target.'cfg(windows)'.dependencies]
+# Already in the tree; used to put an attachment on the clipboard as a file. See `file_clipboard`.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory"] }

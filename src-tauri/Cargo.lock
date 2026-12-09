@@ -4538,6 +4538,7 @@ dependencies = [
  "uuid",
  "vcard_parser",
  "webkit2gtk",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

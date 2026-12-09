@@ -133,6 +133,8 @@
     "attachOpen": "打开",
     "attachSaveAs": "另存为…",
     "attachSaveAll": "全部保存…",
+    "attachCopy": "复制",
+    "attachActions": "更多操作",
     "attachPrevious": "上一个",
     "attachNext": "下一个",
     "markAllRead": "全部标为已读",

@@ -9,7 +9,7 @@
   import ReadingPane from '$lib/components/ReadingPane.svelte';
   import ComposePane from '$lib/components/ComposePane.svelte';
   import type { ComposeDraft, ComposeMode, Contact, Email } from '$lib/types';
-  import { deleteOutboxMessage, fetchEmailBody, flushOutbox, loadAccentColor, loadLocale, loadTheme, openAttachment, queueDelayedEmail, saveAttachment } from '$lib/data/dataService';
+  import { attachmentContent, copyAttachment, deleteOutboxMessage, fetchEmailBody, flushOutbox, loadAccentColor, loadLocale, loadTheme, openAttachment, queueDelayedEmail, saveAttachment } from '$lib/data/dataService';
   import { sendDelay, loadSendDelay } from '$lib/sendDelay.svelte';
   import { loadBlockedTypes } from '$lib/blockedTypes.svelte';
   import { fireDeleteEmail, fireSendEmail } from '$lib/stores/mailStore.svelte';
@@ -214,6 +214,8 @@
       focused
       onOpenAttachment={request?.kind === 'message' ? (i) => openAttachment(accountId, email!.id, i) : undefined}
       onSaveAttachment={request?.kind === 'message' ? handleSaveAttachment : undefined}
+      onCopyAttachment={request?.kind === 'message' ? (i) => copyAttachment(accountId, email!.id, i).catch((err) => console.error('copy_attachment failed:', err)) : undefined}
+      onLoadAttachment={request?.kind === 'message' ? (i) => attachmentContent(accountId, email!.id, i) : undefined}
     />
   {:else if failed}
     <p class="window-message">{failed}</p>

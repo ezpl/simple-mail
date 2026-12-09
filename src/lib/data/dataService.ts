@@ -698,6 +698,14 @@ export async function openAttachment(accountId: string, emailId: string, attachm
   await inv('open_attachment', { accountId, emailId, attachmentIndex });
 }
 
+/** Put an attachment on the clipboard as a file, to paste into Explorer or another program. */
+export async function copyAttachment(accountId: string, emailId: string, attachmentIndex: number): Promise<void> {
+  if (!isTauri()) return;
+  const inv = await getInvoke();
+  if (!inv) return;
+  await inv('copy_attachment', { accountId, emailId, attachmentIndex });
+}
+
 /** Open a draft's attachment (a local file recorded in its draftData) using
  * the system default application. */
 export async function openDraftAttachment(accountId: string, emailId: string, attachmentIndex: number): Promise<void> {

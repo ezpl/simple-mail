@@ -133,6 +133,8 @@
     "attachOpen": "Öffnen",
     "attachSaveAs": "Speichern unter…",
     "attachSaveAll": "Alle speichern…",
+    "attachCopy": "Kopieren",
+    "attachActions": "Weitere Aktionen",
     "attachPrevious": "Zurück",
     "attachNext": "Weiter",
     "markAllRead": "Alle als gelesen markieren",

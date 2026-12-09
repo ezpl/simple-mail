@@ -133,6 +133,8 @@
     "attachOpen": "開く",
     "attachSaveAs": "名前を付けて保存…",
     "attachSaveAll": "すべて保存…",
+    "attachCopy": "コピー",
+    "attachActions": "その他の操作",
     "attachPrevious": "前へ",
     "attachNext": "次へ",
     "markAllRead": "すべて既読にする",

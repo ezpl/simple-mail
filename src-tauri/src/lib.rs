@@ -1,5 +1,6 @@
 mod chrome;
 mod db;
+mod file_clipboard;
 mod login;
 mod sync_state;
 mod crypto;
@@ -3589,6 +3590,31 @@ async fn open_attachment(
         .map_err(|e| format!("No application is registered to open \"{}\" ({}). Use Save As… instead.", filename, e))?;
 
     Ok(())
+}
+
+/// Put an attachment on the clipboard as a file: the copy written for opening, and for a PNG or JPEG the picture too.
+#[tauri::command]
+async fn copy_attachment(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    email_id: String,
+    attachment_index: usize,
+) -> Result<(), String> {
+    let (filename, bytes) = load_attachment_bytes(&state, &account_id, &email_id, attachment_index).await?;
+    let safe_name = sanitize_attachment_filename(&filename);
+    if is_blocked_for_open(&safe_name, &blocked_list(&state)?) {
+        return Err(format!("\"{}\" can run code when opened. Use Save As… instead.", safe_name));
+    }
+    let path = place_attachment(&opened_attachments_dir().join(&email_id), &safe_name, &bytes)?;
+    let lower = safe_name.to_ascii_lowercase();
+    let image = if lower.ends_with(".png") {
+        Some("PNG")
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Some("JFIF")
+    } else {
+        None
+    };
+    file_clipboard::copy_file(&path, image.map(|f| (f, bytes.as_slice())))
 }
 
 /// Open a draft's attachment with the system default app. Draft attachments
@@ -8071,6 +8097,7 @@ pub fn run() {
             fetch_email_body,
             fetch_previews_around,
             open_attachment,
+            copy_attachment,
             attachment_content,
             save_all_attachments,
             open_draft_attachment,

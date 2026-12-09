@@ -18,10 +18,12 @@
     load: (index: number) => Promise<ArrayBuffer>;
     onOpen: (index: number) => void;
     onSave: (index: number, filename: string) => void;
+    /** Put the attachment on the clipboard as a file. */
+    onCopy?: (index: number) => void;
     onClose: () => void;
   }
 
-  let { attachments, start, load, onOpen, onSave, onClose }: Props = $props();
+  let { attachments, start, load, onOpen, onSave, onCopy, onClose }: Props = $props();
 
   const TEXT_LIMIT = 1024 * 1024;
   const KINDS: Record<string, { kind: 'pdf' | 'image' | 'text' | 'audio' | 'video'; mime: string }> = {
@@ -110,10 +112,20 @@
         <span class="attach-preview-title">{current.filename}{#if current.size > 0}<span class="attach-preview-size"> · {size(current.size)}</span>{/if}</span>
         <button class="attach-preview-btn" disabled={position === attachments.length - 1} aria-label={t('readingPane.attachNext')} title={t('readingPane.attachNext')} onclick={() => step(1)}>›</button>
         <span class="attach-preview-spacer"></span>
-        {#if !blocked}
-          <button class="attach-preview-action" onclick={() => onOpen(current.index)}>{t('readingPane.attachOpen')}</button>
+        <button class="attach-preview-action" disabled={blocked} onclick={() => onOpen(current.index)}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7M21 3l-9 9" /><path d="M19 14v6a1 1 0 01-1 1H4a1 1 0 01-1-1V6a1 1 0 011-1h6" /></svg>
+          {t('readingPane.attachOpen')}
+        </button>
+        {#if onCopy}
+          <button class="attach-preview-action" disabled={blocked} onclick={() => onCopy(current.index)}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2" /><path d="M16 8V4a1 1 0 00-1-1H4a1 1 0 00-1 1v11a1 1 0 001 1h4" /></svg>
+            {t('readingPane.attachCopy')}
+          </button>
         {/if}
-        <button class="attach-preview-action" onclick={() => onSave(current.index, current.filename)}>{t('readingPane.attachSaveAs')}</button>
+        <button class="attach-preview-action" onclick={() => onSave(current.index, current.filename)}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5" /><path d="M4 17v3a1 1 0 001 1h14a1 1 0 001-1v-3" /></svg>
+          {t('readingPane.attachSaveAs')}
+        </button>
         <button class="attach-preview-btn" aria-label={t('common.close')} title={t('common.close')} onclick={onClose}>✕</button>
       </header>
       <div class="attach-preview-body">
@@ -197,11 +209,17 @@
     font-size: 13px;
     color: var(--text-primary);
   }
+  .attach-preview-action {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
   .attach-preview-btn:hover:not(:disabled),
-  .attach-preview-action:hover {
+  .attach-preview-action:hover:not(:disabled) {
     background: var(--bg-hover);
   }
-  .attach-preview-btn:disabled {
+  .attach-preview-btn:disabled,
+  .attach-preview-action:disabled {
     opacity: 0.35;
   }
   .attach-preview-body {
