@@ -346,6 +346,9 @@ export interface WindowChrome {
 }
 
 export type NavItem = 'mail' | 'calendar' | 'contacts' | 'tasks';
+
+/** The sections in the order the navigation rail shows them; Ctrl+1 opens the first. */
+export const NAV_ITEMS: NavItem[] = ['mail', 'calendar', 'contacts', 'tasks'];
 export type CalendarViewMode = 'day' | 'week' | 'month';
 export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward';
 export type Theme = 'light' | 'dark' | 'system';

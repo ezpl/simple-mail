@@ -30,9 +30,10 @@
     "searchInfoPending": "搜索涵盖主题、发件人以及已下载的邮件正文。已索引 {indexed} / {total} 封邮件 — 其余将在下载后变为可搜索。"
   },
   "nav": {
-    "mail": "邮件 (Ctrl+F1)",
-    "calendar": "日历 (Ctrl+F2)",
-    "contacts": "联系人 (Ctrl+F3)"
+    "mail": "邮件 (Ctrl+1)",
+    "calendar": "日历 (Ctrl+2)",
+    "contacts": "联系人 (Ctrl+3)",
+    "tasks": "任务 (Ctrl+4)"
   },
   "folders": {
     "inbox": "收件箱",

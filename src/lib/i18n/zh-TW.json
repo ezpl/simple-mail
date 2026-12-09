@@ -30,9 +30,10 @@
     "searchInfoPending": "搜尋涵蓋主旨、寄件者以及已下載的郵件內文。已索引 {indexed} / {total} 封郵件 — 其餘將在下載後變為可搜尋。"
   },
   "nav": {
-    "mail": "郵件 (Ctrl+F1)",
-    "calendar": "行事曆 (Ctrl+F2)",
-    "contacts": "聯絡人 (Ctrl+F3)"
+    "mail": "郵件 (Ctrl+1)",
+    "calendar": "行事曆 (Ctrl+2)",
+    "contacts": "聯絡人 (Ctrl+3)",
+    "tasks": "工作 (Ctrl+4)"
   },
   "folders": {
     "inbox": "收件匣",

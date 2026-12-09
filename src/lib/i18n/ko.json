@@ -30,9 +30,10 @@
     "searchInfoPending": "검색에는 제목, 보낸 사람 및 다운로드된 메시지 본문이 포함됩니다. {indexed}/{total}개의 메시지가 색인되었습니다. 나머지는 다운로드가 완료되는 대로 검색할 수 있습니다."
   },
   "nav": {
-    "mail": "메일 (Ctrl+F1)",
-    "calendar": "일정 (Ctrl+F2)",
-    "contacts": "연락처 (Ctrl+F3)"
+    "mail": "메일 (Ctrl+1)",
+    "calendar": "일정 (Ctrl+2)",
+    "contacts": "연락처 (Ctrl+3)",
+    "tasks": "할 일 (Ctrl+4)"
   },
   "folders": {
     "inbox": "받은 편지함",

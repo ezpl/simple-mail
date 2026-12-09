@@ -30,9 +30,10 @@
     "searchInfoPending": "La recherche couvre les objets, expéditeurs et corps des messages téléchargés. {indexed} messages indexés sur {total} — les autres deviendront recherchables au fur et à mesure du téléchargement."
   },
   "nav": {
-    "mail": "Courrier (Ctrl+F1)",
-    "calendar": "Calendrier (Ctrl+F2)",
-    "contacts": "Contacts (Ctrl+F3)"
+    "mail": "Courrier (Ctrl+1)",
+    "calendar": "Calendrier (Ctrl+2)",
+    "contacts": "Contacts (Ctrl+3)",
+    "tasks": "Tâches (Ctrl+4)"
   },
   "folders": {
     "inbox": "Boîte de réception",

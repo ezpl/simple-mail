@@ -30,9 +30,10 @@
     "searchInfoPending": "Search covers subjects, senders, and downloaded message bodies. {indexed} of {total} messages indexed so far — the rest will become searchable as they're downloaded."
   },
   "nav": {
-    "mail": "Mail (Ctrl+F1)",
-    "calendar": "Calendar (Ctrl+F2)",
-    "contacts": "Contacts (Ctrl+F3)"
+    "mail": "Mail (Ctrl+1)",
+    "calendar": "Calendar (Ctrl+2)",
+    "contacts": "Contacts (Ctrl+3)",
+    "tasks": "Tasks (Ctrl+4)"
   },
   "folders": {
     "inbox": "Inbox",

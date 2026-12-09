@@ -30,9 +30,10 @@
     "searchInfoPending": "Die Suche umfasst Betreff, Absender und bereits heruntergeladene Nachrichteninhalte. {indexed} von {total} Nachrichten indiziert — die übrigen werden durchsuchbar, sobald sie geladen sind."
   },
   "nav": {
-    "mail": "E-Mail (Strg+F1)",
-    "calendar": "Kalender (Strg+F2)",
-    "contacts": "Kontakte (Strg+F3)"
+    "mail": "E-Mail (Strg+1)",
+    "calendar": "Kalender (Strg+2)",
+    "contacts": "Kontakte (Strg+3)",
+    "tasks": "Aufgaben (Strg+4)"
   },
   "folders": {
     "inbox": "Posteingang",

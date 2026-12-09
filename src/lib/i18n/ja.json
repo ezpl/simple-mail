@@ -30,9 +30,10 @@
     "searchInfoPending": "検索は件名・差出人・ダウンロード済みの本文を対象としています。インデックス作成済み: {indexed} / {total} 件 — 残りはダウンロードが完了次第、検索可能になります。"
   },
   "nav": {
-    "mail": "メール (Ctrl+F1)",
-    "calendar": "カレンダー (Ctrl+F2)",
-    "contacts": "連絡先 (Ctrl+F3)"
+    "mail": "メール (Ctrl+1)",
+    "calendar": "カレンダー (Ctrl+2)",
+    "contacts": "連絡先 (Ctrl+3)",
+    "tasks": "タスク (Ctrl+4)"
   },
   "folders": {
     "inbox": "受信トレイ",

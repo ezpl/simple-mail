@@ -169,6 +169,7 @@
   import { requestNotificationPermission, rebuildAlertQueue, clearAlertQueue } from '$lib/eventAlerts';
   import { networkActivity, installActivityConsole } from '$lib/networkActivity.svelte';
   import type { Email, Folder, Contact, NavItem, CalendarViewMode, ComposeMode, Theme, Account, CalendarEvent, EventAttendee, FullContact, ComposeDraft, ContactList } from '$lib/types';
+  import { NAV_ITEMS } from '$lib/types';
   import { parseSearchQuery, emailMatchesQuery, buildSearchText } from '$lib/searchQuery';
   import { retainBody, releaseBody } from '$lib/bodyRetention';
   import { groupThreads } from '$lib/threading';
@@ -777,10 +778,13 @@
       // ── Print: Ctrl+P ──
       if (mod && e.key === 'p') { e.preventDefault(); handlePrint(); return; }
 
-      // ── Ctrl+F1/F2/F3: Switch view ──
-      if (mod && e.key === 'F1') { e.preventDefault(); activeNav = 'mail'; return; }
-      if (mod && e.key === 'F2') { e.preventDefault(); activeNav = 'calendar'; return; }
-      if (mod && e.key === 'F3') { e.preventDefault(); activeNav = 'contacts'; return; }
+      // ── Ctrl+1..N: switch section, in the navigation rail's order (main row or keypad digits) ──
+      const sectionDigit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
+      if (mod && sectionDigit && !e.altKey && !e.shiftKey) {
+        const item = NAV_ITEMS[Number(sectionDigit[1]) - 1];
+        if (item) { e.preventDefault(); activeNav = item; }
+        return;
+      }
 
       // ── Alt+1..N: Switch account ──
       if (e.altKey && !mod && /^[1-9]$/.test(e.key)) {
@@ -4213,7 +4217,7 @@
     <NavigationRail 
       selectedItem={activeNav} 
       active={focusedPane === 'rail'} 
-      onSelectItem={(item) => { activeNav = item; newEventTrigger = 0; newContactTrigger = 0; newContactListTrigger = 0; editContactTrigger = 0; deleteContactTrigger = 0; contactsInListMode = false; focusedPane = 'rail'; contactsRequestFocusPane = 'none'; calInnerPane = 'none'; }} 
+      onSelectItem={(item) => { activeNav = item; newEventTrigger = 0; newContactTrigger = 0; newContactListTrigger = 0; editContactTrigger = 0; deleteContactTrigger = 0; contactsInListMode = false; focusedPane = 'rail'; contactsRequestFocusPane = 'none'; calInnerPane = 'none'; }}
       onOpenSettings={handleOpenSettings}
       />
 

@@ -30,9 +30,10 @@
     "searchInfoPending": "La búsqueda cubre asuntos, remitentes y cuerpos de mensaje descargados. {indexed} de {total} mensajes indexados — el resto podrá buscarse a medida que se descarguen."
   },
   "nav": {
-    "mail": "Correo (Ctrl+F1)",
-    "calendar": "Calendario (Ctrl+F2)",
-    "contacts": "Contactos (Ctrl+F3)"
+    "mail": "Correo (Ctrl+1)",
+    "calendar": "Calendario (Ctrl+2)",
+    "contacts": "Contactos (Ctrl+3)",
+    "tasks": "Tareas (Ctrl+4)"
   },
   "folders": {
     "inbox": "Bandeja de entrada",

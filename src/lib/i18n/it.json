@@ -30,9 +30,10 @@
     "searchInfoPending": "La ricerca copre oggetti, mittenti e corpi dei messaggi scaricati. {indexed} di {total} messaggi indicizzati — i restanti diventeranno ricercabili man mano che vengono scaricati."
   },
   "nav": {
-    "mail": "Posta (Ctrl+F1)",
-    "calendar": "Calendario (Ctrl+F2)",
-    "contacts": "Contatti (Ctrl+F3)"
+    "mail": "Posta (Ctrl+1)",
+    "calendar": "Calendario (Ctrl+2)",
+    "contacts": "Contatti (Ctrl+3)",
+    "tasks": "Attività (Ctrl+4)"
   },
   "folders": {
     "inbox": "Posta in arrivo",

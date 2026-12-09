@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { NavItem } from '$lib/types';
+  import { NAV_ITEMS, type NavItem } from '$lib/types';
   import { t } from '$lib/i18n/index.svelte';
 
   interface Props {
@@ -11,12 +11,8 @@
 
   let { selectedItem, active = false, onSelectItem, onOpenSettings }: Props = $props();
 
-  const navItemIds: { id: NavItem; key: string }[] = [
-    { id: 'mail',     key: 'nav.mail'     },
-    { id: 'calendar', key: 'nav.calendar' },
-    { id: 'contacts', key: 'nav.contacts' },
-    { id: 'tasks',    key: 'tasks.title'  },
-  ];
+  // Each tooltip names the section and its shortcut, Ctrl+ its position here.
+  const navItemIds = NAV_ITEMS.map((id) => ({ id, key: `nav.${id}` }));
 </script>
 
 <nav class="nav-rail">
