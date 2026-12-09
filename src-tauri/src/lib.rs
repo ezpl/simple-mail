@@ -590,6 +590,31 @@ fn set_ai_config(
     Ok(())
 }
 
+/// Forget the decision model's key, which turns the decision model off.
+#[tauri::command]
+fn remove_decision_key(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let cfg = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.execute("UPDATE ai_config SET decision_api_key_enc = '' WHERE id = 1", []).map_err(|e| e.to_string())?;
+        ai_config::load_ai_config(&conn).map_err(|e| e.to_string())?
+    };
+    let seq = state.next_seq();
+    events::emit_settings_ai_config_changed(&app, events::SettingsAiConfigChangedEvent {
+        enabled: cfg.enabled,
+        has_key: !cfg.api_key.is_empty(),
+        base_url: cfg.base_url,
+        classify_model: cfg.classify_model,
+        draft_model: cfg.draft_model,
+        max_tokens: cfg.max_tokens,
+        temperature: cfg.temperature,
+        decision_base_url: cfg.decision_base_url,
+        has_decision_key: false,
+        decision_model: cfg.decision_model,
+        seq,
+    });
+    Ok(())
+}
+
 /// Send a tiny prompt to verify the configured endpoint is reachable and
 /// returns a completion. If the supplied config omits the API key (masked in
 /// the UI), the stored key is used.
@@ -631,7 +656,7 @@ async fn test_decision_config(
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         cfg.decision_api_key = ai_config::load_ai_config(&conn).map_err(|e| e.to_string())?.decision_api_key;
     }
-    let client = decision_client::DecisionClient::new(&cfg.decision_base_url, &cfg.decision_api_key, &cfg.decision_model)?;
+    let client = decision_client::DecisionClient::new(cfg.decision_url(), &cfg.decision_api_key, &cfg.decision_model)?;
     let questions = std::collections::HashMap::from([(
         "greeting".to_string(),
         decision_client::Question::noul("Is `text` a greeting?", "A greeting.", "Not a greeting."),
@@ -8221,6 +8246,7 @@ pub fn run() {
             get_sender_blocklist,
             get_ai_config,
             set_ai_config,
+            remove_decision_key,
             test_ai_config,
             test_decision_config,
             get_account_ai_features,

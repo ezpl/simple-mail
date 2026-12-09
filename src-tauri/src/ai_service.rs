@@ -192,7 +192,7 @@ pub async fn classify_new_mail(
     }
 
     if cfg.has_decision_model() {
-        let client = DecisionClient::new(&cfg.decision_base_url, &cfg.decision_api_key, &cfg.decision_model)?;
+        let client = DecisionClient::new(cfg.decision_url(), &cfg.decision_api_key, &cfg.decision_model)?;
         return classify_with_decision(db, app, account_id, &client, &cfg, features, candidates).await;
     }
     let client = HttpLlmClient::new(&cfg.base_url, &cfg.api_key)?;
@@ -665,7 +665,7 @@ pub async fn judge_replyability(
     let started = std::time::Instant::now();
     // (id, probability that no reply can reach anyone)
     let (probabilities, model) = if decision {
-        let client = DecisionClient::new(&cfg.decision_base_url, &cfg.decision_api_key, &cfg.decision_model)?;
+        let client = DecisionClient::new(cfg.decision_url(), &cfg.decision_api_key, &cfg.decision_model)?;
         (judge_reply_with_decision(&client, &candidates, account_id).await?, cfg.decision_model.clone())
     } else {
         let client = HttpLlmClient::new(&cfg.base_url, &cfg.api_key)?;
@@ -1020,7 +1020,7 @@ pub async fn draft_reply(
     let chosen_ids: Vec<String> = if candidates.is_empty() {
         Vec::new()
     } else if cfg.has_decision_model() {
-        let decider = DecisionClient::new(&cfg.decision_base_url, &cfg.decision_api_key, &cfg.decision_model)?;
+        let decider = DecisionClient::new(cfg.decision_url(), &cfg.decision_api_key, &cfg.decision_model)?;
         let answers = ask_each(&decider, &reference_question(), reference_states(&seed, &candidates)).await;
         let mut p = HashMap::new();
         for (id, r) in answers {

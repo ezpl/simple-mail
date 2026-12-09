@@ -59,6 +59,9 @@
   import { pictureFromBlob, pictureFile, PICTURE_ACCEPT } from '$lib/picture';
   import { listSyncProfiles, createSyncProfile, addAccountToSyncProfile, setSyncCarrier, forgetSyncProfile, exportSyncProfile, importSyncFile, discoverSyncProfiles, runSettingsSync, type SyncProfile } from '$lib/settingsSync';
   import { save as dialogSave, open as dialogOpen } from '@tauri-apps/plugin-dialog';
+  import { invoke } from '@tauri-apps/api/core';
+
+  const DEFAULT_DECISION_BASE_URL = 'https://api.typesafe.ai/v1';
 
   // 'computer' stands for no override in the regional dropdowns.
   const COMPUTER = 'computer';
@@ -1488,7 +1491,7 @@
     draftModel: 'gpt-4o-mini',
     maxTokens: 1024,
     temperature: 0.2,
-    decisionBaseUrl: '',
+    decisionBaseUrl: DEFAULT_DECISION_BASE_URL,
     decisionApiKey: '',
     decisionModel: 'jev-latest',
   });
@@ -1498,6 +1501,8 @@
   let decisionTesting = $state(false);
   let decisionTestResult = $state<string | null>(null);
   let decisionTestError = $state<string | null>(null);
+  let decisionTestMissing = $state<string | null>(null);
+  let aiTestMissing = $state<string | null>(null);
   let aiHasKey = $state(false);
   let aiKeyDirty = $state(false);
   let showAiKey = $state(false);
@@ -1527,8 +1532,8 @@
       aiHasKey = cfg.hasKey;
       aiForm.apiKey = '';
       aiKeyDirty = false;
-      aiForm.decisionBaseUrl = cfg.decisionBaseUrl;
-      aiForm.decisionModel = cfg.decisionModel;
+      aiForm.decisionBaseUrl = cfg.decisionBaseUrl || DEFAULT_DECISION_BASE_URL;
+      aiForm.decisionModel = cfg.decisionModel || 'jev-latest';
       decisionHasKey = cfg.hasDecisionKey;
       aiForm.decisionApiKey = '';
       decisionKeyDirty = false;
@@ -1573,10 +1578,22 @@
     }
   }
 
+  /** What a test still needs, named, or null when nothing is missing. */
+  function missingFor(address: string, keyNeeded: boolean, model: string): string | null {
+    if (!address.trim()) return t('settings.aiMissingAddress');
+    if (keyNeeded) return t('settings.aiMissingKey');
+    if (!model.trim()) return t('settings.aiMissingModel');
+    return null;
+  }
+
   async function testAiConfig() {
-    aiTesting = true; aiTestResult = null; aiTestError = null;
+    aiTestResult = null; aiTestError = null;
+    aiTestMissing = missingFor(aiForm.baseUrl, false, aiForm.classifyModel);
+    if (aiTestMissing) return;
+    aiTesting = true;
     try {
-      aiTestResult = (await fireTestAiConfig(aiConfigInput())) || '(empty reply)';
+      await fireTestAiConfig(aiConfigInput());
+      aiTestResult = t('settings.aiTestOk', { model: aiForm.classifyModel.trim() });
     } catch (e) {
       aiTestError = String(e);
     } finally {
@@ -1585,13 +1602,28 @@
   }
 
   async function testDecisionConfig() {
-    decisionTesting = true; decisionTestResult = null; decisionTestError = null;
+    decisionTestResult = null; decisionTestError = null;
+    decisionTestMissing = missingFor(aiForm.decisionBaseUrl, !decisionHasKey && !aiForm.decisionApiKey, aiForm.decisionModel);
+    if (decisionTestMissing) return;
+    decisionTesting = true;
     try {
-      decisionTestResult = await fireTestDecisionConfig(aiConfigInput());
+      await fireTestDecisionConfig(aiConfigInput());
+      decisionTestResult = t('settings.aiTestOk', { model: aiForm.decisionModel.trim() });
     } catch (e) {
       decisionTestError = String(e);
     } finally {
       decisionTesting = false;
+    }
+  }
+
+  async function removeDecisionKey() {
+    try {
+      await invoke('remove_decision_key');
+      decisionHasKey = false;
+      aiForm.decisionApiKey = ''; decisionKeyDirty = false;
+      decisionTestResult = null;
+    } catch (e) {
+      aiSaveError = String(e);
     }
   }
 
@@ -2643,7 +2675,7 @@
             <div class="detail-form">
               <label class="form-row">
                 <span class="form-label">{t('settings.aiBaseUrl')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.baseUrl} placeholder="https://api.openai.com/v1" />
+                <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.baseUrl} />
               </label>
               <label class="form-row">
                 <span class="form-label">{t('settings.aiApiKey')} {#if aiHasKey && !aiKeyDirty}<span class="dav-user-account">{t('settings.aiKeyStored')}</span>{/if}</span>
@@ -2665,11 +2697,11 @@
               <div class="form-row-inline">
                 <label class="form-row" style="flex:1">
                   <span class="form-label">{t('settings.aiClassifyModel')}</span>
-                  <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.classifyModel} placeholder="gpt-4o-mini" />
+                  <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.classifyModel} />
                 </label>
                 <label class="form-row" style="flex:1">
                   <span class="form-label">{t('settings.aiDraftModel')}</span>
-                  <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.draftModel} placeholder="gpt-4o-mini" />
+                  <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.draftModel} />
                 </label>
               </div>
               <div class="form-row-inline">
@@ -2682,10 +2714,11 @@
                   <input autocomplete="off" class="form-input port-input" type="number" step="0.1" min="0" max="2" bind:value={aiForm.temperature} />
                 </label>
               </div>
+              {#if aiTestMissing}<div class="autodiscover-note error">{aiTestMissing}</div>{/if}
               {#if aiTestError}<div class="autodiscover-note error">{t('settings.aiTestFailed')} {aiTestError}</div>{/if}
-              {#if aiTestResult}<div class="autodiscover-note">{t('settings.aiTestReply')} {aiTestResult}</div>{/if}
+              {#if aiTestResult}<div class="autodiscover-note">{aiTestResult}</div>{/if}
               <div class="form-actions">
-                <button class="btn btn-secondary btn-sm" onclick={testAiConfig} disabled={aiTesting || !aiForm.baseUrl.trim()}>{aiTesting ? t('settings.aiTesting') : t('settings.aiTest')}</button>
+                <button class="btn btn-secondary btn-sm" onclick={testAiConfig} disabled={aiTesting}>{aiTesting ? t('settings.aiTesting') : t('settings.aiTest')}</button>
               </div>
             </div>
           </section>
@@ -2696,7 +2729,7 @@
             <div class="detail-form">
               <label class="form-row">
                 <span class="form-label">{t('settings.aiBaseUrl')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.decisionBaseUrl} placeholder="https://api.typesafe.ai/v1" />
+                <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.decisionBaseUrl} />
               </label>
               <label class="form-row">
                 <span class="form-label">{t('settings.aiApiKey')} {#if decisionHasKey && !decisionKeyDirty}<span class="dav-user-account">{t('settings.aiKeyStored')}</span>{/if}</span>
@@ -2715,14 +2748,18 @@
                   </button>
                 </div>
               </label>
+              {#if decisionHasKey && !decisionKeyDirty}
+                <div class="form-row-inline"><button type="button" class="btn btn-secondary btn-sm" onclick={removeDecisionKey}>{t('settings.aiRemoveKey')}</button></div>
+              {/if}
               <label class="form-row">
                 <span class="form-label">{t('settings.aiDecisionModel')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.decisionModel} placeholder="jev-latest" />
+                <input autocomplete="off" class="form-input" type="text" bind:value={aiForm.decisionModel} />
               </label>
+              {#if decisionTestMissing}<div class="autodiscover-note error">{decisionTestMissing}</div>{/if}
               {#if decisionTestError}<div class="autodiscover-note error">{t('settings.aiTestFailed')} {decisionTestError}</div>{/if}
-              {#if decisionTestResult}<div class="autodiscover-note">{t('settings.aiTestReply')} {decisionTestResult}</div>{/if}
+              {#if decisionTestResult}<div class="autodiscover-note">{decisionTestResult}</div>{/if}
               <div class="form-actions">
-                <button class="btn btn-secondary btn-sm" onclick={testDecisionConfig} disabled={decisionTesting || !aiForm.decisionBaseUrl.trim()}>{decisionTesting ? t('settings.aiTesting') : t('settings.aiTest')}</button>
+                <button class="btn btn-secondary btn-sm" onclick={testDecisionConfig} disabled={decisionTesting}>{decisionTesting ? t('settings.aiTesting') : t('settings.aiTest')}</button>
               </div>
 
               <p class="dav-description" style="margin-top:8px"><strong>{t('settings.aiPrivacyLabel')}</strong> {t('settings.aiPrivacyBody')}</p>
