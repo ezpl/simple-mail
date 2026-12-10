@@ -31,7 +31,7 @@
   import CollapsibleSection from './CollapsibleSection.svelte';
   import { ask } from '@tauri-apps/plugin-dialog';
   import type { StorageInfo } from '$lib/data/dataService';
-  import { ACCENT_PRESETS, accentPreset, accentSwatch } from '$lib/theme';
+  import { ACCENT_PRESETS, ACCOUNT_COLOURS, DEFAULT_ACCOUNT_COLOUR, accentPreset, accentSwatch } from '$lib/theme';
   import {
     fireStartDavServer,
     fireStopDavServer,
@@ -255,7 +255,7 @@
     alias: '',
     email: '',
     initials: '',
-    color: '#0078d4',
+    color: DEFAULT_ACCOUNT_COLOUR,
     protocol: 'imap' as 'imap' | 'pop3',
     incomingServer: '',
     incomingPort: 993,
@@ -279,21 +279,12 @@
     avatarUrl: '',
   });
 
-  const AVATAR_PALETTE = [
-    '#e74c3c', '#e91e63', '#9b59b6', '#673ab7', '#3f51b5', '#0078d4',
-    '#2196f3', '#03a9f4', '#00bcd4', '#009688', '#4caf50', '#8bc34a',
-    '#cddc39', '#ffeb3b', '#ffc107', '#ff9800', '#ff5722', '#795548',
-    '#f06292', '#ba68c8', '#7986cb', '#64b5f6', '#4dd0e1', '#4db6ac',
-    '#81c784', '#aed581', '#dce775', '#fff176', '#ffd54f', '#ffb74d',
-    '#a1887f', '#90a4ae', '#78909c', '#607d8b', '#455a64', '#263238',
-  ];
   let colorPickerOpen = $state<'add' | 'edit' | 'accent' | null>(null);
   let colorPickerPos = $state({ top: 0, left: 0 });
 
   /** Position a swatch popup, left-aligned to the right edge of its trigger.
    *
-   *  `cols` sizes the grid — the avatar palette is 6x6, the accent palette 3x3,
-   *  and both are square. `prefer` is which side of the trigger to try first,
+   *  `cols` sizes the grid — both palettes are the nine accent presets, 3x3. `prefer` is which side of the trigger to try first,
    *  and it flips when there is no room: the avatar swatches sit low in a
    *  scrolling form so they open upward, while the accent swatch sits mid-panel
    *  with the theme cards above it, so it opens downward. */
@@ -691,7 +682,7 @@
       alias: account?.alias ?? '',
       email,
       initials: account?.initials ?? '',
-      color: account?.color ?? '#0078d4',
+      color: account?.color ?? DEFAULT_ACCOUNT_COLOUR,
       protocol: ss?.protocol ?? 'imap',
       incomingServer: ss?.incomingServer ?? '',
       incomingPort: ss?.incomingPort ?? (ss?.protocol === 'pop3' ? 995 : 993),
@@ -3497,11 +3488,11 @@
                     class="color-swatch-btn"
                     style="background:{accountForm.color}"
                     aria-label="{t('settings.color')}"
-                    onclick={(e) => openColorPicker('edit', e)}
+                    onclick={(e) => openColorPicker('edit', e, 3)}
                   ></button>
                   {#if colorPickerOpen === 'edit'}
                     <div class="color-picker-popup" style="top:{colorPickerPos.top}px;left:{colorPickerPos.left}px">
-                      {#each AVATAR_PALETTE as hex}
+                      {#each ACCOUNT_COLOURS as hex}
                         <button
                           type="button"
                           aria-label="{t('settings.color')} {hex}"
