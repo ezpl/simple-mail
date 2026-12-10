@@ -460,11 +460,9 @@
     "stop": "Detener",
     "cancelAndExit": "Cancelar y salir",
     "selectAccountToView": "Seleccione una cuenta para ver la configuración",
-    "setupNote": "Cree su primera cuenta para continuar al correo. Cancelar la configuración cerrará la aplicación.",
     "nameEmailRequired": "El nombre y el correo son obligatorios.",
     "accountTabMail": "Correo",
     "accountTabDav": "Calendario y contactos",
-    "afterSaveNote": "Disponible cuando se guarde la cuenta.",
     "davServerLogin": "Inicio de sesión del servidor",
     "davServerAddress": "Dirección del servidor",
     "davFind": "Buscar",
@@ -563,7 +561,10 @@
     "serverUnreachable": "No se pudo contactar con el servidor. Revise el nombre del servidor, el puerto y la red, y vuelva a guardar.",
     "saveFailedPlain": "No se pudo guardar la cuenta. Revise la configuración y vuelva a guardar.",
     "fieldEmpty": "{server}: {field} está vacío. Rellénelo y vuelva a guardar.",
-    "googleNotInBuild": "El inicio de sesión con Google no está disponible en esta versión; use una contraseña de aplicación."
+    "googleNotInBuild": "El inicio de sesión con Google no está disponible en esta versión; use una contraseña de aplicación.",
+    "changeAddress": "Cambiar",
+    "name": "Nombre",
+    "serverSettings": "Configuración del servidor"
   },
   "contacts": {
     "toggleMuted": "Alternar contactos silenciados",

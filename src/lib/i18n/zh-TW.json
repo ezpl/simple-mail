@@ -460,11 +460,9 @@
     "stop": "停止",
     "cancelAndExit": "取消並結束",
     "selectAccountToView": "選擇一個帳戶以檢視設定",
-    "setupNote": "建立您的第一個帳戶以繼續使用郵件。取消設定將結束應用程式。",
     "nameEmailRequired": "姓名和電子郵件為必填欄位。",
     "accountTabMail": "郵件",
     "accountTabDav": "行事曆和聯絡人",
-    "afterSaveNote": "儲存帳戶後即可使用。",
     "davServerLogin": "伺服器登入",
     "davServerAddress": "伺服器位址",
     "davFind": "尋找",
@@ -563,7 +561,10 @@
     "serverUnreachable": "無法連線到伺服器。請檢查伺服器名稱、連接埠和網路後重新儲存。",
     "saveFailedPlain": "無法儲存帳戶。請檢查設定後重新儲存。",
     "fieldEmpty": "{server}：{field} 是空的。請填寫後重新儲存。",
-    "googleNotInBuild": "此版本無法使用 Google 登入；請使用應用程式密碼。"
+    "googleNotInBuild": "此版本無法使用 Google 登入；請使用應用程式密碼。",
+    "changeAddress": "變更",
+    "name": "姓名",
+    "serverSettings": "伺服器設定"
   },
   "contacts": {
     "toggleMuted": "切換靜音聯絡人",

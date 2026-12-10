@@ -460,11 +460,9 @@
     "stop": "중지",
     "cancelAndExit": "취소 후 종료",
     "selectAccountToView": "설정을 보려면 계정을 선택하세요",
-    "setupNote": "메일을 계속하려면 첫 번째 계정을 만드세요. 설정을 취소하면 앱이 종료됩니다.",
     "nameEmailRequired": "이름과 이메일이 필요합니다.",
     "accountTabMail": "메일",
     "accountTabDav": "일정 및 연락처",
-    "afterSaveNote": "계정을 저장하면 사용할 수 있습니다.",
     "davServerLogin": "서버 로그인",
     "davServerAddress": "서버 주소",
     "davFind": "찾기",
@@ -563,7 +561,10 @@
     "serverUnreachable": "서버에 연결할 수 없습니다. 서버 이름, 포트, 네트워크를 확인한 후 다시 저장하십시오.",
     "saveFailedPlain": "계정을 저장할 수 없습니다. 설정을 확인한 후 다시 저장하십시오.",
     "fieldEmpty": "{server}: {field}이(가) 비어 있습니다. 입력한 후 다시 저장하십시오.",
-    "googleNotInBuild": "이 빌드에서는 Google 로그인을 사용할 수 없습니다. 앱 비밀번호를 사용하십시오."
+    "googleNotInBuild": "이 빌드에서는 Google 로그인을 사용할 수 없습니다. 앱 비밀번호를 사용하십시오.",
+    "changeAddress": "변경",
+    "name": "이름",
+    "serverSettings": "서버 설정"
   },
   "contacts": {
     "toggleMuted": "음소거된 연락처 토글",

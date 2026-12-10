@@ -96,6 +96,29 @@ struct TokenResponse {
     refresh_token: Option<String>,
 }
 
+/// The display name on the primary send-as address in Gmail's settings (covered by the mail scope);
+/// empty when Gmail holds none or the request fails.
+async fn gmail_display_name(access_token: &str) -> String {
+    let Ok(client) = reqwest::Client::builder().user_agent(crate::identity::http_user_agent()).build() else { return String::new() };
+    let Ok(resp) = client
+        .get("https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs")
+        .bearer_auth(access_token)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+    else {
+        return String::new();
+    };
+    let Ok(body) = resp.error_for_status().map(|r| r.json::<serde_json::Value>()) else { return String::new() };
+    let Ok(body) = body.await else { return String::new() };
+    body["sendAs"]
+        .as_array()
+        .and_then(|list| list.iter().find(|s| s["isPrimary"].as_bool() == Some(true)))
+        .and_then(|s| s["displayName"].as_str())
+        .map(|n| n.trim().to_string())
+        .unwrap_or_default()
+}
+
 #[derive(serde::Deserialize)]
 struct TokenError {
     error: String,
@@ -125,8 +148,8 @@ async fn token_request(form: &[(&str, &str)]) -> Result<TokenResponse> {
     }
 }
 
-/// Run the browser sign-in and return the value to store in the password fields.
-pub async fn sign_in(login_hint: &str, open_browser: impl FnOnce(&str) -> Result<()>) -> Result<String> {
+/// Run the browser sign-in; returns the value to store in the password fields and Gmail's display name.
+pub async fn sign_in(login_hint: &str, open_browser: impl FnOnce(&str) -> Result<()>) -> Result<(String, String)> {
     let cfg = client_config()?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.context("Could not open the sign-in listener")?;
     let redirect_uri = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
@@ -162,7 +185,8 @@ pub async fn sign_in(login_hint: &str, open_browser: impl FnOnce(&str) -> Result
     .await?;
     let refresh = tokens.refresh_token.ok_or_else(|| anyhow!("Google returned no refresh token"))?;
     cache_access_token(&refresh, &tokens.access_token, tokens.expires_in);
-    Ok(format!("{}{}", TOKEN_PREFIX, refresh))
+    let name = gmail_display_name(&tokens.access_token).await;
+    Ok((format!("{}{}", TOKEN_PREFIX, refresh), name))
 }
 
 /// Wait for Google's redirect, answer the browser, and return the code.

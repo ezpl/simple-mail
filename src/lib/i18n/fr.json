@@ -460,11 +460,9 @@
     "stop": "Arrêter",
     "cancelAndExit": "Annuler et quitter",
     "selectAccountToView": "Sélectionnez un compte pour afficher les paramètres",
-    "setupNote": "Créez votre premier compte pour accéder au courrier. Annuler la configuration fermera l'application.",
     "nameEmailRequired": "Le nom et l'e-mail sont requis.",
     "accountTabMail": "Courrier",
     "accountTabDav": "Calendrier et contacts",
-    "afterSaveNote": "Disponible une fois le compte enregistré.",
     "davServerLogin": "Connexion au serveur",
     "davServerAddress": "Adresse du serveur",
     "davFind": "Rechercher",
@@ -563,7 +561,10 @@
     "serverUnreachable": "Le serveur est injoignable. Vérifier le nom du serveur, le port et le réseau, puis enregistrer à nouveau.",
     "saveFailedPlain": "Le compte n’a pas pu être enregistré. Vérifier les paramètres et enregistrer à nouveau.",
     "fieldEmpty": "{server} : {field} est vide. Le remplir et enregistrer à nouveau.",
-    "googleNotInBuild": "La connexion avec Google n’est pas disponible dans cette version ; utiliser un mot de passe d’application."
+    "googleNotInBuild": "La connexion avec Google n’est pas disponible dans cette version ; utiliser un mot de passe d’application.",
+    "changeAddress": "Modifier",
+    "name": "Nom",
+    "serverSettings": "Paramètres du serveur"
   },
   "contacts": {
     "toggleMuted": "Afficher/masquer les contacts en sourdine",

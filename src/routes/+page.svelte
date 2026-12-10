@@ -3909,7 +3909,7 @@
     const ss = account?.serverSettings;
     if (!account || !ss) return;
     try {
-      const token = await googleSignIn(ss.incomingUsername || account.email);
+      const { token } = await googleSignIn(ss.incomingUsername || account.email);
       const renew = (p: string) => (p.startsWith(GOOGLE_TOKEN_PREFIX) ? token : p);
       await handleUpdateAccount({
         ...account,

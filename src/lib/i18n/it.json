@@ -460,11 +460,9 @@
     "stop": "Ferma",
     "cancelAndExit": "Annulla ed esci",
     "selectAccountToView": "Seleziona un account per visualizzare le impostazioni",
-    "setupNote": "Crea il tuo primo account per continuare in Posta. Annullando la configurazione si uscirà dall'app.",
     "nameEmailRequired": "Nome ed email sono obbligatori.",
     "accountTabMail": "Posta",
     "accountTabDav": "Calendario e contatti",
-    "afterSaveNote": "Disponibile dopo aver salvato l'account.",
     "davServerLogin": "Accesso al server",
     "davServerAddress": "Indirizzo del server",
     "davFind": "Trova",
@@ -563,7 +561,10 @@
     "serverUnreachable": "Il server non è raggiungibile. Controllare nome del server, porta e rete, poi salvare di nuovo.",
     "saveFailedPlain": "Impossibile salvare l’account. Controllare le impostazioni e salvare di nuovo.",
     "fieldEmpty": "{server}: {field} è vuoto. Compilarlo e salvare di nuovo.",
-    "googleNotInBuild": "L’accesso con Google non è disponibile in questa versione; usare una password per le app."
+    "googleNotInBuild": "L’accesso con Google non è disponibile in questa versione; usare una password per le app.",
+    "changeAddress": "Modifica",
+    "name": "Nome",
+    "serverSettings": "Impostazioni del server"
   },
   "contacts": {
     "toggleMuted": "Attiva/disattiva contatti silenziati",

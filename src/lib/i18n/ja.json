@@ -460,11 +460,9 @@
     "stop": "停止",
     "cancelAndExit": "キャンセルして終了",
     "selectAccountToView": "アカウントを選択して設定を表示",
-    "setupNote": "最初のアカウントを作成してメールに進みます。セットアップをキャンセルするとアプリが終了します。",
     "nameEmailRequired": "名前とメールアドレスは必須です。",
     "accountTabMail": "メール",
     "accountTabDav": "カレンダーと連絡先",
-    "afterSaveNote": "アカウントを保存すると利用できます。",
     "davServerLogin": "サーバーのサインイン",
     "davServerAddress": "サーバーのアドレス",
     "davFind": "検索",
@@ -563,7 +561,10 @@
     "serverUnreachable": "サーバーに接続できません。サーバー名、ポート、ネットワークを確認してもう一度保存してください。",
     "saveFailedPlain": "アカウントを保存できませんでした。設定を確認してもう一度保存してください。",
     "fieldEmpty": "{server}: {field} が空です。入力してもう一度保存してください。",
-    "googleNotInBuild": "このビルドでは Google でのサインインを利用できません。アプリ パスワードを使用してください。"
+    "googleNotInBuild": "このビルドでは Google でのサインインを利用できません。アプリ パスワードを使用してください。",
+    "changeAddress": "変更",
+    "name": "名前",
+    "serverSettings": "サーバー設定"
   },
   "contacts": {
     "toggleMuted": "ミュート済み連絡先の表示切替",

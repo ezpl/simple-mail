@@ -460,11 +460,9 @@
     "stop": "Stop",
     "cancelAndExit": "Cancel and exit",
     "selectAccountToView": "Select an account to view settings",
-    "setupNote": "Create the first account to continue to Mail. Cancelling setup closes the app.",
     "nameEmailRequired": "Name and email are required.",
     "accountTabMail": "Mail",
     "accountTabDav": "Calendar and contacts",
-    "afterSaveNote": "Available once the account is saved.",
     "davServerLogin": "Server login",
     "davServerAddress": "Server address",
     "davFind": "Find",
@@ -563,7 +561,10 @@
     "serverUnreachable": "The server could not be reached. Check the server name, port and network, then save again.",
     "saveFailedPlain": "The account could not be saved. Check the settings and save again.",
     "fieldEmpty": "{server}: {field} is empty. Fill it in and save again.",
-    "googleNotInBuild": "Sign-in with Google is not available in this build; use an app password."
+    "googleNotInBuild": "Sign-in with Google is not available in this build; use an app password.",
+    "changeAddress": "Change",
+    "name": "Name",
+    "serverSettings": "Server settings"
   },
   "contacts": {
     "toggleMuted": "Toggle muted contacts",

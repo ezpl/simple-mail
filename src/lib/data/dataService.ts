@@ -655,10 +655,11 @@ export async function googleSignInAvailable(): Promise<boolean> {
   return (await inv('google_sign_in_available')) as boolean;
 }
 
-/** Open Google's sign-in in the browser; resolves to the value for the password fields. */
-export async function googleSignIn(loginHint: string): Promise<string> {
+/** Open Google's sign-in in the browser; resolves to the value for the password fields and Gmail's display name. */
+export async function googleSignIn(loginHint: string): Promise<{ token: string; name: string }> {
   const inv = await getInvoke();
-  return (await inv('google_sign_in', { loginHint })) as string;
+  const [token, name] = (await inv('google_sign_in', { loginHint })) as [string, string];
+  return { token, name };
 }
 
 export interface ServerCalendar {

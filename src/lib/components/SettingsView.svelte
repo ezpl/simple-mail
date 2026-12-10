@@ -499,13 +499,14 @@
     setGoogleImport(kind, kind === 'calendars' ? !googleImportCalendars : !googleImportContacts);
   }
 
-  async function signInWithGoogle() {
+  /** Signs in and stores the token; resolves to Gmail's display name, empty when none or on failure. */
+  async function signInWithGoogle(): Promise<string> {
     const forAccount = selectedAccountId;
     googleSigningIn = true;
     googleError = '';
     try {
-      const token = await googleSignIn(accountForm.email || accountForm.incomingUsername);
-      if (selectedAccountId !== forAccount) return;
+      const { token, name } = await googleSignIn(accountForm.email || accountForm.incomingUsername);
+      if (selectedAccountId !== forAccount) return '';
       const hadCalendars = googleImportCalendars;
       const hadContacts = googleImportContacts;
       const first = !isGoogleToken(accountForm.incomingPassword);
@@ -514,8 +515,10 @@
       // A first sign-in fills an empty calendar or contacts server; Google's own gets the new token; another server stays.
       if (hadCalendars || (first && !accountForm.calDavUrl.trim())) setGoogleImport('calendars', true);
       if (hadContacts || (first && !accountForm.cardDavUrl.trim())) setGoogleImport('contacts', true);
+      return name;
     } catch (e) {
       if (selectedAccountId === forAccount) googleError = e instanceof Error ? e.message : String(e);
+      return '';
     } finally {
       googleSigningIn = false;
     }
@@ -640,7 +643,8 @@
 
   function saveFromHeader() {
     if (selectedTab === 'accounts') {
-      if (showAddForm || selectedAccount) saveAccount();
+      if (showAddForm) advanceAdd();
+      else if (selectedAccount) saveAccount();
     } else if (selectedTab === 'sync-server') {
       saveLocalSync();
     }
@@ -711,12 +715,6 @@
     if (account && !ss?.incomingServer) queueAutoDiscover();
   }
 
-  /** A new account's address: the servers are looked up from it, and empty usernames follow it. */
-  function onEmailInput() {
-    if (showAddForm) propagateField(accountForm.email, 'email', 'incomingUsername', 'smtpUsername');
-    queueAutoDiscover();
-  }
-
   function buildAccountName(form: { firstName: string; lastName: string }): string {
     return [form.firstName.trim(), form.lastName.trim()].filter(Boolean).join(' ');
   }
@@ -737,6 +735,125 @@
     );
   }
 
+  function formServerSettings(): MailServerSettings {
+    const f = accountForm;
+    return {
+      protocol: f.protocol, incomingServer: f.incomingServer, incomingPort: f.incomingPort, incomingUsername: f.incomingUsername,
+      incomingPassword: f.incomingPassword, incomingSecurity: f.incomingSecurity, smtpServer: f.smtpServer, smtpPort: f.smtpPort,
+      smtpUsername: f.smtpUsername, smtpPassword: f.smtpPassword, smtpSecurity: f.smtpSecurity,
+      syncIntervalMinutes: f.syncIntervalMinutes, inboxPush: f.inboxPush,
+    };
+  }
+
+  /** Names a wrong or empty field, else tests the login; 'failed' when the servers refused or were not reached. */
+  async function checkServers(s: MailServerSettings, stillShown: () => boolean): Promise<'ok' | 'incomplete' | 'failed'> {
+    const incomingProblem = addressProblem(s.incomingServer, s.incomingPort);
+    const outgoingProblem = addressProblem(s.smtpServer, s.smtpPort);
+    if (incomingProblem || outgoingProblem) {
+      accountFormError = incomingProblem
+        ? t('settings.incomingServerProblem', { problem: incomingProblem })
+        : t('settings.outgoingServerProblem', { problem: outgoingProblem });
+      return 'incomplete';
+    }
+    const imap = s.protocol === 'imap' && !!s.incomingServer.trim();
+    const smtp = !!s.smtpServer.trim();
+    const empty = [
+      [imap && !s.incomingUsername.trim(), t('settings.incomingMailServer'), t('settings.username')],
+      [imap && !s.incomingPassword, t('settings.incomingMailServer'), t('settings.password')],
+      [smtp && !s.smtpUsername.trim(), t('settings.smtpServer'), t('settings.username')],
+      [smtp && !s.smtpPassword, t('settings.smtpServer'), t('settings.password')],
+    ].find(([missing]) => missing);
+    if (empty) {
+      accountFormError = t('settings.fieldEmpty', { server: String(empty[1]), field: String(empty[2]) });
+      return 'incomplete';
+    }
+    checkingServers = true;
+    try {
+      if (imap) await testImapConnection(s);
+      if (smtp) await testSmtpConnection(s);
+      return 'ok';
+    } catch (e) {
+      if (stillShown()) saveFailure(e, true);
+      return 'failed';
+    } finally {
+      checkingServers = false;
+    }
+  }
+
+  // ── Adding an account: the address, then only what signing in needs, then the name ──
+  let addStep = $state<'address' | 'login' | 'name'>('address');
+  let addServers = $state(false);
+  let addBusy = $state(false);
+  let addName = $state('');
+  const focusOnMount = (el: HTMLElement) => { el.focus(); };
+
+  function advanceAdd() {
+    if (addBusy || checkingServers || googleSigningIn) return;
+    if (addStep === 'address') void findServers();
+    else if (addStep === 'login') void (googleFirst && !addServers ? addWithGoogle() : connectNewAccount());
+    else void finishAdd();
+  }
+
+  /** The servers for the typed address: a known provider, else the settings discovery finds. */
+  async function findServers() {
+    const email = accountForm.email.trim();
+    if (!isLikelyEmail(email)) { accountFormError = t('settings.invalidEmail'); return; }
+    accountFormError = '';
+    Object.assign(accountForm, {
+      email, protocol: 'imap', incomingServer: '', incomingPort: 993, incomingSecurity: 'ssl', incomingUsername: '', incomingPassword: '',
+      smtpServer: '', smtpPort: 587, smtpSecurity: 'tls', smtpUsername: '', smtpPassword: '',
+      calDavUrl: '', calDavUsername: '', calDavPassword: '', cardDavUrl: '', cardDavUsername: '', cardDavPassword: '',
+    });
+    lastPropagated = {};
+    discoveredProvider = { host: '', name: '' };
+    loadDavForm(null);
+    appPasswordChosen = false;
+    const form = accountForm;
+    if (!tryApplyKnownProviderDefaults(email.split('@')[1])) {
+      addBusy = true;
+      const cfg = await discoverMailSettings(email).catch(() => null);
+      addBusy = false;
+      if (!showAddForm || accountForm !== form || addStep !== 'address') return;
+      if (cfg) maybeApplyDiscoveredConfig(cfg, email);
+    }
+    autodiscoverState = 'idle';
+    autodiscoverMessage = '';
+    if (!accountForm.incomingUsername) accountForm.incomingUsername = email;
+    propagateField(accountForm.incomingUsername, 'imap', 'smtpUsername');
+    addServers = !hasCoreMailServerInfo();
+    addStep = 'login';
+  }
+
+  async function addWithGoogle() {
+    const name = await signInWithGoogle();
+    if (!showAddForm || !isGoogleToken(accountForm.incomingPassword)) return;
+    if (name) addName = name;
+    await connectNewAccount(!!name);
+  }
+
+  /** Tests the login; on success the name follows, or the account is created at once when the name came with the sign-in. */
+  async function connectNewAccount(named = false) {
+    accountFormError = '';
+    accountFormDetail = '';
+    const result = await checkServers(formServerSettings(), () => showAddForm);
+    if (!showAddForm) return;
+    if (result !== 'ok') {
+      if (result === 'failed' || !hasCoreMailServerInfo()) addServers = true;
+      return;
+    }
+    if (!named) addName = addName.trim() || buildAccountName(accountForm) || accounts[0]?.name || '';
+    addStep = 'name';
+    if (named) await finishAdd();
+  }
+
+  async function finishAdd() {
+    const name = addName.trim();
+    accountForm.firstName = name;
+    accountForm.lastName = '';
+    accountForm.initials = initialsOf(name);
+    await saveAccount();
+  }
+
   async function saveAccount() {
     const adding = showAddForm;
     const existing = adding ? null : selectedAccount;
@@ -754,30 +871,8 @@
       accountFormError = t('settings.invalidEmail');
       return;
     }
-    const incomingProblem = addressProblem(accountForm.incomingServer, accountForm.incomingPort);
-    const outgoingProblem = addressProblem(accountForm.smtpServer, accountForm.smtpPort);
-    if (incomingProblem || outgoingProblem) {
-      accountFormError = incomingProblem
-        ? t('settings.incomingServerProblem', { problem: incomingProblem })
-        : t('settings.outgoingServerProblem', { problem: outgoingProblem });
-      return;
-    }
     accountFormError = '';
-    const serverSettings: MailServerSettings = {
-      protocol: accountForm.protocol,
-      incomingServer: accountForm.incomingServer,
-      incomingPort: accountForm.incomingPort,
-      incomingUsername: accountForm.incomingUsername,
-      incomingPassword: accountForm.incomingPassword,
-      incomingSecurity: accountForm.incomingSecurity,
-      smtpServer: accountForm.smtpServer,
-      smtpPort: accountForm.smtpPort,
-      smtpUsername: accountForm.smtpUsername,
-      smtpPassword: accountForm.smtpPassword,
-      smtpSecurity: accountForm.smtpSecurity,
-      syncIntervalMinutes: accountForm.syncIntervalMinutes,
-      inboxPush: accountForm.inboxPush,
-    };
+    const serverSettings = formServerSettings();
     // A server switched off is stored empty, so its old settings stop syncing.
     const cleared = () => ({ url: '', username: '', password: '' });
     // The shared login is written into both, unless a row has a login of its own.
@@ -805,35 +900,11 @@
     let shownId: string | null = existing?.id ?? null;
     const stillShown = () => (shownId === null ? showAddForm : selectedAccountId === shownId);
     // Test the login only when the server details changed, so saving a
-    // signature does not wait on the network.
+    // signature does not wait on the network. A new account was tested before its name step.
     const saved = existing?.serverSettings;
-    const serverChanged = !saved || (Object.keys(serverSettings) as (keyof MailServerSettings)[])
-      .some((k) => k !== 'syncIntervalMinutes' && k !== 'inboxPush' && saved[k] !== serverSettings[k]);
-    if (serverChanged) {
-      // An empty sign-in field is named before any connection is tried.
-      const imap = serverSettings.protocol === 'imap' && !!serverSettings.incomingServer.trim();
-      const smtp = !!serverSettings.smtpServer.trim();
-      const empty = [
-        [imap && !serverSettings.incomingUsername.trim(), t('settings.incomingMailServer'), t('settings.username')],
-        [imap && !serverSettings.incomingPassword, t('settings.incomingMailServer'), t('settings.password')],
-        [smtp && !serverSettings.smtpUsername.trim(), t('settings.smtpServer'), t('settings.username')],
-        [smtp && !serverSettings.smtpPassword, t('settings.smtpServer'), t('settings.password')],
-      ].find(([missing]) => missing);
-      if (empty) {
-        accountFormError = t('settings.fieldEmpty', { server: String(empty[1]), field: String(empty[2]) });
-        return;
-      }
-      checkingServers = true;
-      try {
-        if (imap) await testImapConnection(serverSettings);
-        if (smtp) await testSmtpConnection(serverSettings);
-      } catch (e) {
-        if (stillShown()) saveFailure(e, true);
-        return;
-      } finally {
-        checkingServers = false;
-      }
-    }
+    const serverChanged = !adding && (!saved || (Object.keys(serverSettings) as (keyof MailServerSettings)[])
+      .some((k) => k !== 'syncIntervalMinutes' && k !== 'inboxPush' && saved[k] !== serverSettings[k]));
+    if (serverChanged && (await checkServers(serverSettings, stillShown)) !== 'ok') return;
     let account = existing;
     if (!account) {
       if (!stillShown()) return;
@@ -887,6 +958,9 @@
     selectedTab = 'accounts';
     selectedAccountId = null;
     showAddForm = true;
+    addStep = 'address';
+    addServers = false;
+    addName = '';
     loadForm(null);
     fillNameFromWindows();
   }
@@ -2169,7 +2243,7 @@
           {/if}
         </h3>
         <div class="settings-header-right">
-          {#if selectedTab === 'accounts' && (showAddForm || selectedAccount)}
+          {#if selectedTab === 'accounts' && selectedAccount && !showAddForm}
             <button class="header-action-btn" class:header-action-success={saveSuccessLabel}
               data-tooltip="{saveSuccessLabel ?? (requireAccount ? t('settings.saveAndContinue') : t('settings.saveChanges'))} (Ctrl+S)"
               aria-label="{requireAccount ? t('settings.saveAndContinue') : t('settings.saveChanges')}"
@@ -2253,6 +2327,173 @@
       {/if}
 
       <div class="settings-content-body">
+        {#snippet serverSections()}
+          <!-- Incoming Mail Server -->
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.incomingMailServer')}</h4>
+            {#if detectedProvider}
+              <div class="autodiscover-note">{t('settings.providerDetected', { name: detectedProvider })}</div>
+            {/if}
+            {#if loginSiblings.length > 0}
+              <p class="dav-description">
+                {t('settings.sharedLoginWarning', { count: loginSiblings.length })}
+              </p>
+            {/if}
+            <div class="detail-form">
+              <label class="form-row">
+                <span class="form-label">{t('settings.protocol')}</span>
+                <div class="form-select">
+                  <Select bind:value={accountForm.protocol} options={protocolOptions} onchange={onProtocolChange} />
+                </div>
+              </label>
+              <label class="form-row">
+                <span class="form-label">{t('settings.server')}</span>
+                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.incomingServer} oninput={() => { propagateField(accountForm.incomingServer, 'incomingServer', 'smtpServer'); queueAutoDiscover(); }} placeholder={accountForm.protocol === 'imap' ? 'imap.example.com' : 'pop.example.com'} />
+              </label>
+              <div class="form-row-inline">
+                <label class="form-row" style="flex:1">
+                  <span class="form-label">{t('settings.port')}</span>
+                  <input autocomplete="off" class="form-input port-input" type="number" bind:value={accountForm.incomingPort} />
+                </label>
+                <label class="form-row" style="flex:1">
+                  <span class="form-label">{t('settings.security')}</span>
+                  <div class="form-select">
+                    <Select bind:value={accountForm.incomingSecurity} options={securityOptions} onchange={onIncomingSecurityChange} />
+                  </div>
+                </label>
+              </div>
+              {#if addressProblem(accountForm.incomingServer, accountForm.incomingPort)}
+                <div class="autodiscover-note error" role="alert">{addressProblem(accountForm.incomingServer, accountForm.incomingPort)}</div>
+              {/if}
+              {#if accountForm.incomingSecurity === 'none'}
+                <div class="autodiscover-note error" role="alert">{t('settings.unencryptedWarning')}</div>
+              {/if}
+              <label class="form-row">
+                <span class="form-label">{t('settings.username')}</span>
+                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.incomingUsername} oninput={() => { queueAutoDiscover(); propagateField(accountForm.incomingUsername, 'imap', 'smtpUsername', 'calDavUsername', 'cardDavUsername'); }} />
+              </label>
+              {#if autodiscoverState !== 'idle'}
+                <div class="autodiscover-note" class:error={autodiscoverState === 'error'}>
+                  {autodiscoverMessage}
+                </div>
+              {/if}
+              <label class="form-row" style:display={googleFirst || hidesToken(accountForm.incomingPassword, accountForm.incomingServer) ? 'none' : null}>
+                <span class="form-label">{t('settings.password')}</span>
+                <div class="password-wrapper">
+                  {#if showIncomingPassword}
+                    <input autocomplete="off" class="form-input password-input" type="text" bind:value={accountForm.incomingPassword} oninput={() => propagateField(accountForm.incomingPassword, 'incomingPassword', 'smtpPassword')} />
+                  {:else}
+                    <input autocomplete="off" class="form-input password-input" type="password" bind:value={accountForm.incomingPassword} oninput={() => propagateField(accountForm.incomingPassword, 'incomingPassword', 'smtpPassword')} />
+                  {/if}
+                  <button 
+                    class="password-toggle" 
+                    type="button" 
+                    onclick={() => showIncomingPassword = !showIncomingPassword} 
+                    data-tooltip={showIncomingPassword ? t('settings.hidePassword') : t('settings.showPassword')}>
+                    {#if showIncomingPassword}
+                      <svg width="16" height="16" viewBox="0 0 24 24">
+                        <path fill="currentColor" d="m9.343 18.782l-1.932-.518l.787-2.939a11 11 0 0 1-3.237-1.872l-2.153 2.154l-1.414-1.414l2.153-2.154a10.96 10.96 0 0 1-2.371-5.07l1.968-.359a9.002 9.002 0 0 0 17.713 0l1.968.358a10.96 10.96 0 0 1-2.372 5.071l2.154 2.154l-1.414 1.414l-2.154-2.154a11 11 0 0 1-3.237 1.872l.788 2.94l-1.932.517l-.788-2.94a11 11 0 0 1-3.74 0z"/>
+                      </svg>
+                    {:else}
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                        <circle cx="12" cy="12" r="3" />
+                      </svg>
+                    {/if}
+                  </button>
+                </div>
+              </label>
+              {#if gmailForm}
+                {#if isGoogleToken(accountForm.incomingPassword)}
+                  <div class="autodiscover-note">{t('settings.googleSignedIn')}</div>
+                  <div>
+                    <button class="btn btn-secondary btn-sm" onclick={useAppPasswordInstead}>{t('settings.googleUseAppPassword')}</button>
+                  </div>
+                {:else if googleFirst}
+                  <div>
+                    <button class="btn btn-primary btn-sm" onclick={signInWithGoogle} disabled={googleSigningIn}>
+                      {googleSigningIn ? t('settings.googleSigningIn') : t('settings.googleSignIn')}
+                    </button>
+                  </div>
+                  <div>
+                    <button class="btn btn-secondary btn-sm" onclick={() => (appPasswordChosen = true)}>{t('settings.googleUseAppPassword')}</button>
+                  </div>
+                {:else}
+                  {#if !googleAvailable}
+                    <div class="autodiscover-note">{t('settings.googleNotInBuild')}</div>
+                  {/if}
+                  <div class="autodiscover-note">
+                    {t('settings.gmailAppPassword')}
+                    <a href={GMAIL_APP_PASSWORD_HELP} onclick={(e) => { e.preventDefault(); shellOpen(GMAIL_APP_PASSWORD_HELP).catch(() => window.open(GMAIL_APP_PASSWORD_HELP, '_blank', 'noopener,noreferrer')); }}>{t('settings.gmailAppPasswordLink')}</a>
+                  </div>
+                  {#if googleAvailable}
+                    <div>
+                      <button class="btn btn-secondary btn-sm" onclick={signInWithGoogle} disabled={googleSigningIn}>
+                        {googleSigningIn ? t('settings.googleSigningIn') : t('settings.googleSignIn')}
+                      </button>
+                    </div>
+                  {/if}
+                {/if}
+              {/if}
+            </div>
+          </section>
+
+          <!-- Outgoing Mail Server (SMTP) -->
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.outgoingMailServer')}</h4>
+            <div class="detail-form">
+              <label class="form-row">
+                <span class="form-label">{t('settings.smtpServer')}</span>
+                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.smtpServer} placeholder="smtp.example.com" />
+              </label>
+              <div class="form-row-inline">
+                <label class="form-row" style="flex:1">
+                  <span class="form-label">{t('settings.port')}</span>
+                  <input autocomplete="off" class="form-input port-input" type="number" bind:value={accountForm.smtpPort} />
+                </label>
+                <label class="form-row" style="flex:1">
+                  <span class="form-label">{t('settings.security')}</span>
+                  <div class="form-select">
+                    <Select bind:value={accountForm.smtpSecurity} options={securityOptions} onchange={onSmtpSecurityChange} />
+                  </div>
+                </label>
+              </div>
+              {#if addressProblem(accountForm.smtpServer, accountForm.smtpPort)}
+                <div class="autodiscover-note error" role="alert">{addressProblem(accountForm.smtpServer, accountForm.smtpPort)}</div>
+              {/if}
+              {#if accountForm.smtpSecurity === 'none'}
+                <div class="autodiscover-note error" role="alert">{t('settings.unencryptedWarning')}</div>
+              {/if}
+              <label class="form-row">
+                <span class="form-label">{t('settings.username')}</span>
+                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.smtpUsername} oninput={() => propagateField(accountForm.smtpUsername, 'smtp', 'calDavUsername', 'cardDavUsername')} />
+              </label>
+              <label class="form-row" style:display={googleFirst || hidesToken(accountForm.smtpPassword, accountForm.smtpServer) ? 'none' : null}>
+                <span class="form-label">{t('settings.password')}</span>
+                <div class="password-wrapper">
+                  {#if showSmtpPassword}
+                    <input autocomplete="off" class="form-input password-input" type="text" bind:value={accountForm.smtpPassword} />
+                  {:else}
+                    <input autocomplete="off" class="form-input password-input" type="password" bind:value={accountForm.smtpPassword} />
+                  {/if}
+                  <button class="password-toggle" type="button" onclick={() => showSmtpPassword = !showSmtpPassword} data-tooltip={showSmtpPassword ? t('settings.hidePassword') : t('settings.showPassword')}>
+                    {#if showSmtpPassword}
+                      <svg width="16" height="16" viewBox="0 0 24 24">
+                        <path fill="currentColor" d="m9.343 18.782l-1.932-.518l.787-2.939a11 11 0 0 1-3.237-1.872l-2.153 2.154l-1.414-1.414l2.153-2.154a10.96 10.96 0 0 1-2.371-5.07l1.968-.359a9.002 9.002 0 0 0 17.713 0l1.968.358a10.96 10.96 0 0 1-2.372 5.071l2.154 2.154l-1.414 1.414l-2.154-2.154a11 11 0 0 1-3.237 1.872l.788 2.94l-1.932.517l-.788-2.94a11 11 0 0 1-3.74 0z"/>
+                      </svg>
+                    {:else}
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                        <circle cx="12" cy="12" r="3" />
+                      </svg>
+                    {/if}
+                  </button>
+                </div>
+              </label>
+            </div>
+          </section>
+        {/snippet}
+
         {#snippet regionalRow(key: 'dateFormat' | 'hour12' | 'firstDay' | 'firstWeek', label: string)}
           <div class="form-row">
             <span class="form-label">{label}</span>
@@ -3079,14 +3320,68 @@
             {/if}
           </section>
 
-        {:else if selectedAccount || showAddForm}
-          <!-- ── Account Detail: a new account shows the same form, every tab at once ── -->
-          {#if requireAccount}
-            <section class="settings-section">
-              <p class="setup-note">{t('settings.setupNote')}</p>
-            </section>
+        {:else if showAddForm}
+          <!-- ── Adding an account: the address, then only what signing in needs, then the name ── -->
+          <section class="settings-section">
+            <div class="detail-form">
+              {#if addStep === 'address'}
+                <label class="form-row">
+                  <span class="form-label">{t('settings.emailAddress')}</span>
+                  <input use:focusOnMount autocomplete="off" class="form-input" type="email" bind:value={accountForm.email} onkeydown={(e) => e.key === 'Enter' && advanceAdd()} />
+                </label>
+              {:else}
+                <div class="add-address">
+                  <span>{accountForm.email}</span>
+                  {#if addStep === 'login'}
+                    <button type="button" class="link-btn" onclick={() => { addStep = 'address'; addServers = false; accountFormError = ''; }}>{t('settings.changeAddress')}</button>
+                  {/if}
+                </div>
+                {#if addStep === 'name'}
+                  <label class="form-row">
+                    <span class="form-label">{t('settings.name')}</span>
+                    <input use:focusOnMount autocomplete="off" class="form-input" type="text" bind:value={addName} onkeydown={(e) => e.key === 'Enter' && advanceAdd()} />
+                  </label>
+                {:else if !addServers && !googleFirst}
+                  <label class="form-row">
+                    <span class="form-label">{t('settings.password')}</span>
+                    <div class="password-wrapper">
+                      <input use:focusOnMount autocomplete="off" class="form-input password-input" type={showIncomingPassword ? 'text' : 'password'} bind:value={accountForm.incomingPassword}
+                        oninput={() => propagateField(accountForm.incomingPassword, 'incomingPassword', 'smtpPassword')} onkeydown={(e) => e.key === 'Enter' && advanceAdd()} />
+                      <button class="password-toggle" type="button" onclick={() => showIncomingPassword = !showIncomingPassword} aria-label={showIncomingPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip={showIncomingPassword ? t('settings.hidePassword') : t('settings.showPassword')} data-tooltip-position="bottom">{@render eyeIcon(showIncomingPassword)}</button>
+                    </div>
+                  </label>
+                  {#if gmailForm}
+                    <div class="autodiscover-note">
+                      {t('settings.gmailAppPassword')}
+                      <a href={GMAIL_APP_PASSWORD_HELP} onclick={(e) => { e.preventDefault(); shellOpen(GMAIL_APP_PASSWORD_HELP).catch(() => window.open(GMAIL_APP_PASSWORD_HELP, '_blank', 'noopener,noreferrer')); }}>{t('settings.gmailAppPasswordLink')}</a>
+                    </div>
+                  {/if}
+                {/if}
+              {/if}
+            </div>
+          </section>
+          {#if addStep === 'login' && addServers}
+            {@render serverSections()}
           {/if}
+          <section class="settings-section">
+            <div class="form-actions">
+              <button class="btn btn-primary" onclick={advanceAdd} disabled={addBusy || checkingServers || googleSigningIn || !accountForm.email.trim()}>
+                {#if addStep === 'address'}
+                  {addBusy ? t('settings.discovering') : t('common.next')}
+                {:else if addStep === 'login' && googleFirst && !addServers}
+                  {googleSigningIn ? t('settings.googleSigningIn') : t('settings.googleSignIn')}
+                {:else}
+                  {addStep === 'name' ? t('common.done') : t('common.next')}
+                {/if}
+              </button>
+              <button class="btn btn-secondary" onclick={cancelAdd}>{requireAccount ? t('settings.cancelAndExit') : t('common.cancel')}</button>
+              {#if addStep === 'login' && !addServers}
+                <button type="button" class="link-btn" onclick={() => (addServers = true)}>{t('settings.serverSettings')}</button>
+              {/if}
+            </div>
+          </section>
 
+        {:else if selectedAccount}
           <div class="account-tabs" role="tablist" aria-label={t('settings.accounts')}>
             {#each ACCOUNT_TABS as tab (tab.id)}
               <button type="button" role="tab" class="account-tab" class:selected={accountTab === tab.id}
@@ -3143,7 +3438,7 @@
               </label>
               <label class="form-row">
                 <span class="form-label">{t('settings.emailAddress')}</span>
-                <input autocomplete="off" class="form-input" type="email" bind:value={accountForm.email} oninput={onEmailInput} />
+                <input autocomplete="off" class="form-input" type="email" bind:value={accountForm.email} oninput={queueAutoDiscover} />
               </label>
               <div class="form-row-inline">
                 <label class="form-row" style="flex:1">
@@ -3179,11 +3474,6 @@
                 <span class="form-label">{t('settings.signature')}</span>
                 <textarea autocomplete="off" class="form-input signature-input" bind:value={accountForm.signature} placeholder={t('settings.signaturePlaceholder')}></textarea>
               </div>
-              {#if showAddForm}
-                <div class="form-actions">
-                  <button class="btn btn-secondary" onclick={cancelAdd}>{requireAccount ? t('settings.cancelAndExit') : t('common.cancel')}</button>
-                </div>
-              {/if}
             </div>
           </section>
 
@@ -3194,7 +3484,6 @@
           <section class="settings-section">
             <h4 class="section-title">{t('settings.mailbox')}</h4>
             <p class="dav-description">{t('settings.isMailboxDesc')}</p>
-            {#if !selectedAccount}<p class="dav-description">{t('settings.afterSaveNote')}</p>{/if}
             <div class="detail-form">
               <div class="form-row toggle-row">
                 <button
@@ -3246,7 +3535,6 @@
           <section class="settings-section">
             <h4 class="section-title">{t('settings.offlineDownload')}</h4>
             <p class="dav-description">{t('settings.offlineDownloadDesc')}</p>
-            {#if !selectedAccount}<p class="dav-description">{t('settings.afterSaveNote')}</p>{/if}
             <div class="detail-form">
               <div class="form-row toggle-row">
                 <button
@@ -3286,170 +3574,7 @@
             </div>
           </section>
 
-          <!-- Incoming Mail Server -->
-          <section class="settings-section">
-            <h4 class="section-title">{t('settings.incomingMailServer')}</h4>
-            {#if detectedProvider}
-              <div class="autodiscover-note">{t('settings.providerDetected', { name: detectedProvider })}</div>
-            {/if}
-            {#if loginSiblings.length > 0}
-              <p class="dav-description">
-                {t('settings.sharedLoginWarning', { count: loginSiblings.length })}
-              </p>
-            {/if}
-            <div class="detail-form">
-              <label class="form-row">
-                <span class="form-label">{t('settings.protocol')}</span>
-                <div class="form-select">
-                  <Select bind:value={accountForm.protocol} options={protocolOptions} onchange={onProtocolChange} />
-                </div>
-              </label>
-              <label class="form-row">
-                <span class="form-label">{t('settings.server')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.incomingServer} oninput={() => { propagateField(accountForm.incomingServer, 'incomingServer', 'smtpServer'); queueAutoDiscover(); }} placeholder={accountForm.protocol === 'imap' ? 'imap.example.com' : 'pop.example.com'} />
-              </label>
-              <div class="form-row-inline">
-                <label class="form-row" style="flex:1">
-                  <span class="form-label">{t('settings.port')}</span>
-                  <input autocomplete="off" class="form-input port-input" type="number" bind:value={accountForm.incomingPort} />
-                </label>
-                <label class="form-row" style="flex:1">
-                  <span class="form-label">{t('settings.security')}</span>
-                  <div class="form-select">
-                    <Select bind:value={accountForm.incomingSecurity} options={securityOptions} onchange={onIncomingSecurityChange} />
-                  </div>
-                </label>
-              </div>
-              {#if addressProblem(accountForm.incomingServer, accountForm.incomingPort)}
-                <div class="autodiscover-note error" role="alert">{addressProblem(accountForm.incomingServer, accountForm.incomingPort)}</div>
-              {/if}
-              {#if accountForm.incomingSecurity === 'none'}
-                <div class="autodiscover-note error" role="alert">{t('settings.unencryptedWarning')}</div>
-              {/if}
-              <label class="form-row">
-                <span class="form-label">{t('settings.username')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.incomingUsername} oninput={() => { queueAutoDiscover(); propagateField(accountForm.incomingUsername, 'imap', 'smtpUsername', 'calDavUsername', 'cardDavUsername'); }} />
-              </label>
-              {#if autodiscoverState !== 'idle'}
-                <div class="autodiscover-note" class:error={autodiscoverState === 'error'}>
-                  {autodiscoverMessage}
-                </div>
-              {/if}
-              <label class="form-row" style:display={googleFirst || hidesToken(accountForm.incomingPassword, accountForm.incomingServer) ? 'none' : null}>
-                <span class="form-label">{t('settings.password')}</span>
-                <div class="password-wrapper">
-                  {#if showIncomingPassword}
-                    <input autocomplete="off" class="form-input password-input" type="text" bind:value={accountForm.incomingPassword} oninput={() => propagateField(accountForm.incomingPassword, 'incomingPassword', 'smtpPassword')} />
-                  {:else}
-                    <input autocomplete="off" class="form-input password-input" type="password" bind:value={accountForm.incomingPassword} oninput={() => propagateField(accountForm.incomingPassword, 'incomingPassword', 'smtpPassword')} />
-                  {/if}
-                  <button 
-                    class="password-toggle" 
-                    type="button" 
-                    onclick={() => showIncomingPassword = !showIncomingPassword} 
-                    data-tooltip={showIncomingPassword ? t('settings.hidePassword') : t('settings.showPassword')}>
-                    {#if showIncomingPassword}
-                      <svg width="16" height="16" viewBox="0 0 24 24">
-                        <path fill="currentColor" d="m9.343 18.782l-1.932-.518l.787-2.939a11 11 0 0 1-3.237-1.872l-2.153 2.154l-1.414-1.414l2.153-2.154a10.96 10.96 0 0 1-2.371-5.07l1.968-.359a9.002 9.002 0 0 0 17.713 0l1.968.358a10.96 10.96 0 0 1-2.372 5.071l2.154 2.154l-1.414 1.414l-2.154-2.154a11 11 0 0 1-3.237 1.872l.788 2.94l-1.932.517l-.788-2.94a11 11 0 0 1-3.74 0z"/>
-                      </svg>
-                    {:else}
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                        <circle cx="12" cy="12" r="3" />
-                      </svg>
-                    {/if}
-                  </button>
-                </div>
-              </label>
-              {#if gmailForm}
-                {#if isGoogleToken(accountForm.incomingPassword)}
-                  <div class="autodiscover-note">{t('settings.googleSignedIn')}</div>
-                  <div>
-                    <button class="btn btn-secondary btn-sm" onclick={useAppPasswordInstead}>{t('settings.googleUseAppPassword')}</button>
-                  </div>
-                {:else if googleFirst}
-                  <div>
-                    <button class="btn btn-primary btn-sm" onclick={signInWithGoogle} disabled={googleSigningIn}>
-                      {googleSigningIn ? t('settings.googleSigningIn') : t('settings.googleSignIn')}
-                    </button>
-                  </div>
-                  <div>
-                    <button class="btn btn-secondary btn-sm" onclick={() => (appPasswordChosen = true)}>{t('settings.googleUseAppPassword')}</button>
-                  </div>
-                {:else}
-                  {#if !googleAvailable}
-                    <div class="autodiscover-note">{t('settings.googleNotInBuild')}</div>
-                  {/if}
-                  <div class="autodiscover-note">
-                    {t('settings.gmailAppPassword')}
-                    <a href={GMAIL_APP_PASSWORD_HELP} onclick={(e) => { e.preventDefault(); shellOpen(GMAIL_APP_PASSWORD_HELP).catch(() => window.open(GMAIL_APP_PASSWORD_HELP, '_blank', 'noopener,noreferrer')); }}>{t('settings.gmailAppPasswordLink')}</a>
-                  </div>
-                  {#if googleAvailable}
-                    <div>
-                      <button class="btn btn-secondary btn-sm" onclick={signInWithGoogle} disabled={googleSigningIn}>
-                        {googleSigningIn ? t('settings.googleSigningIn') : t('settings.googleSignIn')}
-                      </button>
-                    </div>
-                  {/if}
-                {/if}
-              {/if}
-            </div>
-          </section>
-
-          <!-- Outgoing Mail Server (SMTP) -->
-          <section class="settings-section">
-            <h4 class="section-title">{t('settings.outgoingMailServer')}</h4>
-            <div class="detail-form">
-              <label class="form-row">
-                <span class="form-label">{t('settings.smtpServer')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.smtpServer} placeholder="smtp.example.com" />
-              </label>
-              <div class="form-row-inline">
-                <label class="form-row" style="flex:1">
-                  <span class="form-label">{t('settings.port')}</span>
-                  <input autocomplete="off" class="form-input port-input" type="number" bind:value={accountForm.smtpPort} />
-                </label>
-                <label class="form-row" style="flex:1">
-                  <span class="form-label">{t('settings.security')}</span>
-                  <div class="form-select">
-                    <Select bind:value={accountForm.smtpSecurity} options={securityOptions} onchange={onSmtpSecurityChange} />
-                  </div>
-                </label>
-              </div>
-              {#if addressProblem(accountForm.smtpServer, accountForm.smtpPort)}
-                <div class="autodiscover-note error" role="alert">{addressProblem(accountForm.smtpServer, accountForm.smtpPort)}</div>
-              {/if}
-              {#if accountForm.smtpSecurity === 'none'}
-                <div class="autodiscover-note error" role="alert">{t('settings.unencryptedWarning')}</div>
-              {/if}
-              <label class="form-row">
-                <span class="form-label">{t('settings.username')}</span>
-                <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.smtpUsername} oninput={() => propagateField(accountForm.smtpUsername, 'smtp', 'calDavUsername', 'cardDavUsername')} />
-              </label>
-              <label class="form-row" style:display={googleFirst || hidesToken(accountForm.smtpPassword, accountForm.smtpServer) ? 'none' : null}>
-                <span class="form-label">{t('settings.password')}</span>
-                <div class="password-wrapper">
-                  {#if showSmtpPassword}
-                    <input autocomplete="off" class="form-input password-input" type="text" bind:value={accountForm.smtpPassword} />
-                  {:else}
-                    <input autocomplete="off" class="form-input password-input" type="password" bind:value={accountForm.smtpPassword} />
-                  {/if}
-                  <button class="password-toggle" type="button" onclick={() => showSmtpPassword = !showSmtpPassword} data-tooltip={showSmtpPassword ? t('settings.hidePassword') : t('settings.showPassword')}>
-                    {#if showSmtpPassword}
-                      <svg width="16" height="16" viewBox="0 0 24 24">
-                        <path fill="currentColor" d="m9.343 18.782l-1.932-.518l.787-2.939a11 11 0 0 1-3.237-1.872l-2.153 2.154l-1.414-1.414l2.153-2.154a10.96 10.96 0 0 1-2.371-5.07l1.968-.359a9.002 9.002 0 0 0 17.713 0l1.968.358a10.96 10.96 0 0 1-2.372 5.071l2.154 2.154l-1.414 1.414l-2.154-2.154a11 11 0 0 1-3.237 1.872l.788 2.94l-1.932.517l-.788-2.94a11 11 0 0 1-3.74 0z"/>
-                      </svg>
-                    {:else}
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                        <circle cx="12" cy="12" r="3" />
-                      </svg>
-                    {/if}
-                  </button>
-                </div>
-              </label>
-            </div>
-          </section>
+          {@render serverSections()}
 
           {:else if accountTab === 'dav'}
 
@@ -3643,7 +3768,6 @@
           <section class="settings-section">
             <h4 class="section-title">{t('settings.ai')}</h4>
             <p class="dav-description">{t('settings.aiAccountFeaturesDesc')}</p>
-            {#if !selectedAccount}<p class="dav-description">{t('settings.afterSaveNote')}</p>{/if}
             <div class="detail-form">
               {#each AI_FEATURE_ROWS as row}
                 <div class="form-row toggle-row">
@@ -3763,11 +3887,25 @@
     outline-offset: -2px;
   }
 
-  .setup-note {
-    margin: 0 0 16px;
-    font-size: 13px;
-    line-height: 1.5;
+  .add-address {
+    display: flex;
+    gap: 12px;
+    align-items: baseline;
+    font-size: 14px;
+  }
+
+  .link-btn {
+    background: none;
+    border: none;
+    padding: 0;
+    font-size: 12px;
     color: var(--text-secondary);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .form-actions .link-btn {
+    margin-left: auto;
   }
 
   /* ── Left Nav ── */

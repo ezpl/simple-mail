@@ -460,11 +460,9 @@
     "stop": "Stoppen",
     "cancelAndExit": "Abbrechen und beenden",
     "selectAccountToView": "Wählen Sie ein Konto aus, um die Einstellungen anzuzeigen",
-    "setupNote": "Erstellen Sie Ihr erstes Konto, um mit E-Mail fortzufahren. Das Abbrechen der Einrichtung beendet die App.",
     "nameEmailRequired": "Name und E-Mail-Adresse sind erforderlich.",
     "accountTabMail": "E-Mail",
     "accountTabDav": "Kalender und Kontakte",
-    "afterSaveNote": "Verfügbar, sobald das Konto gespeichert ist.",
     "davServerLogin": "Server-Anmeldung",
     "davServerAddress": "Serveradresse",
     "davFind": "Suchen",
@@ -563,7 +561,10 @@
     "serverUnreachable": "Der Server war nicht erreichbar. Servername, Port und Netzwerk prüfen und erneut speichern.",
     "saveFailedPlain": "Das Konto konnte nicht gespeichert werden. Einstellungen prüfen und erneut speichern.",
     "fieldEmpty": "{server}: {field} ist leer. Ausfüllen und erneut speichern.",
-    "googleNotInBuild": "Die Anmeldung mit Google ist in dieser Version nicht verfügbar; ein App-Passwort verwenden."
+    "googleNotInBuild": "Die Anmeldung mit Google ist in dieser Version nicht verfügbar; ein App-Passwort verwenden.",
+    "changeAddress": "Ändern",
+    "name": "Name",
+    "serverSettings": "Servereinstellungen"
   },
   "contacts": {
     "toggleMuted": "Stummgeschaltete Kontakte umschalten",

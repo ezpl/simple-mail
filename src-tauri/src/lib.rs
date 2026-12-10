@@ -4495,9 +4495,9 @@ fn google_sign_in_available() -> bool {
     google_oauth::is_configured()
 }
 
-/// Sign in to Google in the browser; returns the value for the password fields.
+/// Sign in to Google in the browser; returns the value for the password fields and Gmail's display name.
 #[tauri::command]
-async fn google_sign_in(app: tauri::AppHandle, login_hint: String) -> Result<String, String> {
+async fn google_sign_in(app: tauri::AppHandle, login_hint: String) -> Result<(String, String), String> {
     use tauri_plugin_opener::OpenerExt;
     google_oauth::sign_in(&login_hint, |url| {
         app.opener().open_url(url, None::<&str>).map_err(|e| anyhow::anyhow!("Could not open the browser: {}", e))
