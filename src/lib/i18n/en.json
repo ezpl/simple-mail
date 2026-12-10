@@ -361,7 +361,6 @@
     "settings": "Settings",
     "setupAccount": "Set up account",
     "localSyncServer": "Local Sync Server",
-    "localSync": "Local Sync",
     "ai": "AI",
     "aiFeatures": "AI Features",
     "aiFeaturesDesc": "Turn AI on for the whole app. Each account then chooses its features in its own AI settings.",
@@ -971,5 +970,20 @@
     "contactSaveFailed": "Saving {name} failed: {error}",
     "contactFallback": "the contact",
     "dismiss": "Dismiss"
+  },
+  "updates": {
+    "title": "Updates",
+    "check": "Check for updates",
+    "installAutomatically": "Install automatically",
+    "checkNow": "Check now",
+    "checking": "Checking…",
+    "upToDate": "Up to date: version {version}",
+    "available": "Version {version} is available",
+    "failed": "The check failed: {error}",
+    "offerTitle": "Update available",
+    "offer": "Version {latest} is available. Version {current} is installed.\n\n{notes}",
+    "install": "Install",
+    "later": "Later",
+    "installFailed": "The update could not be installed: {error}"
   }
 }

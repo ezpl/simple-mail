@@ -361,7 +361,6 @@
     "settings": "設定",
     "setupAccount": "アカウントを設定",
     "localSyncServer": "ローカル同期サーバー",
-    "localSync": "ローカル同期",
     "newAccount": "新規アカウント",
     "firstName": "名",
     "lastName": "姓",
@@ -971,5 +970,20 @@
     "contactSaveFailed": "{name} を保存できませんでした: {error}",
     "contactFallback": "連絡先",
     "dismiss": "閉じる"
+  },
+  "updates": {
+    "title": "アップデート",
+    "check": "アップデートを確認する",
+    "installAutomatically": "自動的にインストールする",
+    "checkNow": "今すぐ確認",
+    "checking": "確認中…",
+    "upToDate": "最新です: バージョン {version}",
+    "available": "バージョン {version} を利用できます",
+    "failed": "確認に失敗しました: {error}",
+    "offerTitle": "アップデートがあります",
+    "offer": "バージョン {latest} を利用できます。インストール済みのバージョンは {current} です。\n\n{notes}",
+    "install": "インストール",
+    "later": "後で",
+    "installFailed": "アップデートをインストールできませんでした: {error}"
   }
 }

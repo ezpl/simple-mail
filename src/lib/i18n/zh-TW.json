@@ -361,7 +361,6 @@
     "settings": "設定",
     "setupAccount": "設定帳戶",
     "localSyncServer": "本機同步伺服器",
-    "localSync": "本機同步",
     "newAccount": "新帳戶",
     "firstName": "名字",
     "lastName": "姓氏",
@@ -971,5 +970,20 @@
     "contactSaveFailed": "儲存 {name} 失敗：{error}",
     "contactFallback": "連絡人",
     "dismiss": "關閉"
+  },
+  "updates": {
+    "title": "更新",
+    "check": "檢查更新",
+    "installAutomatically": "自動安裝",
+    "checkNow": "立即檢查",
+    "checking": "正在檢查…",
+    "upToDate": "已是最新：版本 {version}",
+    "available": "版本 {version} 可用",
+    "failed": "檢查失敗：{error}",
+    "offerTitle": "有可用的更新",
+    "offer": "版本 {latest} 可用。已安裝的版本為 {current}。\n\n{notes}",
+    "install": "安裝",
+    "later": "稍後",
+    "installFailed": "無法安裝更新：{error}"
   }
 }

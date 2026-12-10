@@ -24,6 +24,7 @@ const PER_PC_SETTINGS: &[&str] = &[
     "tasks.selectedList", "tasks.showCompleted",
     // Whole-window zoom depends on this PC's screen; message-text zoom travels.
     "windowZoom",
+    "updates.check", "updates.installAutomatically",
 ];
 
 fn is_per_pc_setting(key: &str) -> bool {

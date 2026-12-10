@@ -8,9 +8,18 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync 
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+// The updater signing key, where this PC keeps one; a bundled build without it fails at signing.
+const keyDir = join(homedir(), "Nextcloud", "Projects", "simple-mail", "update-signing");
+const signing = existsSync(join(keyDir, "simple-mail-updater.key"))
+  ? {
+      TAURI_SIGNING_PRIVATE_KEY: join(keyDir, "simple-mail-updater.key"),
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: readFileSync(join(keyDir, "simple-mail-updater.password"), "utf8").trim(),
+    }
+  : {};
+
 const result = spawnSync("tauri", process.argv.slice(2), {
   stdio: "inherit",
-  env: { NO_STRIP: "true", ...process.env },
+  env: { NO_STRIP: "true", ...signing, ...process.env },
   shell: process.platform === "win32",
 });
 if (result.error) {

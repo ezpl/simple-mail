@@ -361,7 +361,6 @@
     "settings": "Configuración",
     "setupAccount": "Configurar cuenta",
     "localSyncServer": "Servidor de sincronización local",
-    "localSync": "Sincronización local",
     "newAccount": "Nueva cuenta",
     "firstName": "Nombre",
     "lastName": "Apellido",
@@ -971,5 +970,20 @@
     "contactSaveFailed": "No se pudo guardar {name}: {error}",
     "contactFallback": "el contacto",
     "dismiss": "Descartar"
+  },
+  "updates": {
+    "title": "Actualizaciones",
+    "check": "Buscar actualizaciones",
+    "installAutomatically": "Instalar automáticamente",
+    "checkNow": "Buscar ahora",
+    "checking": "Buscando…",
+    "upToDate": "Actualizado: versión {version}",
+    "available": "La versión {version} está disponible",
+    "failed": "La búsqueda ha fallado: {error}",
+    "offerTitle": "Actualización disponible",
+    "offer": "La versión {latest} está disponible. La versión instalada es {current}.\n\n{notes}",
+    "install": "Instalar",
+    "later": "Más tarde",
+    "installFailed": "No se ha podido instalar la actualización: {error}"
   }
 }

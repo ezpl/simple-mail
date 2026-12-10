@@ -20,6 +20,7 @@
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { mailView, setThreaded, setConversationOrder, type ConversationOrder } from '$lib/mailView.svelte';
   import { sendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
+  import { updates, setCheckForUpdates, setInstallAutomatically, checkForUpdateNow } from '$lib/updates.svelte';
   import { remoteImages, forgetSender, forgetDomain } from '$lib/remoteImages.svelte';
   import { blockedTypes, setBlockedTypes, restoreBlockedTypes } from '$lib/blockedTypes.svelte';
   import CollapsibleSection from './CollapsibleSection.svelte';
@@ -1236,8 +1237,8 @@
     if (!requireAccount) items.push({ kind: 'tab', tab: 'general' }, { kind: 'tab', tab: 'mail' }, { kind: 'tab', tab: 'calendar' }, { kind: 'tab', tab: 'localisation' });
     for (const a of accounts) items.push({ kind: 'account', accountId: a.id });
     items.push({ kind: 'add-account' });
-    if (!requireAccount) items.push({ kind: 'tab', tab: 'sync-server' });
     if (!requireAccount) items.push({ kind: 'tab', tab: 'ai' });
+    if (!requireAccount) items.push({ kind: 'tab', tab: 'sync-server' });
     return items;
   });
 
@@ -1708,6 +1709,14 @@
   }
 
   let appVersion = $state('');
+  let updateChecking = $state(false);
+  let updateOutcome = $state('');
+
+  async function handleCheckForUpdate() {
+    updateChecking = true;
+    updateOutcome = await checkForUpdateNow();
+    updateChecking = false;
+  }
 
   onMount(() => {
     getVersion().then(v => { appVersion = v; }).catch(err => {
@@ -1956,19 +1965,6 @@
       {#if !requireAccount}
         <button
           class="settings-nav-item"
-          class:selected={selectedTab === 'sync-server'}
-          tabindex="-1"
-          onclick={() => { selectedTab = 'sync-server'; }}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24">
-            <path fill="currentColor" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2m-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39"/>
-          </svg>
-          {t('settings.localSync')}
-        </button>
-      {/if}
-      {#if !requireAccount}
-        <button
-          class="settings-nav-item"
           class:selected={selectedTab === 'ai'}
           tabindex="-1"
           onclick={() => { selectedTab = 'ai'; }}
@@ -1990,6 +1986,19 @@
             <path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9"/><polyline points="19 3 19 7.5 14.5 7.5"/><polyline points="5 21 5 16.5 9.5 16.5"/>
           </svg>
           {t('settingsSync.title')}
+        </button>
+      {/if}
+      {#if !requireAccount}
+        <button
+          class="settings-nav-item"
+          class:selected={selectedTab === 'sync-server'}
+          tabindex="-1"
+          onclick={() => { selectedTab = 'sync-server'; }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24">
+            <path fill="currentColor" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2m-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39"/>
+          </svg>
+          {t('settings.localSyncServer')}
         </button>
       {/if}
     </nav>
@@ -2199,9 +2208,35 @@
             </div>
           </section>
 
-          {#if appVersion}
-            <p class="app-version">{t('settings.version')} {appVersion}</p>
-          {/if}
+          <section class="settings-section">
+            <h4 class="section-title">{t('updates.title')}</h4>
+            <div class="detail-form">
+              <div class="form-row toggle-row">
+                <button type="button" class="toggle-switch" class:on={updates.check} aria-pressed={updates.check}
+                  aria-label={t('updates.check')} onclick={() => setCheckForUpdates(!updates.check)}>
+                  <span class="toggle-knob"></span>
+                </button>
+                <span class="form-label toggle-label">{t('updates.check')}</span>
+              </div>
+              <div class="form-row toggle-row">
+                <button type="button" class="toggle-switch" class:on={updates.auto} aria-pressed={updates.auto}
+                  aria-label={t('updates.installAutomatically')} disabled={!updates.check}
+                  onclick={() => setInstallAutomatically(!updates.auto)}>
+                  <span class="toggle-knob"></span>
+                </button>
+                <span class="form-label toggle-label">{t('updates.installAutomatically')}</span>
+              </div>
+              <div class="form-row toggle-row">
+                <button class="btn btn-secondary btn-sm" disabled={updateChecking} onclick={handleCheckForUpdate}>
+                  {updateChecking ? t('updates.checking') : t('updates.checkNow')}
+                </button>
+                {#if updateOutcome}<span class="form-label">{updateOutcome}</span>{/if}
+              </div>
+            </div>
+            {#if appVersion}
+              <p class="app-version">{t('settings.version')} {appVersion}</p>
+            {/if}
+          </section>
           </div>
 
         {:else if selectedTab === 'mail'}

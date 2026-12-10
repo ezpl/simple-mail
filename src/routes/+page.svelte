@@ -179,6 +179,7 @@
   import { initialsOf } from '$lib/initials';
   import { mailView, loadMailView, setConversationOrder, setConversationView, FLAT_FOLDERS } from '$lib/mailView.svelte';
   import { sendDelay, loadSendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
+  import { loadUpdateSettings, installUpdateChecks } from '$lib/updates.svelte';
   import { loadBlockedTypes } from '$lib/blockedTypes.svelte';
   import { loadRemoteImages, applyRemoteImagesSetting } from '$lib/remoteImages.svelte';
   import { openMailWindow, openMailArg, launchMailArg } from '$lib/mailWindow';
@@ -1181,7 +1182,7 @@
       const loadedLocale = await loadLocale();
       setLocale(loadedLocale ?? detectLocale());
       const [, lastAccountId, lastFolder] = await Promise.all([
-        Promise.all([loadMailView(), loadFolderColours(), loadSendDelay(), loadRemoteImages(), loadBlockedTypes()]),
+        Promise.all([loadMailView(), loadFolderColours(), loadSendDelay(), loadRemoteImages(), loadBlockedTypes(), loadUpdateSettings()]),
         loadSetting('lastAccountId'), loadSetting('lastFolder'),
       ]);
       accounts = loadedAccounts;
@@ -1301,7 +1302,10 @@
     }
   });
 
+  const stopUpdateChecks = installUpdateChecks();
+
   onDestroy(() => {
+    stopUpdateChecks();
     // Best-effort: catch a draft still inside the debounce window on teardown.
     flushPersistDraft();
     if (syncTimerId) clearInterval(syncTimerId);

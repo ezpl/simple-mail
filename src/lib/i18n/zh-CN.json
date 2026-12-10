@@ -361,7 +361,6 @@
     "settings": "设置",
     "setupAccount": "设置账户",
     "localSyncServer": "本地同步服务器",
-    "localSync": "本地同步",
     "newAccount": "新账户",
     "firstName": "名",
     "lastName": "姓",
@@ -971,5 +970,20 @@
     "contactSaveFailed": "保存 {name} 失败：{error}",
     "contactFallback": "联系人",
     "dismiss": "关闭"
+  },
+  "updates": {
+    "title": "更新",
+    "check": "检查更新",
+    "installAutomatically": "自动安装",
+    "checkNow": "立即检查",
+    "checking": "正在检查…",
+    "upToDate": "已是最新：版本 {version}",
+    "available": "版本 {version} 可用",
+    "failed": "检查失败：{error}",
+    "offerTitle": "有可用更新",
+    "offer": "版本 {latest} 可用。已安装的版本为 {current}。\n\n{notes}",
+    "install": "安装",
+    "later": "稍后",
+    "installFailed": "无法安装更新：{error}"
   }
 }

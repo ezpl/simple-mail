@@ -361,7 +361,6 @@
     "settings": "설정",
     "setupAccount": "계정 설정",
     "localSyncServer": "로컬 동기화 서버",
-    "localSync": "로컬 동기화",
     "newAccount": "새 계정",
     "firstName": "이름",
     "lastName": "성",
@@ -971,5 +970,20 @@
     "contactSaveFailed": "{name} 저장 실패: {error}",
     "contactFallback": "연락처",
     "dismiss": "닫기"
+  },
+  "updates": {
+    "title": "업데이트",
+    "check": "업데이트 확인",
+    "installAutomatically": "자동으로 설치",
+    "checkNow": "지금 확인",
+    "checking": "확인 중…",
+    "upToDate": "최신 버전입니다: 버전 {version}",
+    "available": "버전 {version}을(를) 사용할 수 있습니다",
+    "failed": "확인하지 못했습니다: {error}",
+    "offerTitle": "업데이트 사용 가능",
+    "offer": "버전 {latest}을(를) 사용할 수 있습니다. 설치된 버전은 {current}입니다.\n\n{notes}",
+    "install": "설치",
+    "later": "나중에",
+    "installFailed": "업데이트를 설치하지 못했습니다: {error}"
   }
 }

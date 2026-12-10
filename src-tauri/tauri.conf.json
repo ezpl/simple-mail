@@ -25,9 +25,16 @@
       "dangerousDisableAssetCspModification": ["style-src"]
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlFOTZDNzlDQkEyQzc5RkQKUldUOWVTeTZuTWVXbmtudTRIb1V6NVFJY3l5bUc0eC9rSmh3UlRXSEFSR2hQTjZPN0FjZ2RReHAK",
+      "endpoints": ["https://github.com/ezpl/simple-mail/releases/latest/download/latest.json"]
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "fileAssociations": [
       {
         "ext": ["ics"],
