@@ -1547,14 +1547,14 @@
   }
 
   // ── Delayed send: the message waits in the Outbox while a toast counts down ──
-  type DelayedSend = { id: string; accountId: string; remaining: number; restore: { draft: ComposeDraft; mode: ComposeMode | null; replyTo: Email | null; quick?: { pendingId: string; text: string; options: QuickReplyOptions } } | null };
+  type DelayedSend = { id: string; accountId: string; remaining: number; pendingId?: string; restore: { draft: ComposeDraft; mode: ComposeMode | null; replyTo: Email | null; quick?: { pendingId: string; text: string; options: QuickReplyOptions } } | null };
   let delayedSend = $state<DelayedSend | null>(null);
 
-  // Replies from the reply box, shown in their conversation from the moment they are sent off.
+  // Replies from the reply box and the composer, shown in their conversation from the moment they are sent off.
   type PendingQuickReply = { id: string; replyToId: string; text: string; html?: string; from: string; createdAt: number; sent: boolean };
   let pendingQuickReplies = $state<PendingQuickReply[]>([]);
   let pendingReplyViews = $derived<PendingReply[]>(pendingQuickReplies.map((p) => ({
-    ...p, remaining: !p.sent && delayedSend?.restore?.quick?.pendingId === p.id ? delayedSend.remaining : null,
+    ...p, remaining: !p.sent && delayedSend?.pendingId === p.id ? delayedSend.remaining : null,
   })));
   const markPendingSent = (id: string | undefined) => {
     if (id) pendingQuickReplies = pendingQuickReplies.map((p) => (p.id === id ? { ...p, sent: true } : p));
@@ -1572,12 +1572,12 @@
     return s === 0 ? t('sendDelay.off') : t('sendDelay.seconds', { seconds: s });
   }
 
-  async function startDelayedSend(accountId: string, outbound: import('$lib/data/dataService').OutboundEmail, delay: number, restore: DelayedSend['restore']) {
+  async function startDelayedSend(accountId: string, outbound: import('$lib/data/dataService').OutboundEmail, delay: number, restore: DelayedSend['restore'], pendingId = restore?.quick?.pendingId) {
     if (delayedSend) void sendDelayedNow();
     let id: string;
     try { id = await queueDelayedEmail(accountId, outbound, delay); }
-    catch { fireSendEmail(accountId, outbound); markPendingSent(restore?.quick?.pendingId); return; }
-    delayedSend = { id, accountId, remaining: delay, restore };
+    catch { fireSendEmail(accountId, outbound); markPendingSent(pendingId); return; }
+    delayedSend = { id, accountId, remaining: delay, restore, pendingId };
     void refreshOutbox();
     if (delayedTimer) clearInterval(delayedTimer);
     delayedTimer = setInterval(() => {
@@ -1597,7 +1597,7 @@
     if (!d) return;
     delayedSend = null;
     stopDelayedTimer();
-    markPendingSent(d.restore?.quick?.pendingId);
+    markPendingSent(d.pendingId);
     await rescheduleOutboxMessage(d.id, 0).catch(() => {});
     await refreshOutbox();
     await flushOutbox(d.accountId).catch(() => {});
@@ -1613,10 +1613,10 @@
     try { await deleteOutboxMessage(d.id, false); }
     catch { showToast(t('sendDelay.alreadySending')); void refreshOutbox(); return; }
     void refreshOutbox();
+    pendingQuickReplies = pendingQuickReplies.filter((p) => p.id !== d.pendingId);
     if (!d.restore) return;
     const quick = d.restore.quick;
     if (quick) {
-      pendingQuickReplies = pendingQuickReplies.filter((p) => p.id !== quick.pendingId);
       const replyToId = d.restore.replyTo?.id ?? '';
       // Back into the reply box while its conversation is open and the box is empty; otherwise into the composer.
       if (activeNav === 'mail' && selectedConversation.some((m) => m.id === replyToId) && (readingPaneRef?.replyIsEmpty() ?? true)) {
@@ -4103,14 +4103,25 @@
     activeDraftId = null;
     focusedPane = 'messages';
 
-    // Select the next visible email in the current folder
-    selectedEmailId = folderEmails[0]?.id ?? '';
+    // A reply shows in its conversation at once, without the quoted original; else the first listed message is selected.
+    const replied = (mode === 'reply' || mode === 'replyAll') && replyTo ? replyTo : null;
+    let pendingId: string | undefined;
+    if (replied) {
+      const own = new DOMParser().parseFromString(draft.body, 'text/html');
+      own.querySelectorAll('.quote-block').forEach((q) => q.remove());
+      pendingId = crypto.randomUUID();
+      pendingQuickReplies = [...pendingQuickReplies, {
+        id: pendingId, replyToId: replied.id, text: '', html: own.body.innerHTML,
+        from: accounts.find((a) => a.id === from)?.email ?? '', createdAt: Date.now(), sent: delay <= 0,
+      }];
+    }
+    selectedEmailId = replied?.id ?? folderEmails[0]?.id ?? '';
 
     // Fire the send — backend queues to outbox, spawns SMTP + IMAP APPEND,
     // emits `mail:sent` on success and `mail:send-failed` on SMTP rejection.
     // The compose-side cleanup happens immediately; the post-send sync is
     // triggered by the mail:sent listener wired in onMount.
-    if (delay > 0) void startDelayedSend(from, outbound, delay, restore);
+    if (delay > 0) void startDelayedSend(from, outbound, delay, restore, pendingId);
     else fireSendEmail(from, outbound);
 
     // The \Answered flag is no longer set optimistically here: the backend sets
