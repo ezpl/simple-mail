@@ -799,7 +799,7 @@
     align-items: center;
     row-gap: 1px;
     width: 100%;
-    padding: 6px 8px 6px 4px;
+    padding: 9px 8px 9px 4px;
     text-align: left;
     border-radius: 0;
     transition: background 0.1s ease;
@@ -811,7 +811,7 @@
     user-select: none;
     /* Native off-screen rendering skip — keeps thousands-of-item lists snappy */
     content-visibility: auto;
-    contain-intrinsic-size: auto 64px;
+    contain-intrinsic-size: auto 70px;
   }
 
   .thread-toggle {
