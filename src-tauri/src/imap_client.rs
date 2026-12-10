@@ -2107,9 +2107,60 @@ pub(crate) fn preview_of_html(html: &str) -> Option<String> {
     has_visible_text(&cleaned).then_some(cleaned)
 }
 
-/// Collapse whitespace and truncate to ~200 chars for the message list.
+/// Named and numeric HTML character references as the characters they stand for. The result is
+/// plain text; anything that is not a complete, known reference stays as written.
+fn decode_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        // The longest HTML5 entity name is 31 characters.
+        let end = rest.bytes().take(34).position(|b| b == b';');
+        let decoded = end.and_then(|end| {
+            let name = &rest[1..end];
+            let Some(number) = name.strip_prefix('#') else {
+                return quick_xml::escape::resolve_html5_entity(name).map(str::to_string);
+            };
+            let code = match number.strip_prefix(['x', 'X']) {
+                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                None => number.parse().ok()?,
+            };
+            match code {
+                // HTML reads these as Windows-1252.
+                0x80..=0x9F => Some(decode_charset("windows-1252", &[code as u8])),
+                _ => char::from_u32(code).filter(|&c| c != '\0').map(String::from),
+            }
+        });
+        match (decoded, end) {
+            (Some(decoded), Some(end)) => {
+                out.push_str(&decoded);
+                rest = &rest[end + 1..];
+            }
+            _ => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A stored preview as the list shows it: rows saved with HTML entities are decoded on reading.
+pub(crate) fn display_preview(stored: String) -> String {
+    if !stored.contains('&') {
+        return stored;
+    }
+    let cleaned = clean_preview(&stored);
+    // A single space means "fetched, nothing to preview"; empty would fetch it again.
+    if cleaned.is_empty() { " ".to_string() } else { cleaned }
+}
+
+/// Decode entities, collapse whitespace and truncate to ~200 chars for the message list.
 fn clean_preview(text: &str) -> String {
-    let trimmed = text.trim_start_matches('\u{FEFF}');
+    let decoded = decode_entities(text);
+    let trimmed = decoded.trim_start_matches('\u{FEFF}');
     // Strip zero-width and other invisible Unicode characters used as email preview spacers.
     // U+034F (COMBINING GRAPHEME JOINER) shows up rendered as `͏` and is a
     // favorite preheader filler; the combining-mark ranges below catch stray

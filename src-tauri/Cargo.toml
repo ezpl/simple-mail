@@ -50,7 +50,7 @@ lettre = { version = "0.11", default-features = false, features = ["tokio1-nativ
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "charset", "http2", "json", "form"] }
 
 # XML parsing for DAV responses
-quick-xml = { version = "0.37", features = ["serialize"] }
+quick-xml = { version = "0.37", features = ["serialize", "escape-html"] }
 
 # iCalendar parsing
 ical = "0.11"

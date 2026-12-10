@@ -3216,7 +3216,7 @@ async fn fetch_email_body(
                 } else {
                     return Ok(serde_json::json!({
                         "body": body,
-                        "preview": preview,
+                        "preview": imap_client::display_preview(preview),
                         "authResults": auth_results,
                         "attachments": attachments
                     }));
@@ -7267,7 +7267,7 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
             to: to_recipients,
             cc: cc_recipients,
             subject: imap_client::decode_mime_header(&subj),
-            preview: prev,
+            preview: imap_client::display_preview(prev),
             body: String::new(),
             search_text,
             mentions,
