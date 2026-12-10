@@ -260,9 +260,10 @@
           }
         });
 
-        // MutationObserver for late DOM changes
+        // MutationObserver for late DOM changes. Elements only: attribute changes come from this
+        // frame's own writes (dark colours), and watching them re-ran every pass once more.
         const mo = new MutationObserver(schedule);
-        mo.observe(doc.body, { childList: true, subtree: true, attributes: true });
+        mo.observe(doc.body, { childList: true, subtree: true });
 
         // Polling fallback for the first 5s, for changes none of the observers
         // above report. Gives up early once the document has finished loading

@@ -38,16 +38,19 @@ const isLight = (value: string) => {
 
 const BORDERS = ['border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color'] as const;
 
-/** Light backing for an image or SVG large enough to be a logo; smaller ones are emoji and spacers. */
-function back(el: Element & ElementCSSInlineStyle, authored: string) {
-  const apply = () => {
-    const box = el.getBoundingClientRect();
-    if (box.width >= 48 && box.height >= 16 && (box.width >= 64 || box.height >= 48)) {
-      el.style.setProperty('background-color', authored, 'important');
-    }
-  };
-  apply();
-  if (el.tagName === 'IMG' && !(el as unknown as HTMLImageElement).complete) el.addEventListener('load', apply, { once: true });
+const logoSized = (el: Element) => {
+  const box = el.getBoundingClientRect();
+  return box.width >= 48 && box.height >= 16 && (box.width >= 64 || box.height >= 48);
+};
+
+/** Light backing for an image or SVG large enough to be a logo; smaller ones are emoji and spacers.
+ *  `sized` is measured before any write of the pass, so a pass forces one layout, not one per image. */
+function back(el: Element & ElementCSSInlineStyle, authored: string, sized: boolean) {
+  const apply = () => el.style.setProperty('background-color', authored, 'important');
+  if (sized) apply();
+  else if (el.tagName === 'IMG' && !(el as unknown as HTMLImageElement).complete) {
+    el.addEventListener('load', () => { if (logoSized(el)) apply(); }, { once: true });
+  }
 }
 
 /** Rewrite the colours of every element not yet seen; safe to run again as the document grows. */
@@ -89,12 +92,14 @@ export function darkenDocument(doc: Document): void {
         set.push(['background-image', style.backgroundImage.replace(/rgba?\([^)]*\)/g, (c) => dark(c) ?? c)]);
       }
     }
+    // Inside a kept area the backdrop is as authored already.
+    const backed = !keep && /^(img|svg)$/i.test(el.tagName) && !(own && own[3] > 0) && isLight(above.background);
+    const sized = backed && logoSized(el);
     writes.push(() => {
       el.dataset.smBg = background;
       if (keep) el.dataset.smKeep = '1';
       for (const [property, value] of set) el.style.setProperty(property, value, 'important');
-      // Inside a kept area the backdrop is as authored already.
-      if (!keep && /^(img|svg)$/i.test(el.tagName) && !(own && own[3] > 0) && isLight(above.background)) back(el, above.background);
+      if (backed) back(el, above.background, sized);
     });
   }
   writes.forEach((write) => write());

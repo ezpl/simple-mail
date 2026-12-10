@@ -14,7 +14,7 @@
   import { textToHtml } from '$lib/replyBody';
   import { isOverChatReply } from '$lib/composeDrop';
   import { formatDate, formatFullDate, formatRegional, formatTime } from '$lib/utils';
-  import { learnedSignature, refreshLearnedSignature } from '$lib/learnedSignatures.svelte';
+  import { learnedSignature, refreshLearnedSignature, signatureSettled } from '$lib/learnedSignatures.svelte';
   import SendCountdownLine from './SendCountdownLine.svelte';
   import { replySubject, type PendingReply, type QuickReplyOptions } from '$lib/replyBody';
   import { getExtension, isCalendarAttachment, shouldForceSaveAs } from '$lib/utils/attachments';
@@ -31,7 +31,7 @@
   import { clockNow } from '$lib/clock.svelte';
   import { contactColour } from '$lib/contactColour';
   import { PICTURE_ACCEPT } from '$lib/picture';
-  import { splitBody, visibleBody, type ShowParts } from '$lib/quoteStrip';
+  import { splitBody, type ShowParts } from '$lib/quoteStrip';
   import { remoteImagesAlwaysAllowed, allowSender, allowDomain, domainOf } from '$lib/remoteImages.svelte';
   import MailBodyFrame from './MailBodyFrame.svelte';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
@@ -1273,7 +1273,7 @@
           {@const own = isOwn(m)}
           {@const open = m.id === email.id}
           {@const learned = learnedSignature(m.from.email)}
-          {@const parts = m.body ? splitBody(m.body, senderOf(m), learned) : null}
+          {@const parts = m.body && signatureSettled(m.from.email) ? splitBody(m.body, senderOf(m), learned) : null}
           {@const stripped = !!parts && (parts.quoted !== '' || parts.signature !== '')}
           {@const shown = showFor(m.id)}
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
@@ -1314,7 +1314,7 @@
             {#if m.body && parts}
               <div class="card-body">
                 <MailBodyFrame
-                  html={bodySrcdoc(stripped ? visibleBody(m.body, shown, senderOf(m), learned) : m.body, remoteAllowedOn(m))}
+                  html={bodySrcdoc(stripped && !shown.full ? parts.main + (shown.signature ? parts.signature : '') + (shown.quoted ? parts.quoted : '') : m.body, remoteAllowedOn(m))}
                   {darkMode}
                   onFocus={() => onFocus?.()}
                   onHoverLink={(href) => (hoveredLink = href)}
