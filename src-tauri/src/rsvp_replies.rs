@@ -61,8 +61,10 @@ fn property<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     (line[..name.len()].eq_ignore_ascii_case(name) && rest.starts_with([':', ';'])).then_some(rest)
 }
 
-/// The answer in `ics`, if it is a REPLY with exactly one event and one attendee who is `from`.
-pub fn read_reply(ics: &str, from: &str) -> Option<Reply> {
+/// The answer in `ics`, if it is a REPLY with exactly one event and one attendee who is `from`. `body` is the
+/// mail's text preview: text there is a comment too, except from Google Calendar, whose body is generated
+/// and whose comment travels in the calendar part.
+pub fn read_reply(ics: &str, from: &str, body: &str) -> Option<Reply> {
     let text = unfold(ics);
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     let count = |l: &str| lines.iter().filter(|x| x.eq_ignore_ascii_case(l)).count();
@@ -81,7 +83,7 @@ pub fn read_reply(ics: &str, from: &str) -> Option<Reply> {
         let value = property(l, "COMMENT").and_then(|r| r.split_once(':')).map(|(_, v)| v);
         value.is_some_and(|v| !caldav_client::ical_unescape(v).trim().is_empty())
             || (property(l, "ATTENDEE").is_some() && l.to_ascii_uppercase().contains("X-RESPONSE-COMMENT="))
-    });
+    }) || body_comment(&lines, body);
     Some(Reply {
         uid: parsed.uid,
         email,
@@ -92,6 +94,12 @@ pub fn read_reply(ics: &str, from: &str) -> Option<Reply> {
         start: parsed.dtstart,
         is_all_day: parsed.is_all_day,
     })
+}
+
+fn body_comment(lines: &[&str], body: &str) -> bool {
+    let generated = lines.iter().any(|l| property(l, "PRODID").is_some_and(|v| v.to_ascii_lowercase().contains("google")));
+    let text = body.trim_matches(|c: char| c.is_whitespace() || c == '\u{a0}' || c == '\u{200b}');
+    !generated && !text.is_empty() && !text.get(..15).is_some_and(|h| h.eq_ignore_ascii_case("BEGIN:VCALENDAR"))
 }
 
 fn instant(s: &str) -> Option<DateTime<Utc>> {
@@ -204,6 +212,7 @@ struct Candidate {
     id: String,
     attachment: usize,
     from: String,
+    preview: String,
 }
 
 /// Unflagged Inbox mail of the account with a calendar attachment, dated after `since`, not yet handled.
@@ -211,7 +220,7 @@ fn candidates(conn: &Connection, account_id: &str, since: DateTime<Utc>) -> Resu
     let view = crate::login::view_of(conn, account_id).map_err(|e| e.to_string())?;
     let login_id = view.login.as_str().to_string();
     let sql = format!(
-        "SELECT emails.id, a.idx, emails.from_email, emails.date, COALESCE(emails.auth_results, '') FROM emails
+        "SELECT emails.id, a.idx, emails.from_email, emails.date, COALESCE(emails.auth_results, ''), emails.preview FROM emails
          JOIN email_attachments a ON a.email_id = emails.id
          WHERE emails.account_id = ?1 AND emails.folder = 'inbox' AND emails.is_starred = 0 AND emails.is_pinned = 0
            AND (a.mime_type IN ('text/calendar', 'application/ics') OR lower(a.filename) LIKE '%.ics')
@@ -226,16 +235,16 @@ fn candidates(conn: &Connection, account_id: &str, since: DateTime<Utc>) -> Resu
     }
     let rows = stmt
         .query_map(p.as_slice(), |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?))
         })
         .map_err(|e| e.to_string())?;
     Ok(rows
         .filter_map(|r| r.ok())
-        .filter(|(_, _, _, date, auth)| {
+        .filter(|(_, _, _, date, auth, _)| {
             let auth = auth.to_ascii_lowercase();
             instant(date).is_some_and(|d| d >= since) && !["spf=fail", "dkim=fail", "dmarc=fail"].iter().any(|f| auth.contains(f))
         })
-        .map(|(id, idx, from, _, _)| Candidate { id, attachment: idx.max(0) as usize, from })
+        .map(|(id, idx, from, _, _, preview)| Candidate { id, attachment: idx.max(0) as usize, from, preview })
         .collect())
 }
 
@@ -353,7 +362,7 @@ pub async fn run_on_new_mail(db: &Arc<Mutex<Connection>>, app: &AppHandle, accou
     for c in list {
         // A failed request leaves the message unhandled, to be tried on the next sync.
         let Ok((_, bytes)) = crate::load_attachment_bytes(&state, account_id, &c.id, c.attachment).await else { continue };
-        let Some(reply) = read_reply(&String::from_utf8_lossy(&bytes), &c.from) else {
+        let Some(reply) = read_reply(&String::from_utf8_lossy(&bytes), &c.from, &c.preview) else {
             mark_seen(db, &c.id);
             continue;
         };
@@ -413,10 +422,10 @@ mod tests {
     #[test]
     fn a_reply_speaks_only_for_its_sender_on_an_own_meeting() {
         let own = ["me@example.com".to_string()];
-        assert_eq!(read_reply(&ics(""), "other@example.com"), None, "sender is not the attendee");
-        assert_eq!(read_reply(&ics("ATTENDEE;PARTSTAT=DECLINED:mailto:x@example.com\r\n"), "guest@example.com"), None, "two attendees");
-        assert_eq!(read_reply(&ics("").replace("REPLY", "REQUEST"), "guest@example.com"), None);
-        let reply = read_reply(&ics(""), "Guest@example.com").unwrap();
+        assert_eq!(read_reply(&ics(""), "other@example.com", ""), None, "sender is not the attendee");
+        assert_eq!(read_reply(&ics("ATTENDEE;PARTSTAT=DECLINED:mailto:x@example.com\r\n"), "guest@example.com", ""), None, "two attendees");
+        assert_eq!(read_reply(&ics("").replace("REPLY", "REQUEST"), "guest@example.com", ""), None);
+        let reply = read_reply(&ics(""), "Guest@example.com", "").unwrap();
         assert_eq!(assess(&reply, &meeting(), &["else@example.com".into()]), Verdict::Leave, "organised by someone else");
         assert_eq!(assess(&reply, &Meeting { attendees: vec![], ..meeting() }, &own), Verdict::Leave, "not invited");
         assert_eq!(assess(&reply, &Meeting { sequence: 3, ..meeting() }, &own), Verdict::Leave, "outdated");
@@ -425,11 +434,15 @@ mod tests {
     #[test]
     fn a_comment_or_another_time_keeps_the_mail() {
         let own = ["me@example.com".to_string()];
-        let verdict = |extra: &str, m: Meeting| assess(&read_reply(&ics(extra), "guest@example.com").unwrap(), &m, &own);
+        let verdict = |extra: &str, m: Meeting| assess(&read_reply(&ics(extra), "guest@example.com", "").unwrap(), &m, &own);
         assert_eq!(verdict("", meeting()), Verdict::Record { stay: false });
         assert_eq!(verdict("COMMENT:Running late\r\n", meeting()), Verdict::Record { stay: true });
         assert_eq!(verdict("COMMENT:\\n\r\n", meeting()), Verdict::Record { stay: false }, "empty comment");
         assert_eq!(verdict("", Meeting { start: "2026-12-03T10:00:00Z", ..meeting() }), Verdict::Record { stay: true });
+        let with_body = |extra: &str, body: &str| assess(&read_reply(&ics(extra), "guest@example.com", body).unwrap(), &meeting(), &own);
+        assert_eq!(with_body("", "Running late"), Verdict::Record { stay: true }, "comment in the mail body");
+        assert_eq!(with_body("", " \u{a0}"), Verdict::Record { stay: false }, "blank body");
+        assert_eq!(with_body("PRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n", "Guest has accepted this invitation."), Verdict::Record { stay: false }, "generated body");
     }
 
     #[test]
