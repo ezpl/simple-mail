@@ -1,5 +1,7 @@
 <script lang="ts">
-  import type { CalendarEvent, CalendarCategory, CalendarViewMode, EventAttendee, FullContact } from '$lib/types';
+  import type { AccountGroup, CalendarEvent, CalendarCategory, CalendarViewMode, EventAttendee, FullContact } from '$lib/types';
+  import AccountHead from './AccountHead.svelte';
+  import { shownSince, sinceDate } from '$lib/shownSince.svelte';
   import { contactColour } from '$lib/contactColour';
   import {
     getWeekDays,
@@ -45,9 +47,11 @@
     onVisibilityChange?: () => void;
     /** The account's own addresses, lower case: an organiser not among them makes an event an invitation. */
     ownAddresses?: string[];
+    /** One header per account above its calendars; empty with a single account. */
+    accountGroups?: AccountGroup[];
   }
 
-  let { events, categories, viewMode, contacts = [], onSaveEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest, onRespondEvent, onVisibilityChange, ownAddresses = [] }: Props = $props();
+  let { events, categories, viewMode, contacts = [], onSaveEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest, onRespondEvent, onVisibilityChange, ownAddresses = [], accountGroups = [] }: Props = $props();
 
   /** Someone else organised it: only the user's own answer can change. */
   function isInvitation(e: CalendarEvent): boolean {
@@ -120,8 +124,11 @@
     }
   });
 
+  // Past events before the chosen limit are left out; a series is cut there, its later occurrences stay.
+  const since = $derived(sinceDate(shownSince.calendar));
   let filteredEvents = $derived(
-    events.filter((e) => visibleCategories.includes(e.calendarId) || isTask(e)).map((e) => {
+    events.filter((e) => (visibleCategories.includes(e.calendarId) || isTask(e)) &&
+      !(since && (e.recurrence ? e.recurrence.endDate && new Date(e.recurrence.endDate + 'T23:59:59') < since : e.end < since))).map((e) => {
       const moved = drag?.moved && !drag.cancelled && drag.id === e.id ? drag : pendingMoves[e.id];
       return moved ? { ...e, start: moved.start, end: moved.end } : e;
     })
@@ -303,7 +310,7 @@
 
   /** A virtual instance of a recurring event on `day`, or null when the series does not land on that day. */
   function getRecurringInstanceForDay(event: CalendarEvent, day: Date): CalendarEvent | null {
-    const instStart = occurrenceOn(event, day);
+    const instStart = since && day < since ? null : occurrenceOn(event, day);
     if (!instStart) return null;
     return { ...event, start: instStart, end: new Date(instStart.getTime() + event.end.getTime() - event.start.getTime()) };
   }
@@ -814,7 +821,11 @@
     { value: 'yearly',  label: t('calendar.years') },
   ]);
 
-  let calendarOptions = $derived(categories.map((c) => ({ value: c.id, label: calendarDisplayName(c) })));
+  // A saved event stays in its own account; a new one may go to any account's calendar.
+  let evAccountId = $state<string | undefined>();
+  let calendarOptions = $derived(categories
+    .filter((c) => !evAccountId || c.accountId === evAccountId)
+    .map((c) => ({ value: c.id, label: accountGroups.length ? `${calendarDisplayName(c)} (${accountGroups.find((g) => g.id === c.accountId)?.label ?? ''})` : calendarDisplayName(c) })));
 
   let showDeleteRecurDialog = $state(false);
   let pendingDeleteEvent = $state<CalendarEvent | null>(null);
@@ -896,6 +907,7 @@
     evLocation = '';
     evDescription = '';
     evCalendarId = categories[0]?.id ?? '';
+    evAccountId = undefined;
     evIsAllDay = false;
     evIsOnline = false;
     evMeetingUrl = '';
@@ -926,6 +938,7 @@
     evLocation = event.location ?? '';
     evDescription = event.description ?? '';
     evCalendarId = event.calendarId;
+    evAccountId = categories.find((c) => c.id === event.calendarId)?.accountId;
     evIsAllDay = event.isAllDay;
     evIsOnline = event.isOnlineMeeting ?? false;
     evMeetingUrl = event.meetingUrl ?? '';
@@ -1249,9 +1262,12 @@
     <!-- My Calendars + Other Calendars -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="cal-list-wrapper">
+      {#each accountGroups.length ? accountGroups : [null] as group (group?.id ?? '')}
+      {@const mine = group ? categories.filter((c) => c.accountId === group.id) : categories}
+      {#if group}<AccountHead {group} />{/if}
       <div class="calendar-list" onmousedown={() => onFocusPaneRequest?.('cal-list-inner')}>
         <h3 class="sidebar-section-title">{t('calendar.myCalendars')}</h3>
-        {#each categories.filter(c => c.group !== 'other') as cat}
+        {#each mine.filter(c => c.group !== 'other') as cat}
           {@const idx = categories.indexOf(cat)}
           <label class="calendar-item" class:item-focused={calFocusedPane === 'cal-sidebar' && calInnerPane === 'cal-list-inner' && calListFocusedIndex === idx}>
             <button
@@ -1267,10 +1283,10 @@
         {/each}
       </div>
 
-      {#if categories.some(c => c.group === 'other')}
-      <div class="calendar-list">
+      {#if mine.some(c => c.group === 'other')}
+      <div class="calendar-list" onmousedown={() => onFocusPaneRequest?.('cal-list-inner')}>
         <h3 class="sidebar-section-title">{t('calendar.otherCalendars')}</h3>
-        {#each categories.filter(c => c.group === 'other') as cat}
+        {#each mine.filter(c => c.group === 'other') as cat}
           {@const idx = categories.indexOf(cat)}
           <label class="calendar-item" class:item-focused={calFocusedPane === 'cal-sidebar' && calInnerPane === 'cal-list-inner' && calListFocusedIndex === idx}>
             <button
@@ -1286,6 +1302,7 @@
         {/each}
       </div>
       {/if}
+      {/each}
     </div>
   </div>
 

@@ -553,6 +553,7 @@
       id: editingListId ?? crypto.randomUUID(),
       name: clName.trim(),
       members: clMembers,
+      accountId: contactLists.find((l) => l.id === editingListId)?.accountId,
     };
     onSaveContactList?.(list);
     selectedListId = list.id;

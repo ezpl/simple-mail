@@ -20,8 +20,13 @@ export const folderDrag = $state({
 
 let dropTarget: FolderDropTarget | null = null;
 
-export function setFolderDropTarget(target: FolderDropTarget | null) {
+export function setFolderDropTarget(target: FolderDropTarget) {
   dropTarget = target;
+}
+
+/** Only the target still registered is cleared, so a pane handing over to another leaves the newcomer. */
+export function clearFolderDropTarget(target: FolderDropTarget) {
+  if (dropTarget === target) dropTarget = null;
 }
 
 const THRESHOLD_PX = 5;

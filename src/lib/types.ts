@@ -228,6 +228,18 @@ export interface CalendarCategory {
   group: 'my' | 'other';
   /** The server's default calendar, where meeting requests are filed at sync. */
   isDefault?: boolean;
+  /** The account that owns the calendar, set where several accounts are shown together. */
+  accountId?: string;
+}
+
+/** An account's header above its lists where several accounts are shown together. */
+export interface AccountGroup {
+  id: string;
+  label: string;
+  email: string;
+  color: string;
+  initials: string;
+  avatarUrl?: string;
 }
 
 export interface MailServerSettings {
@@ -350,6 +362,8 @@ export interface ContactList {
   id: string;
   name: string;
   members: ContactListMember[];
+  /** The owning account, where several accounts are shown together. */
+  accountId?: string;
 }
 
 /** Which window controls this environment expects the app to draw — see

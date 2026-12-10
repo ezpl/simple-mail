@@ -5,7 +5,7 @@
   import { flattenFolders } from '$lib/folderTree';
   import { folderDisplayName } from '$lib/folderName';
   import { FOLDER_COLOURS, type FolderColour } from '$lib/folderColours.svelte';
-  import { folderDrag, setFolderDropTarget, beginFolderDrag, type FolderDragKind } from '$lib/folderDrag.svelte';
+  import { folderDrag, setFolderDropTarget, clearFolderDropTarget, beginFolderDrag, type FolderDragKind } from '$lib/folderDrag.svelte';
   import { loadSetting } from '$lib/data/dataService';
   import { fireSetSetting } from '$lib/stores/settingsStore.svelte';
 
@@ -34,6 +34,8 @@
     dueCount?: number;
     /** The account whose expanded folders are remembered on this PC. */
     accountKey?: string;
+    /** The account on screen owns these folders; only its pane takes drops and starts drags. */
+    current?: boolean;
   }
 
   let {
@@ -54,6 +56,7 @@
     onMarkFolderRead,
     dueCount = 0,
     accountKey = '',
+    current = true,
   }: Props = $props();
 
   // ── Inline name field: a new folder under `parent`, or a new name for `id` ──
@@ -122,7 +125,8 @@
   let paneEl = $state<HTMLElement>();
 
   $effect(() => {
-    setFolderDropTarget({
+    if (!current) return;
+    const target = {
       accepts(kind: FolderDragKind, source: string, target: string) {
         if (kind === 'folder') return canMoveInto(source, target);
         const f = folders.find((x) => x.id === target);
@@ -132,19 +136,20 @@
         if (kind === 'folder') onMoveFolder?.(source, target, true);
         else onDropMessages?.(target);
       },
-    });
-    return () => setFolderDropTarget(null);
+    };
+    setFolderDropTarget(target);
+    return () => clearFolderDropTarget(target);
   });
 
   function pressRow(ev: PointerEvent, folder: Folder) {
-    if (isOwn(folder.id) && !editing) beginFolderDrag(ev, 'folder', folder.id, () => folderDisplayName(folder));
+    if (current && isOwn(folder.id) && !editing) beginFolderDrag(ev, 'folder', folder.id, () => folderDisplayName(folder));
   }
 
   // A collapsed folder opens after the pointer rests on it.
   const EXPAND_AFTER_MS = 700;
   $effect(() => {
     const id = folderDrag.hover;
-    if (!folderDrag.kind || !id || expanded.has(id) || !sortedFolders.find((r) => r.folder.id === id)?.hasChildren) return;
+    if (!current || !folderDrag.kind || !id || expanded.has(id) || !sortedFolders.find((r) => r.folder.id === id)?.hasChildren) return;
     const timer = setTimeout(() => (expanded = new Set([...expanded, id])), EXPAND_AFTER_MS);
     return () => clearTimeout(timer);
   });
@@ -152,8 +157,9 @@
   // The pane scrolls while the pointer is near its top or bottom edge.
   const SCROLL_EDGE_PX = 32;
   $effect(() => {
-    if (!folderDrag.kind || !paneEl) return;
-    const pane = paneEl;
+    if (!current || !folderDrag.kind || !paneEl) return;
+    // The sidebar around the panes is what scrolls.
+    const pane = paneEl.parentElement ?? paneEl;
     const timer = setInterval(() => {
       const r = pane.getBoundingClientRect();
       const { x, y } = folderDrag;
@@ -431,7 +437,7 @@
     class:folder-node={folder.selectable === false}
     class:drop-target={dropTarget === folder.id}
     style:padding-left="{16 + depth * 22}px"
-    data-folder-id={folder.id}
+    data-folder-id={current ? folder.id : undefined}
     onpointerdown={(ev) => pressRow(ev, folder)}
     onclick={() => { if (folder.selectable !== false) onSelectFolder(folder.id); }}
     oncontextmenu={(ev) => contextMenu(ev, folder.id)}
@@ -493,7 +499,7 @@
   {/if}
 {/snippet}
 
-<aside class="folder-pane" class:active bind:this={paneEl}>
+<div class="folder-pane" class:active bind:this={paneEl}>
   <!-- Folders -->
   <div class="folder-section">
     <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -539,7 +545,7 @@
   <div
     class="folder-pane-rest"
     class:drop-target={dropTarget === ''}
-    data-folder-drop-root
+    data-folder-drop-root={current || undefined}
     oncontextmenu={(ev) => contextMenu(ev, null)}
   ></div>
 
@@ -605,22 +611,18 @@
       {/if}
     </div>
   {/if}
-</aside>
+</div>
 
 <style>
   .folder-pane {
-    width: 15%;
-    height: 100%;
-    min-width: 180px;
-    max-width: 270px;
-    background: var(--bg-secondary);
-    border-right: 1px solid var(--border-light);
-    border-radius: 4px;
     display: flex;
     flex-direction: column;
-    overflow-y: auto;
     flex-shrink: 0;
     user-select: none;
+  }
+
+  .folder-pane:last-child {
+    flex-grow: 1;
   }
 
   .menu-heading {

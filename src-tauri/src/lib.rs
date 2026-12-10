@@ -3786,7 +3786,7 @@ fn invite_from_event(event: caldav_client::ParsedEvent, method: String, filename
         None
     };
 
-    let mut recurrence = event.rrule.as_deref().and_then(parse_rrule_to_recurrence);
+    let mut recurrence = event.rrule.as_deref().and_then(|r| parse_rrule_to_recurrence(r, &event.dtstart));
     if let (Some(rec), Some(exdates)) = (recurrence.as_mut(), event.exdates.clone()) {
         if !exdates.is_empty() { rec.exdates = Some(exdates); }
     }
@@ -4495,9 +4495,9 @@ fn google_sign_in_available() -> bool {
     google_oauth::is_configured()
 }
 
-/// Sign in to Google in the browser; returns the value for the password fields.
+/// Sign in to Google in the browser; returns the value for the password fields and Gmail's display name.
 #[tauri::command]
-async fn google_sign_in(app: tauri::AppHandle, login_hint: String) -> Result<String, String> {
+async fn google_sign_in(app: tauri::AppHandle, login_hint: String) -> Result<(String, String), String> {
     use tauri_plugin_opener::OpenerExt;
     google_oauth::sign_in(&login_hint, |url| {
         app.opener().open_url(url, None::<&str>).map_err(|e| anyhow::anyhow!("Could not open the browser: {}", e))
@@ -5578,7 +5578,7 @@ async fn save_calendar_event(
     // must be unchanged too, since BYMONTHDAY and BYSETPOS follow the date.
     if let Some(prev) = prev_sent.as_ref() {
         let draft = invitations::Snapshot::of(&event_model, meeting_url.as_deref());
-        let rebuilt = prev.rrule.as_deref().and_then(parse_rrule_to_recurrence).map(|r| recurrence_to_rrule(&r));
+        let rebuilt = prev.rrule.as_deref().and_then(|r| parse_rrule_to_recurrence(r, &prev.start)).map(|r| recurrence_to_rrule(&r));
         if rebuilt.is_some() && rebuilt == event_model.rrule && draft.start == prev.start && draft.all_day == prev.all_day {
             event_model.rrule = prev.rrule.clone();
         }
@@ -7576,7 +7576,7 @@ pub fn query_events(conn: &Connection, view: &login::View) -> Vec<CalendarEvent>
         let attendees_list = query_event_attendees(conn, &id);
         let attendees = if attendees_list.is_empty() { None } else { Some(attendees_list) };
         let is_online = if online != 0 { Some(true) } else { None };
-        let mut recurrence = rrule.as_deref().and_then(parse_rrule_to_recurrence);
+        let mut recurrence = rrule.as_deref().and_then(|r| parse_rrule_to_recurrence(r, &start));
         if let Some(ref mut rec) = recurrence {
             if let Some(ref raw) = exdates_raw {
                 let dates: Vec<String> = raw.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
@@ -7638,12 +7638,14 @@ fn query_event_attendees(conn: &Connection, event_id: &str) -> Vec<EventAttendee
 }
 
 /// Parse a raw RRULE string like "FREQ=WEEKLY;INTERVAL=2;UNTIL=20261231T235959Z"
-/// into a RecurrenceParam.
-fn parse_rrule_to_recurrence(rrule: &str) -> Option<RecurrenceParam> {
+/// into a RecurrenceParam. A COUNT becomes the end date of its last occurrence counted from
+/// `start`, so a finished series stops instead of repeating for ever.
+fn parse_rrule_to_recurrence(rrule: &str, start: &str) -> Option<RecurrenceParam> {
     let mut freq: Option<String> = None;
     let mut interval = 1u32;
     let mut end_date: Option<String> = None;
     let mut by_day: Option<String> = None;
+    let mut count: Option<u32> = None;
     for part in rrule.split(';') {
         if let Some((k, v)) = part.split_once('=') {
             match k.to_uppercase().as_str() {
@@ -7668,11 +7670,53 @@ fn parse_rrule_to_recurrence(rrule: &str) -> Option<RecurrenceParam> {
                 "BYDAY" => {
                     by_day = Some(v.to_string());
                 }
+                "COUNT" => count = v.parse().ok(),
                 _ => {}
             }
         }
     }
-    freq.map(|f| RecurrenceParam { freq: f, interval, end_date, by_day, exdates: None })
+    let freq = freq?;
+    if let (None, Some(n)) = (&end_date, count) {
+        end_date = count_end_date(&freq, interval.max(1), by_day.as_deref(), n, start)
+            .map(|d| d.format("%Y-%m-%d").to_string());
+    }
+    Some(RecurrenceParam { freq, interval, end_date, by_day, exdates: None })
+}
+
+/// Local date of the COUNT-th occurrence; monthly and yearly round up to the end of that
+/// period, which holds one occurrence each.
+fn count_end_date(freq: &str, interval: u32, by_day: Option<&str>, count: u32, start: &str) -> Option<chrono::NaiveDate> {
+    use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
+    let naive = NaiveDateTime::parse_from_str(start.get(..19)?, "%Y-%m-%dT%H:%M:%S").ok()?;
+    let first = if start.ends_with('Z') { naive.and_utc().with_timezone(&chrono::Local).date_naive() } else { naive.date() };
+    let n = count.max(1) as i64 - 1;
+    let i = interval as i64;
+    match freq {
+        "daily" => first.checked_add_signed(Duration::days(n * i)),
+        "weekly" => {
+            let days: Vec<u32> = by_day.unwrap_or("").split(',')
+                .filter_map(|t| ["MO", "TU", "WE", "TH", "FR", "SA", "SU"].iter().position(|w| t.ends_with(w)))
+                .map(|p| p as u32).collect();
+            if days.is_empty() { return first.checked_add_signed(Duration::weeks(n * i)); }
+            let week0 = first - Duration::days(first.weekday().num_days_from_monday() as i64);
+            let (mut d, mut left) = (first, count.max(1));
+            for _ in 0..(count as i64 * 7 * i + 7) {
+                let in_week = (d - week0).num_days() / 7 % i == 0;
+                if in_week && (d == first || days.contains(&d.weekday().num_days_from_monday())) {
+                    left -= 1;
+                    if left == 0 { return Some(d); }
+                }
+                d = d.succ_opt()?;
+            }
+            None
+        }
+        "monthly" => {
+            let m = first.year() as i64 * 12 + first.month0() as i64 + n * i + 1;
+            NaiveDate::from_ymd_opt((m / 12) as i32, (m % 12) as u32 + 1, 1)?.pred_opt()
+        }
+        "yearly" => NaiveDate::from_ymd_opt(first.year() + (n * i) as i32, 12, 31),
+        _ => None,
+    }
 }
 
 /// Build a raw RRULE string from a RecurrenceParam.
@@ -8253,6 +8297,15 @@ fn clear_opened_attachments() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn count_ends_the_series() {
+        // Monday 2019-01-07, Mondays and Wednesdays every other week, 5 times: ends Monday 2019-02-04.
+        let r = parse_rrule_to_recurrence("FREQ=WEEKLY;INTERVAL=2;COUNT=5;BYDAY=MO,WE", "2019-01-07T09:00:00").unwrap();
+        assert_eq!(r.end_date.as_deref(), Some("2019-02-04"));
+        let r = parse_rrule_to_recurrence("FREQ=DAILY;COUNT=3", "2019-01-07T09:00:00").unwrap();
+        assert_eq!(r.end_date.as_deref(), Some("2019-01-09"));
+    }
 
     /// Standard folders and the settings folder are never moved, renamed or deleted, and no folder goes into itself.
     #[test]

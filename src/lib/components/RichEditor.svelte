@@ -432,7 +432,7 @@
   }
 
   // ── Menus and popovers, placed beside the button or selection that opened them ──
-  let menu = $state<'colour' | 'size' | 'more' | null>(null);
+  let menu = $state<'colour' | 'size' | null>(null);
   let menuStyle = $state('');
 
   function placeNear(rect: DOMRect, width: number, height: number): string {
@@ -443,7 +443,7 @@
       : `position:fixed; bottom:${window.innerHeight - rect.top + 4}px; left:${left}px;`;
   }
 
-  function openMenu(which: 'colour' | 'size' | 'more', e: MouseEvent) {
+  function openMenu(which: 'colour' | 'size', e: MouseEvent) {
     if (menu === which) { menu = null; return; }
     menuStyle = placeNear((e.currentTarget as HTMLElement).getBoundingClientRect(), 180, 160);
     menu = which;
@@ -578,7 +578,7 @@
         {@render linkButton()}
         {@render codeButton()}
         <div class="toolbar-separator"></div>
-        {@render button(t('compose.more'), (e) => openMenu('more', e), 'M4 8a1 1 0 1 1-2 0a1 1 0 0 1 2 0m5 0a1 1 0 1 1-2 0a1 1 0 0 1 2 0m4 1a1 1 0 1 0 0-2a1 1 0 0 0 0 2', menu === 'more')}
+        {@render button(t('compose.insertEmoji'), (e) => openEmoji(e.currentTarget as HTMLElement), 'M6.25 7.75a.75.75 0 1 0 0-1.5a.75.75 0 0 0 0 1.5m-.114 1.917a.5.5 0 1 0-.745.667A3.5 3.5 0 0 0 8 11.5a3.5 3.5 0 0 0 2.609-1.166a.5.5 0 0 0-.745-.667A2.5 2.5 0 0 1 8 10.5c-.74 0-1.405-.321-1.864-.833M10.5 7A.75.75 0 1 1 9 7a.75.75 0 0 1 1.5 0M14 8A6 6 0 1 0 2 8a6 6 0 0 0 12 0M3 8a5 5 0 1 1 10 0A5 5 0 0 1 3 8')}
         <span class="toolbar-spacer"></span>
         {@render toolbarEnd?.()}
       {:else}
@@ -598,12 +598,10 @@
                 <button type="button" role="menuitem" class="colour-swatch" style:background={colour} aria-label={colour} onclick={() => { menu = null; exec('foreColor', colour, true); }}></button>
               {/each}
             </div>
-          {:else if menu === 'size'}
+          {:else}
             {#each SIZES as [key, size] (size)}
               <button type="button" role="menuitem" class="rich-menu-item" onclick={() => { menu = null; exec('fontSize', size, true); }}>{t(key)}</button>
             {/each}
-          {:else}
-            <button type="button" role="menuitem" class="rich-menu-item" onclick={(e) => openEmoji(e.currentTarget as HTMLElement)}>{t('compose.insertEmoji')}</button>
           {/if}
         </div>
       {/if}
