@@ -375,31 +375,38 @@ fn parse_ms_autodiscover_pox(xml: &str, domain: &str) -> Result<DiscoveredConfig
 ///   _submission._tcp.{domain}  → SMTP submission (port 587)
 ///   _submissions._tcp.{domain} → SMTP submission over TLS (port 465)
 ///
-/// No SRV record is read: each service name is resolved as an A/AAAA host with `tokio::net::lookup_host`,
-/// and a name that resolves is taken as the server, on the service's default port.
+/// Each service's SRV record gives the server and port; the lowest priority wins, and a target of
+/// "." (service not offered) is skipped.
 async fn dns_srv_lookup(domain: &str) -> Result<DiscoveredConfig> {
     let mut incoming = Vec::new();
     let mut outgoing = Vec::new();
+    let resolver = hickory_resolver::Resolver::builder_tokio()?.build()?;
 
     // Try IMAPS first (preferred)
     let srv_records = [
-        ("_imaps._tcp", "imap", 993u16, "SSL"),
-        ("_imap._tcp", "imap", 143, "STARTTLS"),
-        ("_pop3s._tcp", "pop3", 995, "SSL"),
-        ("_submissions._tcp", "smtp", 465, "SSL"),
-        ("_submission._tcp", "smtp", 587, "STARTTLS"),
+        ("_imaps._tcp", "imap", "SSL"),
+        ("_imap._tcp", "imap", "STARTTLS"),
+        ("_pop3s._tcp", "pop3", "SSL"),
+        ("_submissions._tcp", "smtp", "SSL"),
+        ("_submission._tcp", "smtp", "STARTTLS"),
     ];
 
-    for (prefix, protocol, default_port, socket_type) in &srv_records {
-        let srv_name = format!("{}.{}", prefix, domain);
-        // Use tokio DNS to resolve — will work if the SRV target has an A record
-        // This is a simplification; a full SRV parser would extract priority/weight/port
-        if let Ok(addrs) = tokio::net::lookup_host(format!("{}:{}", srv_name, default_port)).await {
-            let _: Vec<_> = addrs.collect(); // just check it resolves
+    for (prefix, protocol, socket_type) in &srv_records {
+        let Ok(lookup) = resolver.srv_lookup(format!("{}.{}.", prefix, domain)).await else { continue };
+        let best = lookup
+            .answers()
+            .iter()
+            .filter_map(|r| match &r.data {
+                hickory_resolver::proto::rr::RData::SRV(srv) => Some((srv.priority, srv.port, srv.target.to_utf8())),
+                _ => None,
+            })
+            .filter(|(_, _, target)| target != ".")
+            .min_by_key(|(priority, _, _)| *priority);
+        if let Some((_, port, target)) = best {
             let sc = ServerConfig {
                 protocol: protocol.to_string(),
-                hostname: srv_name,
-                port: *default_port,
+                hostname: target.trim_end_matches('.').to_string(),
+                port,
                 socket_type: socket_type.to_string(),
                 auth: "password-cleartext".to_string(),
                 username_template: "%EMAILADDRESS%".to_string(),
