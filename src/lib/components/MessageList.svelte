@@ -548,7 +548,7 @@
             </span>
           {/if}
         {/if}
-        {#each accts as a, i}<span class="account-line" style:background={a.colour} style:margin-right="{i * 5}px"></span>{/each}
+        {#each accts as a, i}<span class="account-line" style:background={a.colour} style:margin-right="{8 + i * 5}px"></span>{/each}
 
             {#if isThread}
               <span class="cell-l1 sender-name">{participants(row.members)}</span>
@@ -829,7 +829,7 @@
 
   .email-item {
     display: grid;
-    grid-template-columns: var(--lead) 40px minmax(0, 1fr) auto;
+    grid-template-columns: var(--lead) var(--avatar-col, 40px) minmax(0, 1fr) auto;
     grid-template-rows: auto auto auto;
     align-items: center;
     row-gap: 1px;
@@ -858,6 +858,11 @@
     grid-column: 2;
     grid-row: 1 / 3;
     align-self: start;
+  }
+
+  /* Room for the account bar, so it stands clear of the text. */
+  .email-items:has(.account-line) {
+    --avatar-col: 48px;
   }
 
   .account-line {
@@ -1213,7 +1218,7 @@
 
   /* A message inside an opened conversation: indented one step, picture under the conversation's text. */
   .thread-child {
-    grid-template-columns: calc(var(--lead) + 40px) 40px minmax(0, 1fr) auto;
+    grid-template-columns: calc(var(--lead) + var(--avatar-col, 40px)) 40px minmax(0, 1fr) auto;
     grid-template-rows: auto auto;
   }
 
