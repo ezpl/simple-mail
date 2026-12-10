@@ -424,8 +424,10 @@ pub async fn send_invitation_reply(
     subject: &str,
     html_body: &str,
     ics_data: &str,
-) -> Result<()> {
-    send_calendar_message(settings, from_email, from_name, &[organizer.to_string()], subject, html_body, ics_data, "REPLY").await
+    message_id: &str,
+    in_reply_to: &str,
+) -> Result<Vec<u8>> {
+    send_calendar_message(settings, from_email, from_name, &[organizer.to_string()], subject, html_body, ics_data, "REPLY", Some((message_id, in_reply_to))).await
 }
 
 async fn send_calendar_message(
@@ -437,7 +439,9 @@ async fn send_calendar_message(
     html_body: &str,
     ics_data: &str,
     method: &str,
-) -> Result<()> {
+    // A Message-ID and In-Reply-To of the caller's, for a message it keeps a copy of.
+    ids: Option<(&str, &str)>,
+) -> Result<Vec<u8>> {
     let transport = build_transport(settings).await?;
     let from_addr: lettre::Address = from_email.parse().context("Invalid from email address")?;
     let from_mailbox = Mailbox::new(Some(from_name.to_string()), from_addr);
@@ -449,6 +453,12 @@ async fn send_calendar_message(
 
     for addr in to_addresses {
         builder = builder.to(addr.parse().context(format!("Invalid To address: {}", addr))?);
+    }
+    if let Some((message_id, in_reply_to)) = ids {
+        builder = builder.message_id(Some(message_id.to_string()));
+        if !in_reply_to.is_empty() {
+            builder = builder.in_reply_to(in_reply_to.to_string()).references(in_reply_to.to_string());
+        }
     }
 
     let html_part = SinglePart::builder()
@@ -467,11 +477,12 @@ async fn send_calendar_message(
     // Bounded like the main send path: a server that accepts TCP but withholds
     // its banner would otherwise hang this future forever, and an RSVP that
     // never returns reads as an app that has frozen.
+    let raw = message.formatted();
     tokio::time::timeout(std::time::Duration::from_secs(60), transport.send(message))
         .await
         .map_err(|_| anyhow::anyhow!("SMTP timed out after 60s (server or connection-limit stall)"))?
         .context("SMTP calendar send failed")?;
-    Ok(())
+    Ok(raw)
 }
 
 // ── Outbox queue for reliable offline sending ───────────

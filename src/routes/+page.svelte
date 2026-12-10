@@ -2778,7 +2778,7 @@
   // Mail goes to an organiser only from a button press on the card.
 
   type Invite = import('$lib/types').CalendarInvite;
-  let inlineInvite = $state<{ emailId: string; attachmentIndex: number; invite: Invite; from: string } | null>(null);
+  let inlineInvite = $state<{ emailId: string; accountId: string; attachmentIndex: number; invite: Invite; from: string } | null>(null);
 
   function addressesOf(accountId: string | null | undefined): string[] {
     const a = accounts.find((x) => x.id === accountId);
@@ -2866,7 +2866,7 @@
     inlineInvite = null;
     previewCalendarAttachment(accountId, email.id, idx).then((invite) => {
       if (invite && ['REQUEST', 'CANCEL', 'REPLY'].includes(invite.method) && selectedEmailId === email.id) {
-        inlineInvite = { emailId: email.id, attachmentIndex: idx, invite, from: email.from.email };
+        inlineInvite = { emailId: email.id, accountId, attachmentIndex: idx, invite, from: email.from.email };
       }
     }).catch((err) => console.error('Failed to read calendar attachment:', err));
   });
@@ -2878,8 +2878,8 @@
    *  is filed only when the meeting is already in the calendar. */
   async function handleRespondInvite(response: 'accepted' | 'declined' | 'tentative', calendarId: string, calendarAccount?: string) {
     const card = inlineInvite;
-    // The account the card was answered in, which a switch during the reply must not change.
-    const accountId = activeAccountId;
+    // The account the invitation was read in, whatever is on screen when it is answered.
+    const accountId = card?.accountId;
     if (!card || !accountId) return;
     sendingRsvp = true;
     try {
@@ -2888,7 +2888,7 @@
       // A declined meeting leaves the calendar, unless the answer is about one occurrence of a stored series.
       if (response === 'declined' && existing && !(card.invite.recurrenceId && existing.recurrence)) fireDeleteCalendarEvent(accountId, existing.id, existing);
       // A new meeting is filed with the account of the picked calendar.
-      else if (existing || response !== 'declined') saveInvitation(card.invite, existing?.calendarId ?? calendarId, existing, response, existing ? accountId : calendarAccount ?? accountId);
+      else if (existing || response !== 'declined') saveInvitation(card.invite, existing?.calendarId ?? calendarId, existing, response, existing ? accountId : calendarAccount ?? accountId, true, accountId);
       showToast(t(`invite.replySent.${response}`, { organizer: organizer ?? card.invite.organizer?.email ?? '' }));
     } catch (err) {
       console.error('Failed to send invitation reply:', err);
@@ -2899,15 +2899,12 @@
   }
 
   /** File an invitation or imported event without mailing anyone; `response` sets the user's own answer. */
-  function saveInvitation(invite: Invite, calendarId: string, existing: CalendarEvent | undefined, response?: string, accountId = activeAccountId, undo = true) {
+  function saveInvitation(invite: Invite, calendarId: string, existing: CalendarEvent | undefined, response?: string, accountId = activeAccountId, undo = true, replyAccount = accountId) {
     // A change to one occurrence of a stored series is not filed: it would replace the whole series.
     if (invite.recurrenceId && existing?.recurrence) return;
     const category = accounts.find((a) => a.id === accountId)?.calendarCategories.find((c) => c.id === calendarId);
     const partstat = response?.toUpperCase();
-    const own = addressesOf(accountId);
-    const attendees = invite.attendees.map((a) =>
-      partstat && own.includes(a.email.toLowerCase()) ? { ...a, status: partstat } : a,
-    );
+    const attendees = withOwnAnswer(invite.attendees, replyAccount, partstat);
     handleSaveEvent({
       id: existing?.id ?? invite.uid,
       uid: invite.uid,
@@ -2927,6 +2924,18 @@
       alertMinutes: invite.alertMinutes,
       sourceTzid: invite.sourceTzid,
     }, { notify: false, sequence: invite.sequence, dtstamp: invite.dtstamp, accountId, undo });
+  }
+
+  /** The attendees with the account's own answer. An invitation need not name its recipient (one
+   *  converted from winmail.dat names nobody), so the account is added where missing: the answer
+   *  has nowhere else to be kept. */
+  function withOwnAnswer(attendees: EventAttendee[], accountId: string, partstat?: string): EventAttendee[] {
+    const own = addressesOf(accountId);
+    const mine = (a: EventAttendee) => own.includes(a.email.toLowerCase());
+    if (attendees.some(mine)) return attendees.map((a) => (partstat && mine(a) ? { ...a, status: partstat } : a));
+    const account = accounts.find((a) => a.id === accountId);
+    if (!account) return attendees;
+    return [...attendees, { name: account.name, email: account.email, initials: account.initials, color: account.color, role: 'required', status: partstat ?? 'NEEDS-ACTION' }];
   }
 
   let filingRequests = false;
@@ -2995,7 +3004,6 @@
     try {
       const organizer = await respondToCalendarEvent(accountId, event.id, response);
       const partstat = response.toUpperCase();
-      const own = addressesOf(accountId);
       // The card may show one occurrence; the answer is saved on the stored series.
       const stored = accounts.find((a) => a.id === accountId)?.calendarEvents.find((e) => e.id === event.id) ?? event;
       if (response === 'declined') {
@@ -3005,7 +3013,7 @@
       }
       handleSaveEvent({
         ...stored,
-        attendees: stored.attendees?.map((a) => (own.includes(a.email.toLowerCase()) ? { ...a, status: partstat } : a)),
+        attendees: withOwnAnswer(stored.attendees ?? [], accountId, partstat),
       }, { notify: false, accountId });
       showToast(t(`invite.replySent.${response}`, { organizer: organizer ?? event.organizer?.email ?? '' }));
     } catch (err) {

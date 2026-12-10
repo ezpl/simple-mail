@@ -421,7 +421,18 @@ pub async fn save_to_sent(
                 }
             };
 
-            if let Err(e) = imap_client::append_to_mailbox(&mut session, &sent_folder, raw_message, "(\\Seen)").await {
+            // A provider that files what it submits has the message already.
+            let message_id = mail_parser::MessageParser::default().parse(raw_message).and_then(|m| m.message_id().map(str::to_string));
+            let stored = match message_id {
+                Some(id) if session.select(&sent_folder).await.is_ok() => session
+                    .uid_search(format!("HEADER Message-ID \"{}\"", id.replace('"', "")))
+                    .await
+                    .is_ok_and(|found| !found.is_empty()),
+                _ => false,
+            };
+            if stored {
+                log::info!("Sent message already in '{}'", sent_folder);
+            } else if let Err(e) = imap_client::append_to_mailbox(&mut session, &sent_folder, raw_message, "(\\Seen)").await {
                 log::error!("Failed to save sent message to '{}': {}", sent_folder, e);
             } else {
                 log::info!("Sent message saved to IMAP folder '{}'", sent_folder);

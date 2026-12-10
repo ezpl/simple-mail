@@ -4015,6 +4015,7 @@ fn store_sender_signature(state: tauri::State<'_, AppState>, address: String, ba
 /// clicking Accept/Decline/Tentative in the invitation preview.
 #[tauri::command]
 async fn respond_to_calendar_invite(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     account_id: String,
     email_id: String,
@@ -4028,7 +4029,13 @@ async fn respond_to_calendar_invite(
 
     let event = caldav_client::parse_ical_event_public(&ical, "", "")
         .ok_or("This attachment has no readable calendar event in it.")?;
-    send_rsvp(&state, &account_id, &event, ical_sequence(&ical), partstat, verb).await
+    // The answer joins the invitation's conversation.
+    let invitation_id: String = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.query_row("SELECT COALESCE(message_id, '') FROM emails WHERE id = ?1", rusqlite::params![email_id], |r| r.get(0))
+            .unwrap_or_default()
+    };
+    send_rsvp(&app, &state, &account_id, &event, ical_sequence(&ical), partstat, verb, &invitation_id).await
 }
 
 /// Change the user's answer to a meeting already in the calendar: mail the
@@ -4036,6 +4043,7 @@ async fn respond_to_calendar_invite(
 /// Sends only when called — the confirmation is the user pressing the button.
 #[tauri::command]
 async fn respond_to_calendar_event(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     account_id: String,
     event_id: String,
@@ -4077,7 +4085,7 @@ async fn respond_to_calendar_event(
         resource_url: String::new(),
         etag: String::new(),
     };
-    send_rsvp(&state, &account_id, &parsed, sequence, partstat, verb).await
+    send_rsvp(&app, &state, &account_id, &parsed, sequence, partstat, verb, "").await
 }
 
 fn rsvp_words(response: &str) -> Result<(&'static str, &'static str), String> {
@@ -4091,13 +4099,16 @@ fn rsvp_words(response: &str) -> Result<(&'static str, &'static str), String> {
 
 /// Mail `event`'s organiser an iTIP REPLY with `partstat` from the account's
 /// address. Returns the organiser's address.
+#[allow(clippy::too_many_arguments)]
 async fn send_rsvp(
+    app: &tauri::AppHandle,
     state: &tauri::State<'_, AppState>,
     account_id: &str,
     event: &caldav_client::ParsedEvent,
     sequence: u32,
     partstat: &str,
     verb: &str,
+    in_reply_to: &str,
 ) -> Result<String, String> {
     let email_id = &event.uid;
     let (_organizer_name, organizer_email) = event.organizer.clone()
@@ -4145,13 +4156,24 @@ async fn send_rsvp(
         verb, event.summary.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
     );
 
-    smtp_client::send_invitation_reply(
-        &settings, &reply_email, &reply_name, &organizer_email, &subject, &html_body, &reply_ics,
+    let domain = reply_email.rsplit('@').next().filter(|d| !d.is_empty()).unwrap_or("localhost");
+    let message_id = format!("<{}@{}>", uuid::Uuid::new_v4(), domain);
+    let raw = smtp_client::send_invitation_reply(
+        &settings, &reply_email, &reply_name, &organizer_email, &subject, &html_body, &reply_ics, &message_id, in_reply_to,
     )
     .await
     .map_err(|e| format!("Couldn't send the reply: {:#}", e))?;
 
     log::info!("RSVP [{}]: {} sent", email_id, partstat);
+    // Listed in Sent at once, as any sent message; the server copy follows.
+    let sent = smtp_client::OutboundEmail {
+        to: vec![organizer_email.clone()], cc: Vec::new(), bcc: Vec::new(), subject, body_html: html_body,
+        attachments: Vec::new(), reply_to_email_id: None, in_reply_to: in_reply_to.to_string(), references: in_reply_to.to_string(),
+    };
+    mail_service::list_sent_locally(&state.db, account_id, &reply_name, &reply_email, &message_id, &sent);
+    let _ = tauri::Emitter::emit(app, "mail:local-change", ());
+    let account = account_id.to_string();
+    tauri::async_runtime::spawn(async move { mail_service::save_to_sent(&settings, &account, &raw).await });
     Ok(organizer_email)
 }
 
