@@ -210,7 +210,7 @@ pub fn init_ai_tables(conn: &Connection) -> Result<()> {
     )?;
     // Seed the singleton row if absent (all columns use their defaults).
     conn.execute("INSERT OR IGNORE INTO ai_config (id) VALUES (1)", [])?;
-    Ok(())
+    crate::sorting::init_tables(conn)
 }
 
 /// Load the global config with the API key decrypted into memory.

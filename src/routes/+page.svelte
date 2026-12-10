@@ -46,8 +46,9 @@
     rescheduleOutboxMessage,
     type OutboxEntry,
     getContactLists,
-    addToSenderBlocklist,
-    removeFromSenderBlocklist,
+    recordSenderChoice,
+    undoSenderChoice,
+    type SenderChoiceUndo,
     saveAttachment,
     previewCalendarAttachment,
     filedMeetingRequests,
@@ -179,6 +180,7 @@
   import { initialsOf } from '$lib/initials';
   import { mailView, loadMailView, setConversationOrder, setConversationView, FLAT_FOLDERS } from '$lib/mailView.svelte';
   import { sendDelay, loadSendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
+  import { loadUpdateSettings, installUpdateChecks } from '$lib/updates.svelte';
   import { loadBlockedTypes } from '$lib/blockedTypes.svelte';
   import { loadRemoteImages, applyRemoteImagesSetting } from '$lib/remoteImages.svelte';
   import { openMailWindow, openMailArg, launchMailArg } from '$lib/mailWindow';
@@ -203,7 +205,8 @@
     | { view: 'mail'; action: 'junk';           emailId: string; prevFolder: string }
     | { view: 'mail'; action: 'toggleStar';     emailId: string; prevIsStarred: boolean }
     | { view: 'mail'; action: 'togglePin';      emailId: string; prevIsPinned: boolean }
-    | { view: 'mail'; action: 'toggleFocused';  emailId: string; prevIsFocused: boolean };
+    | { view: 'mail'; action: 'toggleFocused';  emailId: string; prevIsFocused: boolean }
+    | { view: 'mail'; action: 'senderRule';     done: Promise<SenderChoiceUndo> };
 
   type UndoEntry =
     | MailSingleUndo
@@ -590,6 +593,11 @@
         emails = emails.map(e => e.id === entry.emailId ? { ...e, isFocused: entry.prevIsFocused } : e);
         fireToggleFocused(entry.emailId, entry.prevIsFocused);
         break;
+      case 'senderRule': {
+        const accountId = activeAccountId;
+        void entry.done.then((u) => undoSenderChoice(accountId, u)).catch(() => {});
+        break;
+      }
     }
   }
 
@@ -614,6 +622,7 @@
       case 'toggleStar':
       case 'togglePin':
       case 'toggleFocused':
+      case 'senderRule':
         applyMailUndo(entry);
         break;
       case 'batch':
@@ -1181,7 +1190,7 @@
       const loadedLocale = await loadLocale();
       setLocale(loadedLocale ?? detectLocale());
       const [, lastAccountId, lastFolder] = await Promise.all([
-        Promise.all([loadMailView(), loadFolderColours(), loadSendDelay(), loadRemoteImages(), loadBlockedTypes()]),
+        Promise.all([loadMailView(), loadFolderColours(), loadSendDelay(), loadRemoteImages(), loadBlockedTypes(), loadUpdateSettings()]),
         loadSetting('lastAccountId'), loadSetting('lastFolder'),
       ]);
       accounts = loadedAccounts;
@@ -1301,7 +1310,10 @@
     }
   });
 
+  const stopUpdateChecks = installUpdateChecks();
+
   onDestroy(() => {
+    stopUpdateChecks();
     // Best-effort: catch a draft still inside the debounce window on teardown.
     flushPersistDraft();
     if (syncTimerId) clearInterval(syncTimerId);
@@ -1766,7 +1778,7 @@
     void handleSyncAccount(accountId, 'inbox');
   }
 
-  // Every configured login keeps an IMAP IDLE watch on its Inbox; the backend runs one per login.
+  // The backend runs one Inbox IDLE watch per login whose inbox push is on and whose server supports it.
   $effect(() => {
     for (const acct of accounts) {
       if (isAccountFullyConfigured(acct)) void watchInbox(acct.id).catch((e) => console.warn('Inbox watch failed:', e));
@@ -2596,7 +2608,7 @@
   let lastThreadSignature = '';
   let lastThreadKeys = new Map<string, string>();
   let threadKeys = $derived.by(() => {
-    const signature = ownAddresses.join() + threadPool.map((e) => `${e.id} ${e.messageId ?? ''} ${e.inReplyTo ?? ''} ${e.references ?? ''} ${e.threadIndex ?? ''} ${e.subject}`).join('\n');
+    const signature = ownAddresses.join() + threadPool.map((e) => `${e.id} ${e.messageId ?? ''} ${e.inReplyTo ?? ''} ${e.references ?? ''} ${e.threadIndex ?? ''} ${e.replyTo ?? ''} ${e.subject}`).join('\n');
     if (signature !== lastThreadSignature) {
       lastThreadSignature = signature;
       lastThreadKeys = groupThreads(threadPool, ownAddresses);
@@ -2993,8 +3005,9 @@
   let lastMailOp: Promise<unknown> = Promise.resolve();
 
   function deleteMany(targets: Email[], forever = false) {
-    // Mail already in Deleted only ever goes for good, and that is asked first.
-    if (forever || targets.some((e) => e.folder === 'deleted')) {
+    // Mail already in Deleted, or on an account without a Deleted folder, only ever goes for good, and that is asked first.
+    const hasTrash = !activeAccount?.folders.length || activeAccount.folders.some((f) => f.id === 'deleted');
+    if (forever || !hasTrash || targets.some((e) => e.folder === 'deleted')) {
       folderModal = { kind: 'deleteForever', ids: targets.map((e) => e.id) };
       return;
     }
@@ -3006,7 +3019,8 @@
     }));
     lastMailOp = deleteEmails(accountId, targets.map((e) => e.id), false, false).then(() => forgetReminders(targets.map(reminderKey))).catch((err) => {
       targets.forEach((e) => patchEmail(e.id, { folder: e.folder }));
-      syncErrors = [t('messageList.changeFailed', { error: String(err) })];
+      const error = String(err).includes('needs confirmation') ? t('messageList.confirmationNeeded') : String(err);
+      syncErrors = [t('messageList.changeFailed', { error })];
     });
     pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, t('toast.deleted', { count: targets.length }));
     clearBatchSelection();
@@ -3030,17 +3044,18 @@
   }
 
   /** Move messages at once in the list with one batched server call; a refusal puts them back and says why. */
-  function moveMany(targets: Email[], targetFolder: string, action: 'move' | 'archive' | 'junk', toastKey: 'moved' | 'archived' | 'movedToJunk' | 'movedToInbox') {
+  function moveMany(targets: Email[], targetFolder: string, action: 'move' | 'archive' | 'junk', toastKey: 'moved' | 'archived' | 'movedToJunk' | 'movedToInbox', extra: MailSingleUndo[] = []) {
     if (!activeAccountId || targets.length === 0) return;
     const accountId = activeAccountId;
-    const entries: MailSingleUndo[] = targets.map((e) => ({ view: 'mail', action, emailId: e.id, prevFolder: e.folder }));
+    const entries: MailSingleUndo[] = targets.map((e): MailSingleUndo => ({ view: 'mail', action, emailId: e.id, prevFolder: e.folder }));
+    entries.push(...extra);
     selectAfter(targets);
     targets.forEach((e) => patchEmail(e.id, { folder: targetFolder }));
     lastMailOp = moveEmails(accountId, targets.map((e) => e.id), targetFolder).catch((err) => {
       targets.forEach((e) => patchEmail(e.id, { folder: e.folder }));
       syncErrors = [t('messageList.changeFailed', { error: String(err) })];
     });
-    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, entries.length === 1 ? t(`toast.${toastKey}`) : t(`toast.${toastKey}Many`, { count: entries.length }));
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, targets.length === 1 ? t(`toast.${toastKey}`) : t(`toast.${toastKey}Many`, { count: targets.length }));
     clearBatchSelection();
   }
 
@@ -3088,7 +3103,8 @@
 
   let rowMenu = $state<{ x: number; y: number; open: boolean } | null>(null);
   function openMessageWindow(email: Email) {
-    openMailWindow({ kind: 'message', accountId: activeAccountId, email, signature: activeAccount?.signature ?? '', ownAddresses: loginAddresses });
+    const hasTrash = !activeAccount?.folders.length || activeAccount.folders.some((f) => f.id === 'deleted');
+    openMailWindow({ kind: 'message', accountId: activeAccountId, email, signature: activeAccount?.signature ?? '', ownAddresses: loginAddresses, hasTrash });
   }
 
   function handleRowContextMenu(email: Email, ev: MouseEvent) {
@@ -3146,14 +3162,8 @@
     const target: string = anyNonJunk ? 'junk' : 'inbox';
     const toMove = targets.filter((e) => e.folder !== target);
     if (toMove.length === 0) return;
-    toMove.forEach((e) => {
-      if (target === 'junk') {
-        addToSenderBlocklist(activeAccountId, e.from.email, 'block');
-      } else {
-        removeFromSenderBlocklist(activeAccountId, e.from.email);
-      }
-    });
-    moveMany(toMove, target, 'junk', target === 'junk' ? 'movedToJunk' : 'movedToInbox');
+    const rule = senderRuleEntry(toMove, target === 'junk' ? 'junk' : 'not_junk');
+    moveMany(toMove, target, 'junk', target === 'junk' ? 'movedToJunk' : 'movedToInbox', rule);
   }
 
   /** Apply a backend-pushed echo to every view holding the message.
@@ -3311,13 +3321,32 @@
   }
 
   function handleToggleFocused(email: Email) {
-    const members = expandThreads([email]);
-    const newVal = !(email.isFocused ?? true);
+    setFocused(expandThreads([email]), !(email.isFocused ?? true));
+  }
+
+  /** The distinct senders of these messages other than the owner's own addresses, lower-cased. */
+  function otherSenders(list: Email[]): string[] {
+    const own = new Set(loginAddresses.map((a) => a.toLowerCase()));
+    return [...new Set(list.map((e) => e.from.email.toLowerCase()).filter((a) => a && !own.has(a)))];
+  }
+
+  /** An undo entry for the sender rule a choice writes; the rule is written now. */
+  function senderRuleEntry(list: Email[], choice: 'priority' | 'regular' | 'junk' | 'not_junk'): MailSingleUndo[] {
+    const senders = otherSenders(list);
+    if (!activeAccountId || senders.length === 0) return [];
+    const done = recordSenderChoice(activeAccountId, senders, choice).catch(() => [] as SenderChoiceUndo);
+    return [{ view: 'mail', action: 'senderRule', done }];
+  }
+
+  /** Move messages to Priority or Regular by hand, and remember the choice for their senders. */
+  function setFocused(members: Email[], value: boolean) {
+    if (members.length === 0) return;
     const entries: MailSingleUndo[] = members.map((e) => ({ view: 'mail', action: 'toggleFocused', emailId: e.id, prevIsFocused: e.isFocused ?? true }));
+    entries.push(...senderRuleEntry(members, value ? 'priority' : 'regular'));
     pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, t('toast.focusToggled'));
     const ids = new Set(members.map((e) => e.id));
-    emails = emails.map((e) => (ids.has(e.id) ? { ...e, isFocused: newVal } : e));
-    members.forEach((e) => fireToggleFocused(e.id, newVal));
+    emails = emails.map((e) => (ids.has(e.id) ? { ...e, isFocused: value, focusSource: 'manual' } : e));
+    members.forEach((e) => fireToggleFocused(e.id, value));
   }
 
   /** The whole text of HTML, whitespace collapsed. Parsed into an inert
@@ -4044,6 +4073,7 @@
     try {
       const [folders, newId] = await relocateFolder(accountId, id, parent, name);
       applyFolderChange(accountId, folders, id, newId);
+      if (accountId === activeAccountId) folderPaneRef?.folderRenamed(id, newId);
     } catch (err) {
       syncErrors = [t('folders.changeFailed', { name, error: String(err) })];
     }
@@ -4311,7 +4341,7 @@
   let contactsViewRef = $state<{ navigateArrow: (key: string) => void; emailSelected: () => void; meetSelected: () => void; callSelected: () => void; toggleSelectedFavorite: () => void; toggleShowMuted: () => void } | null>(null);
   let calendarViewRef = $state<{ navigateCalList: (key: string) => 'at-top' | 'at-bottom' | 'moved'; navigateMiniCal: (key: string) => void; navigateMainCal: (key: string, shift?: boolean) => void; clearSelection: () => boolean; goToToday: () => void; focusSearchResults: () => void; navigateSearchResults: (key: string) => boolean; toggleFocusedCalListItem: () => boolean; editSearchSelectedEvent: () => void; deleteSearchSelectedEvent: () => void; joinMeeting: () => boolean; hasDetailModal: () => boolean } | null>(null);
   let messageListRef = $state<{ cycleInboxTab: () => boolean; neighbour: (down: boolean) => Email | null; extend: (down: boolean) => Email | null; selectAll: () => void } | null>(null);
-  let folderPaneRef = $state<{ neighbour: (down: boolean) => string | null; startCreate: (parent: string) => void; handleKey: (ev: KeyboardEvent, id: string) => boolean } | null>(null);
+  let folderPaneRef = $state<{ neighbour: (down: boolean) => string | null; startCreate: (parent: string) => void; handleKey: (ev: KeyboardEvent, id: string) => boolean; folderRenamed: (oldId: string, newId: string) => void } | null>(null);
 
   /** A folder's name in the interface language, or its id when the account has no such folder. */
   function folderTitle(folders: Account['folders'] | undefined, id: string): string {
@@ -4457,6 +4487,14 @@
               <span>{t('star.remindMe')}…</span>
             </button>
           {/if}
+          {#if selectedEmail && selectedEmail.folder === 'inbox'}
+            <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = false)} onclick={() => { rowMenu = null; setFocused(expandThreads(getActionTargets()), true); }}>
+              <span>{t('messageList.moveToPriority')}</span>
+            </button>
+            <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = false)} onclick={() => { rowMenu = null; setFocused(expandThreads(getActionTargets()), false); }}>
+              <span>{t('messageList.moveToRegular')}</span>
+            </button>
+          {/if}
           <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = true)} onclick={() => rowMenu && (rowMenu.open = true)}>
             <span>{t('folders.moveTo')}</span><span class="row-menu-shortcut">Ctrl+Shift+M ›</span>
           </button>
@@ -4503,6 +4541,7 @@
                 <!-- svelte-ignore a11y_click_events_have_key_events -->
                 <FolderPane bind:this={folderPaneRef}
                 folders={activeFolders}
+                accountKey={activeAccountId}
                 {activeFolder}
                 onSelectFolder={handleSelectFolder}
                 {unreadCounts}
@@ -4598,7 +4637,7 @@
                   {/if}
                 </div>
               {/if}
-              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} threadKey={selectedEmail ? threadKeys.get(selectedEmail.id) ?? '' : ''} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} onSetSenderPicture={setSenderPicture} onToggleStar={handleToggleStar} onStarMenu={openStarMenu} onReminderDone={removeStar} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} aiDraftEnabled={aiDraftAvailable} aiDraftBusy={aiDraftLoading} onAiDraft={handleReplyBoxAiDraft} /></div>
+              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} onMailto={(href) => openMailWindow({ kind: 'compose', accountId: activeAccountId, mode: 'new', mailto: href, signature: activeAccount?.signature ?? '' })} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} threadKey={selectedEmail ? threadKeys.get(selectedEmail.id) ?? '' : ''} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} onSetSenderPicture={setSenderPicture} onToggleStar={handleToggleStar} onStarMenu={openStarMenu} onReminderDone={removeStar} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} aiDraftEnabled={aiDraftAvailable} aiDraftBusy={aiDraftLoading} onAiDraft={handleReplyBoxAiDraft} /></div>
             </div>
           {/if}
         {:else if activeNav === 'calendar'}

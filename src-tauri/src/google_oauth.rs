@@ -1,6 +1,7 @@
 //! Sign-in with Google (OAuth 2.0 for installed apps: browser, loopback redirect, PKCE).
 //! The refresh token is stored in the password fields behind TOKEN_PREFIX, encrypted like a password.
-//! Client ID and secret: ~/.cortexist/mail/google-oauth-client.json, keys clientId and clientSecret.
+//! Client ID and secret: ~/.cortexist/mail/google-oauth-client.json (keys clientId and clientSecret) when
+//! present, else the registration compiled in at build time.
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;
@@ -36,8 +37,23 @@ pub(crate) fn client_config_path() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(home).join(".cortexist").join("mail").join("google-oauth-client.json"))
 }
 
+/// The registration compiled into this build, from GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET at build time.
+fn built_in_client() -> Option<ClientConfig> {
+    let id = option_env!("GOOGLE_OAUTH_CLIENT_ID").unwrap_or("").trim();
+    if id.is_empty() {
+        return None;
+    }
+    Some(ClientConfig { client_id: id.to_string(), client_secret: option_env!("GOOGLE_OAUTH_CLIENT_SECRET").unwrap_or("").trim().to_string() })
+}
+
+/// The data-folder file when present, else the built-in registration.
 fn client_config() -> Result<ClientConfig> {
     let path = client_config_path().ok_or_else(|| anyhow!("No home folder to read the Google client from"))?;
+    if !path.exists() {
+        if let Some(cfg) = built_in_client() {
+            return Ok(cfg);
+        }
+    }
     let text = std::fs::read_to_string(&path)
         .with_context(|| format!("Sign-in with Google is not set up: {} is missing", path.display()))?;
     let cfg: ClientConfig = serde_json::from_str(&text)

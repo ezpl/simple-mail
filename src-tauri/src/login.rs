@@ -580,6 +580,8 @@ mod tests {
             smtp_security: "tls".into(),
             sync_interval_minutes: 5,
             folder_roles: Default::default(),
+            inbox_push: true,
+            idle_supported: false,
         }
     }
 

@@ -347,6 +347,11 @@ pub async fn detect_gmail(session: &mut ImapSession) -> bool {
     }
 }
 
+/// Whether the server advertises IDLE (RFC 2177); false when the capabilities cannot be read.
+pub async fn detect_idle(session: &mut ImapSession) -> bool {
+    session.capabilities().await.is_ok_and(|caps| caps.has_str("IDLE"))
+}
+
 /// Map IMAP folder name to our local folder id.
 /// Handles common IMAP folder names, special-use attributes, and
 /// hierarchical names like "INBOX.Sent" or "INBOX/Drafts".
@@ -1484,6 +1489,8 @@ mod tests {
             smtp_security: String::new(),
             sync_interval_minutes: 5,
             folder_roles: Default::default(),
+            inbox_push: true,
+            idle_supported: false,
         };
 
         let started = std::time::Instant::now();

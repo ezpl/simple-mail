@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { initialsOf } from '$lib/initials';
 
   // ── Blocked file types ──
@@ -14,12 +14,15 @@
     newBlockedType = '';
   }
   import { getVersion } from '@tauri-apps/api/app';
+  import appLogo from '../../../src-tauri/icons/128x128.png';
   import type { Account, MailServerSettings, CalDavSettings, CardDavSettings, Theme, AiConfigInput, AccountAiFeatures } from '$lib/types';
   import { standardFolderChoices, setStandardFolder, type StandardFolderChoices } from '$lib/data/dataService';
+  import { getAiOverview, listSenderRules, removeSenderRule, type AiOverview, type SenderRule } from '$lib/data/dataService';
   import { discoverMailSettings, testImapConnection, testSmtpConnection, listCalDavCalendars, discoverDavServices, setCalDavCalendarChoice, type ServerCalendar, googleSignInAvailable, googleSignIn, GOOGLE_TOKEN_PREFIX, userDisplayName } from '$lib/data/dataService';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { mailView, setThreaded, setConversationOrder, type ConversationOrder } from '$lib/mailView.svelte';
   import { sendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
+  import { updates, setCheckForUpdates, setInstallAutomatically, checkForUpdateNow } from '$lib/updates.svelte';
   import { remoteImages, forgetSender, forgetDomain } from '$lib/remoteImages.svelte';
   import { blockedTypes, setBlockedTypes, restoreBlockedTypes } from '$lib/blockedTypes.svelte';
   import CollapsibleSection from './CollapsibleSection.svelte';
@@ -186,7 +189,7 @@
     try {
       await setStandardFolder(accountId, role, (value as string) || null);
     } catch (e) {
-      accountFormError = t('settings.saveFailed', { error: e instanceof Error ? e.message : String(e) });
+      saveFailure(e, false);
     }
     await loadFolderChoices(accountId);
     onFoldersChanged?.(accountId);
@@ -268,6 +271,7 @@
     cardDavPassword: '',
     signature: '',
     syncIntervalMinutes: 5,
+    inboxPush: true,
     avatarUrl: '',
   });
 
@@ -517,13 +521,57 @@
     }
   }
 
+  // Gmail (or Google-hosted mail) with a registration in this build: Sign in with Google leads and the
+  // password fields wait behind "Use an app password instead".
+  let gmailForm = $derived(/(^|\.)gmail\.com$/i.test(accountForm.incomingServer.trim()));
+  let appPasswordChosen = $state(false);
+  let googleFirst = $derived(gmailForm && googleAvailable && !appPasswordChosen && !accountForm.incomingPassword);
+  // Another account, or a new one, starts with Google first again.
+  $effect(() => {
+    void selectedAccountId; void showAddForm;
+    appPasswordChosen = false;
+  });
+
   function useAppPasswordInstead() {
+    appPasswordChosen = true;
     accountForm.incomingPassword = '';
     accountForm.smtpPassword = '';
     if (googleImportCalendars) setGoogleImport('calendars', false);
     if (googleImportContacts) setGoogleImport('contacts', false);
   }
   let accountFormError = $state('');
+  /** The server's own words behind a failed save, shown under Details. */
+  let accountFormDetail = $state('');
+
+  // The page's outcome notices, shown in one banner above the scrolling content.
+  let pageNotice = $derived.by((): { kind: 'error' | 'notice' | 'status'; message: string; detail: string } | null => {
+    if (checkingServers) return { kind: 'status', message: t('settings.checkingServers'), detail: '' };
+    if (accountFormError) return { kind: 'error', message: accountFormError, detail: accountFormDetail };
+    const error = aiSaveError || syncError || storageError || davError || agentError || googleError;
+    if (error) return { kind: 'error', message: error, detail: '' };
+    return syncNote ? { kind: 'notice', message: syncNote, detail: '' } : null;
+  });
+
+  function clearPageNotices() {
+    accountFormError = ''; accountFormDetail = '';
+    aiSaveError = null; syncError = ''; syncNote = ''; storageError = ''; davError = ''; agentError = null; googleError = '';
+  }
+
+  // Another page shown: its predecessor's notices go.
+  $effect(() => {
+    void selectedTab; void selectedAccountId; void showAddForm;
+    untrack(clearPageNotices);
+  });
+
+  /** A failed server check as one plain sentence; the server's text goes to Details. */
+  function saveFailure(e: unknown, checkingLogin: boolean) {
+    const detail = e instanceof Error ? e.message : String(e);
+    accountFormDetail = detail;
+    accountFormError = !checkingLogin ? t('settings.saveFailedPlain')
+      : /auth|login|password|credential|\b53[45]\b|username/i.test(detail) ? t('settings.serverRejectedLogin')
+      : /time.?out|timed out|dns|resolve|lookup|refused|unreachable|no route|host/i.test(detail) ? t('settings.serverUnreachable')
+      : t('settings.saveFailedPlain');
+  }
   let autodiscoverTimer: ReturnType<typeof setTimeout> | null = null;
   let autodiscoverNonce = 0;
   let editPhotoInput = $state<HTMLInputElement | undefined>();
@@ -599,6 +647,8 @@
   }
 
   let selectedAccount = $derived(accounts.find(a => a.id === selectedAccountId) ?? null);
+  // Unknown until the account's first sync reads the server's capabilities.
+  let idleSupported = $derived(!showAddForm && !!selectedAccount?.serverSettings?.idleSupported);
 
   function selectAccount(account: Account) {
     selectedAccountId = account.id;
@@ -646,6 +696,7 @@
       smtpPassword: ss?.smtpPassword ?? '',
       smtpSecurity: ss?.smtpSecurity ?? 'tls',
       syncIntervalMinutes: ss?.syncIntervalMinutes ?? 5,
+      inboxPush: ss?.inboxPush ?? true,
       calDavUrl: account?.calDavSettings?.url ?? '',
       calDavUsername: account?.calDavSettings?.username ?? '',
       calDavPassword: account?.calDavSettings?.password ?? '',
@@ -690,6 +741,7 @@
     const adding = showAddForm;
     const existing = adding ? null : selectedAccount;
     if (!adding && !existing) return;
+    accountFormDetail = '';
     if (requireAccount && !hasRequiredAccountDetails()) {
       accountFormError = t('settings.completeSettings');
       return;
@@ -724,6 +776,7 @@
       smtpPassword: accountForm.smtpPassword,
       smtpSecurity: accountForm.smtpSecurity,
       syncIntervalMinutes: accountForm.syncIntervalMinutes,
+      inboxPush: accountForm.inboxPush,
     };
     // A server switched off is stored empty, so its old settings stop syncing.
     const cleared = () => ({ url: '', username: '', password: '' });
@@ -755,14 +808,27 @@
     // signature does not wait on the network.
     const saved = existing?.serverSettings;
     const serverChanged = !saved || (Object.keys(serverSettings) as (keyof MailServerSettings)[])
-      .some((k) => k !== 'syncIntervalMinutes' && saved[k] !== serverSettings[k]);
+      .some((k) => k !== 'syncIntervalMinutes' && k !== 'inboxPush' && saved[k] !== serverSettings[k]);
     if (serverChanged) {
+      // An empty sign-in field is named before any connection is tried.
+      const imap = serverSettings.protocol === 'imap' && !!serverSettings.incomingServer.trim();
+      const smtp = !!serverSettings.smtpServer.trim();
+      const empty = [
+        [imap && !serverSettings.incomingUsername.trim(), t('settings.incomingMailServer'), t('settings.username')],
+        [imap && !serverSettings.incomingPassword, t('settings.incomingMailServer'), t('settings.password')],
+        [smtp && !serverSettings.smtpUsername.trim(), t('settings.smtpServer'), t('settings.username')],
+        [smtp && !serverSettings.smtpPassword, t('settings.smtpServer'), t('settings.password')],
+      ].find(([missing]) => missing);
+      if (empty) {
+        accountFormError = t('settings.fieldEmpty', { server: String(empty[1]), field: String(empty[2]) });
+        return;
+      }
       checkingServers = true;
       try {
-        if (serverSettings.protocol === 'imap' && serverSettings.incomingServer.trim()) await testImapConnection(serverSettings);
-        if (serverSettings.smtpServer.trim()) await testSmtpConnection(serverSettings);
+        if (imap) await testImapConnection(serverSettings);
+        if (smtp) await testSmtpConnection(serverSettings);
       } catch (e) {
-        if (stillShown()) accountFormError = t('settings.saveFailed', { error: e instanceof Error ? e.message : String(e) });
+        if (stillShown()) saveFailure(e, true);
         return;
       } finally {
         checkingServers = false;
@@ -777,7 +843,7 @@
           initials: fields.initials.trim() || initialsOf(fields.name),
         });
       } catch (e) {
-        accountFormError = t('settings.saveFailed', { error: e instanceof Error ? e.message : String(e) });
+        saveFailure(e, false);
         return;
       }
       // The form stays as typed: it now belongs to the created account.
@@ -792,9 +858,7 @@
       // Storing credentials can be refused outright (no OS secret store to hold
       // the encryption key). Reporting success here would leave the user
       // re-entering a server that never persisted.
-      if (stillShown()) accountFormError = t('settings.saveFailed', {
-        error: e instanceof Error ? e.message : String(e),
-      });
+      if (stillShown()) saveFailure(e, false);
       return;
     }
     if (calendarChoice?.length) {
@@ -820,6 +884,7 @@
   }
 
   function openAddForm() {
+    selectedTab = 'accounts';
     selectedAccountId = null;
     showAddForm = true;
     loadForm(null);
@@ -1231,8 +1296,8 @@
     if (!requireAccount) items.push({ kind: 'tab', tab: 'general' }, { kind: 'tab', tab: 'mail' }, { kind: 'tab', tab: 'calendar' }, { kind: 'tab', tab: 'localisation' });
     for (const a of accounts) items.push({ kind: 'account', accountId: a.id });
     items.push({ kind: 'add-account' });
-    if (!requireAccount) items.push({ kind: 'tab', tab: 'sync-server' });
     if (!requireAccount) items.push({ kind: 'tab', tab: 'ai' });
+    if (!requireAccount) items.push({ kind: 'tab', tab: 'sync-server' });
     return items;
   });
 
@@ -1510,6 +1575,48 @@
   let aiFeaturesByAccount = $state<Record<string, AccountAiFeatures>>({});
   let aiFeatureBusy = $state<string | null>(null);
 
+  // ── Sorting overview and sender rules, read afresh each time the AI page opens ──
+  let aiOverview = $state<AiOverview>({ status: null, recent: [] });
+  let senderRules = $state<SenderRule[]>([]);
+  $effect(() => {
+    if (selectedTab !== 'ai') return;
+    getAiOverview().then((o) => { aiOverview = o; }).catch(() => {});
+    listSenderRules().then((r) => { senderRules = r; }).catch(() => {});
+  });
+  async function dropSenderRule(id: string) {
+    try {
+      await removeSenderRule(id);
+      senderRules = senderRules.filter((r) => r.id !== id);
+    } catch (e) {
+      aiSaveError = String(e);
+    }
+  }
+  function ruleText(r: SenderRule): string {
+    return [
+      r.priority === 'priority' ? t('settings.ruleAlwaysPriority') : r.priority === 'regular' ? t('settings.ruleAlwaysRegular') : '',
+      r.junk === 'junk' ? t('settings.ruleAlwaysJunk') : r.junk === 'not_junk' ? t('settings.ruleNeverJunk') : '',
+    ].filter(Boolean).join(' · ');
+  }
+  function actionText(action: string): string {
+    switch (action) {
+      case 'junk': return t('settings.aiActionJunk');
+      case 'priority': return t('settings.aiActionPriority');
+      case 'regular': return t('settings.aiActionRegular');
+      default: return t('settings.aiActionNone');
+    }
+  }
+  function sourceText(source: string, folder: string): string {
+    if (folder !== 'inbox') return folder === 'junk' ? t('settings.aiActionJunk') : '';
+    switch (source) {
+      case 'manual': return t('sorting.byHand');
+      case 'sender_priority': case 'sender_regular': return t('settings.aiSourceSender');
+      case 'ai_priority': case 'ai_regular': return t('settings.aiSourceAi');
+      case '': return '';
+      default: return t('settings.aiSourceRule');
+    }
+  }
+  const whenText = (iso: string) => (iso ? new Date(iso).toLocaleString() : '');
+
   // Feature flags for the account currently open in the Accounts tab.
   let selectedAccountAiFeatures = $derived<AccountAiFeatures>(
     (selectedAccountId ? aiFeaturesByAccount[selectedAccountId] : undefined)
@@ -1703,6 +1810,14 @@
   }
 
   let appVersion = $state('');
+  let updateChecking = $state(false);
+  let updateOutcome = $state('');
+
+  async function handleCheckForUpdate() {
+    updateChecking = true;
+    updateOutcome = await checkForUpdateNow();
+    updateChecking = false;
+  }
 
   onMount(() => {
     getVersion().then(v => { appVersion = v; }).catch(err => {
@@ -1738,8 +1853,29 @@
   let syncBusy = $state(false);
   let syncError = $state('');
   let syncNote = $state('');
-  let syncNew = $state({ name: '', passphrase: '', repeat: '', accountIds: [] as string[], carrier: '' });
+  let syncNew = $state({ name: '', passphrase: '', accountIds: [] as string[], carrier: '' });
   let syncOpenPass = $state('');
+  /** The open dialogue for creating or joining a profile; null when none is open. */
+  let syncDialog = $state<'create' | 'join' | null>(null);
+  let showSyncPass = $state(false);
+  /** Profiles whose identifier is shown. */
+  let shownSyncIds = $state<string[]>([]);
+
+  function openSyncDialog(kind: 'create' | 'join') {
+    syncError = '';
+    syncNote = '';
+    showSyncPass = false;
+    syncDialog = kind;
+  }
+
+  async function copySyncText(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      syncNote = t('settingsSync.copied');
+    } catch (e) {
+      syncError = String(e);
+    }
+  }
   let syncLookIn = $state('');
   const syncFree = $derived(accounts.filter((a) => !syncProfiles.some((p) => p.accountIds.includes(a.id))));
   const syncFileFilter = $derived([{ name: t('settingsSync.fileType'), extensions: ['smsync'] }]);
@@ -1753,7 +1889,7 @@
   }
 
   function syncStatus(p: SyncProfile): string {
-    if (p.lastError) return p.lastError;
+    if (p.lastError) return t('settingsSync.failed', { error: p.lastError.split('\n')[0] });
     if (!p.carrierAccountId) return t('settingsSync.autoOff');
     if (!p.lastSync) return t('settingsSync.neverSynced');
     const at = new Date(p.lastSync.replace(' ', 'T') + 'Z');
@@ -1777,11 +1913,11 @@
   function handleCreateSyncProfile() {
     if (!syncNew.name.trim()) { syncError = t('settingsSync.nameMissing'); return; }
     if (!syncNew.passphrase) { syncError = t('settingsSync.passphraseMissing'); return; }
-    if (syncNew.passphrase !== syncNew.repeat) { syncError = t('settingsSync.passphraseMismatch'); return; }
     if (syncNew.accountIds.length === 0) { syncError = t('settingsSync.accountsMissing'); return; }
     void syncAction(async () => {
       await createSyncProfile(syncNew.name.trim(),syncNew.passphrase, syncNew.accountIds, syncNew.carrier);
-      syncNew = { name: '', passphrase: '', repeat: '', accountIds: [], carrier: '' };
+      syncNew = { name: '', passphrase: '', accountIds: [], carrier: '' };
+      syncDialog = null;
       await runSettingsSync();
     });
   }
@@ -1819,6 +1955,17 @@
   // the backdrop; only a press that starts there closes the dialogue.
   let backdropPressed = false;
 </script>
+
+          {#snippet eyeIcon(shown: boolean)}
+            {#if shown}
+              <svg width="16" height="16" viewBox="0 0 24 24"><path fill="currentColor" d="m9.343 18.782l-1.932-.518l.787-2.939a11 11 0 0 1-3.237-1.872l-2.153 2.154l-1.414-1.414l2.153-2.154a10.96 10.96 0 0 1-2.371-5.07l1.968-.359a9.002 9.002 0 0 0 17.713 0l1.968.358a10.96 10.96 0 0 1-2.372 5.071l2.154 2.154l-1.414 1.414l-2.154-2.154a11 11 0 0 1-3.237 1.872l.788 2.94l-1.932.517l-.788-2.94a11 11 0 0 1-3.74 0z"/></svg>
+            {:else}
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle cx="12" cy="12" r="3" /></svg>
+            {/if}
+          {/snippet}
+          {#snippet copyIcon()}
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
+          {/snippet}
 
 <div class="settings-overlay" onmousedown={(e) => { backdropPressed = e.target === e.currentTarget; }} onclick={(e) => { if (backdropPressed && e.target === e.currentTarget) onClose(); }} role="presentation">
   <div class="settings-panel" bind:this={settingsPanelEl} onclick={(e) => e.stopPropagation()} onkeydown={handleSettingsKeydown} role="dialog" tabindex="-1">
@@ -1951,19 +2098,6 @@
       {#if !requireAccount}
         <button
           class="settings-nav-item"
-          class:selected={selectedTab === 'sync-server'}
-          tabindex="-1"
-          onclick={() => { selectedTab = 'sync-server'; }}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24">
-            <path fill="currentColor" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2m-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39"/>
-          </svg>
-          {t('settings.localSync')}
-        </button>
-      {/if}
-      {#if !requireAccount}
-        <button
-          class="settings-nav-item"
           class:selected={selectedTab === 'ai'}
           tabindex="-1"
           onclick={() => { selectedTab = 'ai'; }}
@@ -1986,6 +2120,25 @@
           </svg>
           {t('settingsSync.title')}
         </button>
+      {/if}
+      {#if !requireAccount}
+        <button
+          class="settings-nav-item"
+          class:selected={selectedTab === 'sync-server'}
+          tabindex="-1"
+          onclick={() => { selectedTab = 'sync-server'; }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24">
+            <path fill="currentColor" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2m-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39"/>
+          </svg>
+          {t('settings.localSyncServer')}
+        </button>
+      {/if}
+      {#if appVersion}
+        <div class="settings-nav-footer">
+          <img src={appLogo} alt="" width="20" height="20" />
+          <span>{t('settings.version')} {appVersion}</span>
+        </div>
       {/if}
     </nav>
 
@@ -2086,6 +2239,18 @@
           </button>
         </div>
       </div>
+
+      {#if pageNotice}
+        <div class="settings-banner" class:notice={pageNotice.kind !== 'error'} role={pageNotice.kind === 'error' ? 'alert' : 'status'}>
+          <p>{pageNotice.message}</p>
+          {#if pageNotice.detail}
+            <details class="settings-banner-details"><summary>{t('settings.details')}</summary><p>{pageNotice.detail}</p></details>
+          {/if}
+          {#if pageNotice.kind !== 'status'}
+            <button class="settings-banner-dismiss" aria-label={t('common.close')} title={t('common.close')} onclick={clearPageNotices}>✕</button>
+          {/if}
+        </div>
+      {/if}
 
       <div class="settings-content-body">
         {#snippet regionalRow(key: 'dateFormat' | 'hour12' | 'firstDay' | 'firstWeek', label: string)}
@@ -2194,9 +2359,32 @@
             </div>
           </section>
 
-          {#if appVersion}
-            <p class="app-version">{t('settings.version')} {appVersion}</p>
-          {/if}
+          <section class="settings-section">
+            <h4 class="section-title">{t('updates.title')}</h4>
+            <div class="detail-form">
+              <div class="form-row toggle-row">
+                <button type="button" class="toggle-switch" class:on={updates.check} aria-pressed={updates.check}
+                  aria-label={t('updates.check')} onclick={() => setCheckForUpdates(!updates.check)}>
+                  <span class="toggle-knob"></span>
+                </button>
+                <span class="form-label toggle-label">{t('updates.check')}</span>
+              </div>
+              <div class="form-row toggle-row">
+                <button type="button" class="toggle-switch" class:on={updates.auto} aria-pressed={updates.auto}
+                  aria-label={t('updates.installAutomatically')} disabled={!updates.check}
+                  onclick={() => setInstallAutomatically(!updates.auto)}>
+                  <span class="toggle-knob"></span>
+                </button>
+                <span class="form-label toggle-label">{t('updates.installAutomatically')}</span>
+              </div>
+              <div class="form-row toggle-row">
+                <button class="btn btn-secondary btn-sm" disabled={updateChecking} onclick={handleCheckForUpdate}>
+                  {updateChecking ? t('updates.checking') : t('updates.checkNow')}
+                </button>
+                {#if updateOutcome}<span class="form-label">{updateOutcome}</span>{/if}
+              </div>
+            </div>
+          </section>
           </div>
 
         {:else if selectedTab === 'mail'}
@@ -2383,9 +2571,6 @@
                       max: formatBytes(info.maxQuotaBytes),
                     })}
                   </div>
-                  {#if storageError}
-                    <div class="autodiscover-note error">{storageError}</div>
-                  {/if}
                   <div class="storage-actions">
                     <button class="btn btn-primary" onclick={saveStorageQuota}>{t('settings.storageSave')}</button>
                     <button class="btn" onclick={cancelEditStorage}>{t('settings.storageCancel')}</button>
@@ -2480,10 +2665,6 @@
                   <input autocomplete="off" class="form-input" type="text" bind:value={davBindAddr} placeholder="127.0.0.1:5232" />
                 </label>
               {/if}
-
-              {#if davError}
-                <div class="autodiscover-note error">{davError}</div>
-              {/if}
             </div>
           </section>
 
@@ -2554,6 +2735,7 @@
                 <p class="dav-no-users">{t('settingsSync.noProfiles')}</p>
               {/if}
               {#each syncProfiles as p (p.id)}
+                {@const idShown = shownSyncIds.includes(p.id)}
                 <div class="sync-profile">
                   <div class="dav-user-row">
                     <span class="dav-user-email">{p.name}</span>
@@ -2562,6 +2744,18 @@
                     <button class="btn btn-danger btn-sm" disabled={syncBusy} onclick={() => syncAction(() => forgetSyncProfile(p.id))}>{t('settingsSync.forget')}</button>
                   </div>
                   <span class="dav-description">{accounts.filter((a) => p.accountIds.includes(a.id)).map((a) => a.email).join(', ')}</span>
+                  <label class="form-row">
+                    <span class="form-label">{t('settingsSync.identifier')}</span>
+                    <div class="password-wrapper">
+                      <input autocomplete="off" class="form-input password-input two-buttons" readonly type={idShown ? 'text' : 'password'} value={p.id} />
+                      <button class="password-toggle password-copy" type="button" onclick={() => copySyncText(p.id)}
+                        aria-label={t('settingsSync.copyIdentifier')} data-tooltip={t('settingsSync.copyIdentifier')} data-tooltip-position="bottom">{@render copyIcon()}</button>
+                      <button class="password-toggle" type="button"
+                        onclick={() => shownSyncIds = idShown ? shownSyncIds.filter((x) => x !== p.id) : [...shownSyncIds, p.id]}
+                        aria-label={idShown ? t('settingsSync.hideIdentifier') : t('settingsSync.showIdentifier')}
+                        data-tooltip={idShown ? t('settingsSync.hideIdentifier') : t('settingsSync.showIdentifier')} data-tooltip-position="bottom">{@render eyeIcon(idShown)}</button>
+                    </div>
+                  </label>
                   <label class="form-row">
                     <span class="form-label">{t('settingsSync.carrier')}</span>
                     <div class="form-select">
@@ -2584,21 +2778,38 @@
             </div>
           </section>
 
-          <section class="settings-section">
-            <h4 class="section-title">{t('settingsSync.newProfile')}</h4>
+          <div class="form-row-inline">
+            <button class="btn btn-primary btn-sm" disabled={syncBusy} onclick={() => openSyncDialog('create')}>{t('settingsSync.newProfile')}</button>
+            <button class="btn btn-secondary btn-sm" disabled={syncBusy} onclick={() => openSyncDialog('join')}>{t('settingsSync.open')}</button>
+          </div>
+
+          {#snippet syncPassField(label: string, value: string, oninput: (v: string) => void)}
+            <label class="form-row">
+              <span class="form-label">{label}</span>
+              <div class="password-wrapper">
+                <input autocomplete="off" class="form-input password-input two-buttons" type={showSyncPass ? 'text' : 'password'} {value}
+                  oninput={(e) => oninput((e.currentTarget as HTMLInputElement).value)} />
+                <button class="password-toggle password-copy" type="button" disabled={!value} onclick={() => copySyncText(value)}
+                  aria-label={t('settingsSync.copyPassphrase')} data-tooltip={t('settingsSync.copyPassphrase')} data-tooltip-position="bottom">{@render copyIcon()}</button>
+                <button class="password-toggle" type="button" onclick={() => showSyncPass = !showSyncPass}
+                  aria-label={showSyncPass ? t('settingsSync.hidePassphrase') : t('settingsSync.showPassphrase')}
+                  data-tooltip={showSyncPass ? t('settingsSync.hidePassphrase') : t('settingsSync.showPassphrase')} data-tooltip-position="bottom">{@render eyeIcon(showSyncPass)}</button>
+              </div>
+            </label>
+          {/snippet}
+
+          {#if syncDialog}
+          <div class="sync-dialog-overlay" role="presentation" onclick={(e) => { if (e.target === e.currentTarget && !syncBusy) syncDialog = null; }}>
+          <div class="sync-dialog" role="dialog" aria-modal="true" aria-label={syncDialog === 'create' ? t('settingsSync.newProfile') : t('settingsSync.open')} tabindex="-1"
+            onkeydown={(e) => { if (e.key === 'Escape' && !syncBusy) { e.stopPropagation(); syncDialog = null; } }}>
+            <h4 class="section-title">{syncDialog === 'create' ? t('settingsSync.newProfile') : t('settingsSync.open')}</h4>
+            {#if syncDialog === 'create'}
             <div class="detail-form">
               <label class="form-row">
                 <span class="form-label">{t('settingsSync.name')}</span>
                 <input autocomplete="off" class="form-input" type="text" bind:value={syncNew.name} />
               </label>
-              <label class="form-row">
-                <span class="form-label">{t('settingsSync.passphrase')}</span>
-                <input autocomplete="new-password" class="form-input" type="password" bind:value={syncNew.passphrase} />
-              </label>
-              <label class="form-row">
-                <span class="form-label">{t('settingsSync.passphraseRepeat')}</span>
-                <input autocomplete="new-password" class="form-input" type="password" bind:value={syncNew.repeat} />
-              </label>
+              {@render syncPassField(t('settingsSync.passphrase'), syncNew.passphrase, (v) => syncNew.passphrase = v)}
               <p class="dav-description">{t('settingsSync.passphraseHint')}</p>
               <span class="form-label">{t('settingsSync.accounts')}</span>
               {#each syncFree as a (a.id)}
@@ -2621,21 +2832,17 @@
                   <Select bind:value={syncNew.carrier} options={syncCarrierOptions(syncNew.accountIds)} />
                 </div>
               </label>
-              <div>
+              <div class="form-row-inline">
                 <button class="btn btn-primary btn-sm" onclick={handleCreateSyncProfile}
                   disabled={syncBusy}>{t('settingsSync.create')}</button>
+                <button class="btn btn-secondary btn-sm" disabled={syncBusy} onclick={() => syncDialog = null}>{t('common.cancel')}</button>
               </div>
             </div>
-          </section>
-
-          <section class="settings-section">
-            <h4 class="section-title">{t('settingsSync.open')}</h4>
+            {:else}
             <p class="dav-description">{t('settingsSync.openHint')}</p>
             <div class="detail-form">
-              <label class="form-row">
-                <span class="form-label">{t('settingsSync.passphrase')}</span>
-                <input autocomplete="off" class="form-input" type="password" bind:value={syncOpenPass} />
-              </label>
+              {@render syncPassField(t('settingsSync.passphrase'), syncOpenPass, (v) => syncOpenPass = v)}
+              <p class="dav-description">{t('settingsSync.passphraseHint')}</p>
               <label class="form-row">
                 <span class="form-label">{t('settingsSync.lookIn')}</span>
                 <div class="form-select">
@@ -2645,12 +2852,16 @@
               <div class="form-row-inline">
                 <button class="btn btn-primary btn-sm" disabled={syncBusy || !syncOpenPass || !syncLookIn} onclick={handleDiscoverSyncProfiles}>{t('settingsSync.look')}</button>
                 <button class="btn btn-secondary btn-sm" disabled={syncBusy} onclick={handleImportSyncFile}>{t('settingsSync.importFile')}</button>
+                <button class="btn btn-secondary btn-sm" disabled={syncBusy} onclick={() => syncDialog = null}>{t('common.cancel')}</button>
               </div>
             </div>
-          </section>
+            {/if}
+            {#if syncBusy}<div class="autodiscover-note">{t('settingsSync.working')}</div>{/if}
+          </div>
+          </div>
+          {:else}
           {#if syncBusy}<div class="autodiscover-note">{t('settingsSync.working')}</div>{/if}
-          {#if syncNote}<div class="autodiscover-note">{syncNote}</div>{/if}
-          {#if syncError}<div class="autodiscover-note error" role="alert">{syncError}</div>{/if}
+          {/if}
 
         {:else if selectedTab === 'ai'}
           <!-- ── AI / Agent ── -->
@@ -2761,7 +2972,6 @@
               </div>
 
               <p class="dav-description" style="margin-top:8px"><strong>{t('settings.aiPrivacyLabel')}</strong> {t('settings.aiPrivacyBody')}</p>
-              {#if aiSaveError}<div class="autodiscover-note error">{aiSaveError}</div>{/if}
               <div class="form-actions">
                 <button class="btn btn-primary btn-sm" onclick={saveAiConfig} disabled={aiSaving}>{aiSaving ? t('settings.aiSaving') : t('settings.aiSave')}</button>
               </div>
@@ -2786,7 +2996,6 @@
               {:else}
                 <p class="dav-description">{t('settings.agentStopped')}</p>
               {/if}
-              {#if agentError}<div class="autodiscover-note error">{agentError}</div>{/if}
 
               <h4 class="section-title" style="margin-top:18px">{t('settings.agentKeys')}</h4>
               <p class="dav-description">{t('settings.agentKeysDesc')}</p>
@@ -2822,6 +3031,52 @@
               {/if}
               <p class="dav-description" style="margin-top:8px">{t('settings.agentAccessNote')}</p>
             </div>
+          </section>
+
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.aiOverview')}</h4>
+            {#if aiOverview.status}
+              {@const s = aiOverview.status}
+              <p class="dav-description">{t('settings.aiLastRun', { time: whenText(s.ranAt), judged: s.judged, failed: s.failed })}</p>
+              {#if s.lastError}
+                <p class="dav-description">{t('settings.aiLastError', { time: whenText(s.lastErrorAt), error: s.lastError })}</p>
+              {/if}
+            {:else}
+              <p class="dav-description">{t('settings.aiNoRunYet')}</p>
+            {/if}
+            <h4 class="section-title" style="margin-top:18px">{t('settings.aiRecentDecisions')}</h4>
+            {#if aiOverview.recent.length === 0}
+              <p class="dav-description">{t('settings.aiNoDecisions')}</p>
+            {:else}
+              <div class="ai-recent">
+                {#each aiOverview.recent as d, i (i)}
+                  <div class="ai-recent-row">
+                    <span class="ai-recent-time">{whenText(d.classifiedAt)}</span>
+                    <span class="ai-recent-sender">{d.sender}</span>
+                    <span class="ai-recent-subject">{d.subject}</span>
+                    <span>{actionText(d.action)}</span>
+                    <span class="ai-recent-source">{sourceText(d.source, d.folder)}</span>
+                    <span class="ai-recent-source">{d.model}</span>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </section>
+
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.senderRules')}</h4>
+            {#if senderRules.length === 0}
+              <p class="dav-description">{t('settings.senderRulesNone')}</p>
+            {:else}
+              {#each senderRules as r (r.id)}
+                <div class="ai-recent-row">
+                  <span class="ai-recent-sender">{r.sender}</span>
+                  <span class="ai-recent-subject">{ruleText(r)}</span>
+                  <span class="ai-recent-source">{r.accountEmail}</span>
+                  <button class="btn btn-secondary btn-sm" onclick={() => dropSenderRule(r.id)}>{t('common.remove')}</button>
+                </div>
+              {/each}
+            {/if}
           </section>
 
         {:else if selectedAccount || showAddForm}
@@ -2965,6 +3220,72 @@
             </div>
           </section>
 
+          {#if folderChoices && selectedAccount && accountForm.protocol === 'imap'}
+            {@const accountId = selectedAccount.id}
+            <section class="settings-section">
+              <h4 class="section-title">{t('settings.standardFolders')}</h4>
+              <div class="detail-form">
+                {#each STANDARD_ROLES as role (role)}
+                  <label class="form-row">
+                    <span class="form-label">{t(`folders.${role}`)}</span>
+                    <div class="form-select">
+                      <Select
+                        value={chosenFolder(role)}
+                        options={standardFolderOptions(role)}
+                        ariaLabel={t(`folders.${role}`)}
+                        onchange={(v) => chooseStandardFolder(accountId, role, v)}
+                      />
+                    </div>
+                  </label>
+                {/each}
+              </div>
+            </section>
+          {/if}
+
+          <!-- Offline download toggle (per-account; requires app-wide storage quota) -->
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.offlineDownload')}</h4>
+            <p class="dav-description">{t('settings.offlineDownloadDesc')}</p>
+            {#if !selectedAccount}<p class="dav-description">{t('settings.afterSaveNote')}</p>{/if}
+            <div class="detail-form">
+              <div class="form-row toggle-row">
+                <button
+                  type="button"
+                  class="toggle-switch"
+                  class:on={offlineDownloadEnabled}
+                  disabled={offlineDownloadDisabled || !selectedAccount}
+                  aria-pressed={offlineDownloadEnabled}
+                  aria-label={t('settings.offlineDownload')}
+                  onclick={() => selectedAccountId && toggleOfflineDownload(selectedAccountId, !offlineDownloadEnabled)}
+                >
+                  <span class="toggle-knob"></span>
+                </button>
+                <span class="form-label toggle-label">{t('settings.offlineDownload')}</span>
+              </div>
+              {#if !storageInfo || storageInfo.quotaBytes == null}
+                <div class="autodiscover-note">{t('settings.offlineDownloadRequiresQuota')}</div>
+              {/if}
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.synchronisation')}</h4>
+            <div class="detail-form">
+              {#if idleSupported}
+                <label class="form-row toggle-row">
+                  <input type="checkbox" bind:checked={accountForm.inboxPush} />
+                  <span class="form-label toggle-label">{t('settings.activateInboxPush')}</span>
+                </label>
+              {/if}
+              <label class="form-row">
+                <span class="form-label">{t(idleSupported && accountForm.inboxPush ? 'settings.syncIntervalOtherFolders' : 'settings.syncInterval')}</span>
+                <div class="form-select">
+                  <Select bind:value={accountForm.syncIntervalMinutes} options={syncIntervalOptions} />
+                </div>
+              </label>
+            </div>
+          </section>
+
           <!-- Incoming Mail Server -->
           <section class="settings-section">
             <h4 class="section-title">{t('settings.incomingMailServer')}</h4>
@@ -3014,7 +3335,7 @@
                   {autodiscoverMessage}
                 </div>
               {/if}
-              <label class="form-row" style:display={hidesToken(accountForm.incomingPassword, accountForm.incomingServer) ? 'none' : null}>
+              <label class="form-row" style:display={googleFirst || hidesToken(accountForm.incomingPassword, accountForm.incomingServer) ? 'none' : null}>
                 <span class="form-label">{t('settings.password')}</span>
                 <div class="password-wrapper">
                   {#if showIncomingPassword}
@@ -3040,13 +3361,25 @@
                   </button>
                 </div>
               </label>
-              {#if /(^|\.)gmail\.com$/i.test(accountForm.incomingServer.trim())}
+              {#if gmailForm}
                 {#if isGoogleToken(accountForm.incomingPassword)}
                   <div class="autodiscover-note">{t('settings.googleSignedIn')}</div>
                   <div>
                     <button class="btn btn-secondary btn-sm" onclick={useAppPasswordInstead}>{t('settings.googleUseAppPassword')}</button>
                   </div>
+                {:else if googleFirst}
+                  <div>
+                    <button class="btn btn-primary btn-sm" onclick={signInWithGoogle} disabled={googleSigningIn}>
+                      {googleSigningIn ? t('settings.googleSigningIn') : t('settings.googleSignIn')}
+                    </button>
+                  </div>
+                  <div>
+                    <button class="btn btn-secondary btn-sm" onclick={() => (appPasswordChosen = true)}>{t('settings.googleUseAppPassword')}</button>
+                  </div>
                 {:else}
+                  {#if !googleAvailable}
+                    <div class="autodiscover-note">{t('settings.googleNotInBuild')}</div>
+                  {/if}
                   <div class="autodiscover-note">
                     {t('settings.gmailAppPassword')}
                     <a href={GMAIL_APP_PASSWORD_HELP} onclick={(e) => { e.preventDefault(); shellOpen(GMAIL_APP_PASSWORD_HELP).catch(() => window.open(GMAIL_APP_PASSWORD_HELP, '_blank', 'noopener,noreferrer')); }}>{t('settings.gmailAppPasswordLink')}</a>
@@ -3058,64 +3391,7 @@
                       </button>
                     </div>
                   {/if}
-                  {#if googleError}
-                    <div class="autodiscover-note error" role="alert">{googleError}</div>
-                  {/if}
                 {/if}
-              {/if}
-              <label class="form-row">
-                <span class="form-label">{t('settings.syncInterval')}</span>
-                <div class="form-select">
-                  <Select bind:value={accountForm.syncIntervalMinutes} options={syncIntervalOptions} />
-                </div>
-              </label>
-            </div>
-          </section>
-
-          {#if folderChoices && selectedAccount && accountForm.protocol === 'imap'}
-            {@const accountId = selectedAccount.id}
-            <section class="settings-section">
-              <h4 class="section-title">{t('settings.standardFolders')}</h4>
-              <div class="detail-form">
-                {#each STANDARD_ROLES as role (role)}
-                  <label class="form-row">
-                    <span class="form-label">{t(`folders.${role}`)}</span>
-                    <div class="form-select">
-                      <Select
-                        value={chosenFolder(role)}
-                        options={standardFolderOptions(role)}
-                        ariaLabel={t(`folders.${role}`)}
-                        onchange={(v) => chooseStandardFolder(accountId, role, v)}
-                      />
-                    </div>
-                  </label>
-                {/each}
-              </div>
-            </section>
-          {/if}
-
-          <!-- Offline download toggle (per-account; requires app-wide storage quota) -->
-          <section class="settings-section">
-            <h4 class="section-title">{t('settings.offlineDownload')}</h4>
-            <p class="dav-description">{t('settings.offlineDownloadDesc')}</p>
-            {#if !selectedAccount}<p class="dav-description">{t('settings.afterSaveNote')}</p>{/if}
-            <div class="detail-form">
-              <div class="form-row toggle-row">
-                <button
-                  type="button"
-                  class="toggle-switch"
-                  class:on={offlineDownloadEnabled}
-                  disabled={offlineDownloadDisabled || !selectedAccount}
-                  aria-pressed={offlineDownloadEnabled}
-                  aria-label={t('settings.offlineDownload')}
-                  onclick={() => selectedAccountId && toggleOfflineDownload(selectedAccountId, !offlineDownloadEnabled)}
-                >
-                  <span class="toggle-knob"></span>
-                </button>
-                <span class="form-label toggle-label">{t('settings.offlineDownload')}</span>
-              </div>
-              {#if !storageInfo || storageInfo.quotaBytes == null}
-                <div class="autodiscover-note">{t('settings.offlineDownloadRequiresQuota')}</div>
               {/if}
             </div>
           </section>
@@ -3150,7 +3426,7 @@
                 <span class="form-label">{t('settings.username')}</span>
                 <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.smtpUsername} oninput={() => propagateField(accountForm.smtpUsername, 'smtp', 'calDavUsername', 'cardDavUsername')} />
               </label>
-              <label class="form-row" style:display={hidesToken(accountForm.smtpPassword, accountForm.smtpServer) ? 'none' : null}>
+              <label class="form-row" style:display={googleFirst || hidesToken(accountForm.smtpPassword, accountForm.smtpServer) ? 'none' : null}>
                 <span class="form-label">{t('settings.password')}</span>
                 <div class="password-wrapper">
                   {#if showSmtpPassword}
@@ -3176,13 +3452,6 @@
           </section>
 
           {:else if accountTab === 'dav'}
-          {#snippet eyeIcon(shown: boolean)}
-            {#if shown}
-              <svg width="16" height="16" viewBox="0 0 24 24"><path fill="currentColor" d="m9.343 18.782l-1.932-.518l.787-2.939a11 11 0 0 1-3.237-1.872l-2.153 2.154l-1.414-1.414l2.153-2.154a10.96 10.96 0 0 1-2.371-5.07l1.968-.359a9.002 9.002 0 0 0 17.713 0l1.968.358a10.96 10.96 0 0 1-2.372 5.071l2.154 2.154l-1.414 1.414l-2.154-2.154a11 11 0 0 1-3.237 1.872l.788 2.94l-1.932.517l-.788-2.94a11 11 0 0 1-3.74 0z"/></svg>
-            {:else}
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle cx="12" cy="12" r="3" /></svg>
-            {/if}
-          {/snippet}
 
           {#snippet davRowHead(kind: 'cal' | 'card')}
             {@const row = kind === 'cal' ? calRow : cardRow}
@@ -3397,16 +3666,6 @@
 
           {/if}
 
-          {#if accountFormError || checkingServers}
-            <!-- Save sits at the top of a long form; bring its outcome into view. -->
-            <section class="settings-section" {@attach (el) => el.scrollIntoView({ block: 'nearest' })}>
-              {#if checkingServers}
-                <div class="autodiscover-note" role="status">{t('settings.checkingServers')}</div>
-              {:else}
-                <div class="autodiscover-note error" role="alert">{accountFormError}</div>
-              {/if}
-            </section>
-          {/if}
 
         {:else}
           <div class="empty-state">
@@ -3787,6 +4046,34 @@
     color: var(--text-primary);
   }
 
+  .settings-banner {
+    background: #fde7e9;
+    border-bottom: 1px solid #d13438;
+    color: #a4262c;
+    padding: 6px 24px;
+    font-size: 12px;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+  .settings-banner.notice { background: var(--bg-secondary); border-color: var(--border-light); color: var(--text-primary); }
+  .settings-banner p { margin: 0; flex: 1; min-width: 200px; }
+  .settings-banner-details { flex-basis: 100%; order: 3; }
+  .settings-banner-details summary { cursor: pointer; }
+  .settings-banner-details p { margin-top: 4px; font-family: monospace; white-space: pre-wrap; word-break: break-word; }
+  .settings-banner-dismiss {
+    background: none;
+    border: 1px solid currentColor;
+    color: inherit;
+    border-radius: 4px;
+    padding: 2px 8px;
+    cursor: pointer;
+    font-size: 11px;
+  }
+  :global([data-theme="dark"]) .settings-banner:not(.notice) { background: #442726; border-color: #d13438; color: #f1bbbc; }
+
   .settings-content-body {
     flex: 1;
     overflow-y: auto;
@@ -3916,13 +4203,19 @@
     min-height: 100%;
   }
 
-  .app-version {
+  .settings-nav-footer {
     margin-top: auto;
-    padding-top: 24px;
-    padding-bottom: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 24px 24px 12px;
     font-size: 11px;
     color: var(--text-tertiary);
-    text-align: center;
+  }
+
+  .settings-nav-footer img {
+    opacity: 0.7;
   }
 
   /* ── Accent colour ── */
@@ -4117,6 +4410,36 @@
   .password-toggle:hover {
     background: var(--bg-hover);
     color: var(--text-primary);
+  }
+
+  .password-input.two-buttons {
+    padding-right: 64px;
+  }
+
+  .password-toggle.password-copy {
+    right: 34px;
+  }
+
+  .sync-dialog-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 300;
+    background: rgba(0, 0, 0, 0.3);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .sync-dialog {
+    width: min(560px, 92%);
+    max-height: 80vh;
+    overflow-y: auto;
+    padding: 20px 24px;
+    background: var(--bg-primary);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: var(--shadow-lg, 0 8px 32px rgba(0, 0, 0, 0.18));
+    outline: none;
   }
 
   /* ── Action buttons ── */
@@ -4446,6 +4769,23 @@
   }
 
   /* DAV server section */
+  .ai-recent {
+    max-height: 320px;
+    overflow-y: auto;
+  }
+  .ai-recent-row {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    font-size: 12px;
+    padding: 3px 0;
+    border-bottom: 1px solid var(--border-color, rgba(128, 128, 128, 0.15));
+  }
+  .ai-recent-time { flex: 0 0 auto; color: var(--text-secondary); }
+  .ai-recent-sender { flex: 0 1 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ai-recent-subject { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ai-recent-source { flex: 0 0 auto; color: var(--text-secondary); }
+
   .dav-description {
     font-size: 12px;
     color: var(--text-secondary);

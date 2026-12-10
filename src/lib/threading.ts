@@ -1,9 +1,10 @@
 // Conversations join on Message-ID/In-Reply-To/References and Microsoft's Thread-Index; a message
-// without In-Reply-To or References joins on the reply-prefix-stripped subject plus a shared participant.
+// without In-Reply-To or References joins on the reply-prefix-stripped subject plus a shared participant,
+// the Reply-To address counting as one.
 
 import type { Email } from './types';
 
-export type ThreadMessage = Pick<Email, 'id' | 'messageId' | 'inReplyTo' | 'references' | 'threadIndex' | 'subject' | 'from' | 'to' | 'cc' | 'date'>;
+export type ThreadMessage = Pick<Email, 'id' | 'messageId' | 'inReplyTo' | 'references' | 'threadIndex' | 'subject' | 'from' | 'to' | 'cc' | 'replyTo' | 'date'>;
 
 /** Reply prefixes only: a forward starts a new conversation. */
 const REPLY_PREFIX = /^\s*(re|sv|svar|aw|antw|antwort|r|rif|ris|res|odp|回复|回覆|答复|答覆|返信|회신|답장)\s*(\[\d+\])?\s*[:：]\s*/i;
@@ -38,7 +39,9 @@ function ids(header: string | undefined): string[] {
 
 /** Participants other than the user; everyone when the user is the only one. */
 function participants(m: ThreadMessage, own: Set<string>): Set<string> {
-  const all = [m.from, ...m.to, ...(m.cc ?? [])].map((c) => c.email.toLowerCase()).filter(Boolean);
+  const replyTo = (m.replyTo ?? '').match(/<([^<>\s]+)>/)?.[1] ?? (m.replyTo ?? '').trim();
+  const all = [m.from.email, ...m.to.map((c) => c.email), ...(m.cc ?? []).map((c) => c.email), replyTo]
+    .map((a) => a.toLowerCase()).filter(Boolean);
   const others = all.filter((a) => !own.has(a));
   return new Set(others.length > 0 ? others : all);
 }

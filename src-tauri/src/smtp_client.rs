@@ -640,6 +640,8 @@ mod send_tests {
             smtp_security: "none".into(),
             sync_interval_minutes: 5,
             folder_roles: Default::default(),
+            inbox_push: true,
+            idle_supported: false,
         }
     }
 

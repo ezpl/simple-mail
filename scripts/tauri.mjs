@@ -8,16 +8,33 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync 
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+// The updater signing key, where this PC keeps one; a bundled build without it fails at signing.
+const keyDir = join(homedir(), "Nextcloud", "Projects", "simple-mail", "update-signing");
+const signing = existsSync(join(keyDir, "simple-mail-updater.key"))
+  ? {
+      TAURI_SIGNING_PRIVATE_KEY: join(keyDir, "simple-mail-updater.key"),
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: readFileSync(join(keyDir, "simple-mail-updater.password"), "utf8").trim(),
+    }
+  : {};
+
+// The Google sign-in registration, compiled into the program; never printed.
+const googleFile = join(homedir(), "Nextcloud", "Projects", "simple-mail", "google-oauth", "google-oauth-client.json");
+const google = {};
+if (existsSync(googleFile)) {
+  const { clientId, clientSecret } = JSON.parse(readFileSync(googleFile, "utf8"));
+  if (clientId) Object.assign(google, { GOOGLE_OAUTH_CLIENT_ID: clientId, GOOGLE_OAUTH_CLIENT_SECRET: clientSecret ?? "" });
+}
+
 const result = spawnSync("tauri", process.argv.slice(2), {
   stdio: "inherit",
-  env: { NO_STRIP: "true", ...process.env },
+  env: { NO_STRIP: "true", ...signing, ...google, ...process.env },
   shell: process.platform === "win32",
 });
 if (result.error) {
   console.error(result.error);
   process.exit(1);
 }
-if (result.status === 0 && process.argv[2] === "build") {
+if (result.status === 0 && process.argv[2] === "build" && !process.argv.includes("--no-bundle")) {
   collectInstallers(join("src-tauri", "target", "release", "bundle"));
 }
 process.exit(result.status ?? 1);

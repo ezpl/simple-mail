@@ -255,7 +255,7 @@ pub fn delete_email(
     let account_id = account_id.to_string();
     let email_id = email_id.to_string();
 
-    let (folder, uid, message_id, settings) = {
+    let (folder, uid, message_id, settings, login) = {
         let conn = db.lock().map_err(|e| e.to_string())?;
 
         // Same scope guard as move_email — deleting is the more destructive of
@@ -281,16 +281,18 @@ pub fn delete_email(
             )
             .ok();
 
-        let settings = sync_state::load_mail_settings(&conn, &crate::login::resolve(&conn, &account_id).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+        let login = crate::login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
+        let settings = sync_state::load_mail_settings(&conn, &login).map_err(|e| e.to_string())?;
 
-        (folder, uid, message_id, settings)
+        (folder, uid, message_id, settings, login.to_string())
     };
 
-    let permanent = folder == "deleted";
-    if permanent && !confirmed {
-        return Err("permanent deletion needs confirmation".to_string());
+    if folder == "deleted" && !confirmed {
+        // Already in Deleted: an unconfirmed delete has nothing left to do, and never deletes for good.
+        events::emit_email_folder_changed(app, &account_id, &email_id, "deleted", seq);
+        return Ok(());
     }
+    let permanent = folder == "deleted";
     let reminder_keys = {
         let conn = db.lock().map_err(|e| e.to_string())?;
         let keys = crate::star_reminders::keys_of(&conn, std::slice::from_ref(&email_id));
@@ -347,7 +349,7 @@ pub fn delete_email(
                 Ok(new_uid) => {
                     if let Some(new_uid) = new_uid {
                         if let Ok(conn) = db_arc.lock() {
-                            sync_state::insert_imap_uid(&conn, &account_id, "deleted", new_uid, &email_id).ok();
+                            sync_state::insert_imap_uid(&conn, &login, "deleted", new_uid, &email_id).ok();
                         }
                     }
                 }
@@ -359,6 +361,8 @@ pub fn delete_email(
                                 "UPDATE emails SET folder = ?1 WHERE id = ?2",
                                 rusqlite::params![folder_clone, email_id],
                             );
+                            // The copy is still in its folder on the server; without its UID the next sync takes it for new mail.
+                            sync_state::insert_imap_uid(&conn, &login, &folder_clone, uid, &email_id).ok();
                         }
                         soft_delete_failed = true;
                     }
@@ -462,13 +466,13 @@ pub fn list_sent_locally(
     let inserted = tx.execute(
         "INSERT INTO emails (id, account_id, from_name, from_email, from_initials, from_color,
                              subject, preview, body, date, is_read, is_starred, is_pinned,
-                             is_focused, has_attachment, folder, message_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, 0, 0, 1, ?11, 'sent', ?12)",
+                             is_focused, has_attachment, folder, message_id, in_reply_to, thread_refs)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, 0, 0, 1, ?11, 'sent', ?12, ?13, ?14)",
         rusqlite::params![
             id, login.as_str(), from_name, from_email,
             crate::make_initials(from_name, from_email), crate::make_avatar_color(from_email),
             email.subject, preview, email.body_html, chrono::Utc::now().to_rfc3339(),
-            !email.attachments.is_empty() as i32, message_id,
+            !email.attachments.is_empty() as i32, message_id, email.in_reply_to, email.references,
         ],
     );
     if inserted.is_err() {
@@ -1019,24 +1023,25 @@ pub async fn move_emails(db: &Arc<Mutex<Connection>>, account_id: &str, ids: &[S
     Ok(())
 }
 
-/// Whether deleting from these folders needs the person's confirmation: anything already in Deleted goes for good.
-pub fn delete_needs_confirmation(folders: &[&str], permanent: bool) -> bool {
-    permanent || folders.contains(&"deleted")
+/// Whether a delete removes messages for good. Only a confirmed request does: an unconfirmed one moves what is not
+/// yet in Deleted there and leaves what already is, so a list that has not yet seen a message reach Deleted never
+/// turns an ordinary delete into a refusal.
+pub fn goes_for_good(folders: &[&str], permanent: bool, confirmed: bool) -> bool {
+    confirmed && (permanent || folders.contains(&"deleted"))
 }
 
-/// Delete messages: to Deleted, or for good with `confirmed`. Mail already in Deleted is only ever deleted for good,
-/// so a request without `confirmed` that reaches such mail is refused whole.
+/// Delete messages: to Deleted, or for good with `confirmed`. A permanent request without `confirmed` is refused.
 pub async fn delete_emails(db: &Arc<Mutex<Connection>>, account_id: &str, ids: &[String], permanent: bool, confirmed: bool) -> Result<(), String> {
+    if permanent && !confirmed {
+        return Err("permanent deletion needs confirmation".to_string());
+    }
     let (login, settings, rows) = {
         let conn = db.lock().map_err(|e| e.to_string())?;
         let (login, settings) = settings_of(&conn, account_id)?;
         (login, settings, batch_rows(&conn, account_id, ids)?)
     };
     let folders: Vec<&str> = rows.iter().map(|r| r.folder.as_str()).collect();
-    if delete_needs_confirmation(&folders, permanent) && !confirmed {
-        return Err("permanent deletion needs confirmation".to_string());
-    }
-    if !permanent && !folders.contains(&"deleted") {
+    if !goes_for_good(&folders, permanent, confirmed) {
         return move_emails(db, account_id, ids, "deleted").await;
     }
     let mut session = None;
@@ -1159,11 +1164,12 @@ pub async fn mark_folder_read(db: &Arc<Mutex<Connection>>, account_id: &str, fol
 
 #[cfg(test)]
 mod batch_tests {
-    /// Mail already in Deleted, or a delete asked to be permanent, goes for good and so needs a confirmation.
+    /// Only a confirmed delete removes mail for good; an unconfirmed one reaching mail already in Deleted moves the rest.
     #[test]
-    fn permanent_deletion_needs_confirmation() {
-        assert!(super::delete_needs_confirmation(&["inbox", "deleted"], false));
-        assert!(super::delete_needs_confirmation(&["inbox"], true));
-        assert!(!super::delete_needs_confirmation(&["inbox", "junk"], false));
+    fn only_a_confirmed_delete_goes_for_good() {
+        assert!(!super::goes_for_good(&["inbox", "deleted"], false, false));
+        assert!(super::goes_for_good(&["inbox", "deleted"], false, true));
+        assert!(super::goes_for_good(&["inbox"], true, true));
+        assert!(!super::goes_for_good(&["inbox", "junk"], false, true));
     }
 }

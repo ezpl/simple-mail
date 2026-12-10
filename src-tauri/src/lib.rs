@@ -36,6 +36,7 @@ mod settings_sync;
 mod settings_sync_local;
 mod tasks;
 mod star_reminders;
+mod sorting;
 
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -215,6 +216,28 @@ pub struct Email {
     /// verbatim so the frontend can reopen the draft with Bcc/attachments intact.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft_data: Option<serde_json::Value>,
+    /// What decided the Priority value: 'manual', a sender rule, the AI or a rule (sorting.rs); '' until sorted.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub focus_source: String,
+    /// The stored AI verdict, if the message was judged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_verdict: Option<AiVerdictView>,
+    /// The sender's rule, if one exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_rule: Option<sorting::RuleValues>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AiVerdictView {
+    /// 'junk' | 'priority' | 'regular' | 'none' | '' (judged before actions were recorded).
+    pub action: String,
+    pub is_junk: bool,
+    pub is_priority: bool,
+    pub p_spam: Option<f64>,
+    pub p_phishing: Option<f64>,
+    pub p_priority: Option<f64>,
+    pub model: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -1680,7 +1703,7 @@ fn update_email_focused(
     let account_id: Option<String> = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         conn.execute(
-            "UPDATE emails SET is_focused = ?2, is_focused_manual = 1 WHERE id = ?1",
+            "UPDATE emails SET is_focused = ?2, is_focused_manual = 1, focus_source = 'manual' WHERE id = ?1",
             rusqlite::params![email_id, is_focused as i32],
         )
         .map_err(|e| e.to_string())?;
@@ -1695,6 +1718,69 @@ fn update_email_focused(
         events::emit_email_flag_changed(&app, &account_id, &email_id, "focused", is_focused, seq);
     }
     Ok(())
+}
+
+/// Re-sort the login's Inbox and tell the views which messages changed bucket.
+fn resort_inbox(app: &tauri::AppHandle, state: &AppState, conn: &Connection, account_id: &str, login_id: &str) {
+    match sorting::sort_inbox(conn, login_id) {
+        Ok(changed) => {
+            for (id, value) in changed {
+                events::emit_email_flag_changed(app, account_id, &id, "focused", value, state.next_seq());
+            }
+        }
+        Err(e) => log::warn!("inbox sort [{}] failed: {}", login_id, e),
+    }
+}
+
+/// Remember a Move to Priority/Regular, Junk or Not junk as a rule for each sender, and log it as a
+/// correction. Returns what undoes it.
+#[tauri::command]
+fn record_sender_choice(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    senders: Vec<String>,
+    choice: String,
+) -> Result<Vec<sorting::ChoiceUndo>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let login = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?.to_string();
+    let undo = sorting::record_choice(&conn, &login, &senders, &choice)?;
+    if choice == "priority" || choice == "regular" {
+        resort_inbox(&app, &state, &conn, &account_id, &login);
+    }
+    Ok(undo)
+}
+
+#[tauri::command]
+fn undo_sender_choice(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    undo: Vec<sorting::ChoiceUndo>,
+) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let login = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?.to_string();
+    sorting::undo_choice(&conn, &login, &undo)?;
+    resort_inbox(&app, &state, &conn, &account_id, &login);
+    Ok(())
+}
+
+#[tauri::command]
+fn list_sender_rules(state: tauri::State<'_, AppState>) -> Result<Vec<sorting::SenderRule>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    sorting::list_rules(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn remove_sender_rule(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    sorting::remove_rule(&conn, &id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn ai_overview(state: tauri::State<'_, AppState>) -> Result<sorting::AiOverview, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    sorting::overview(&conn).map_err(|e| e.to_string())
 }
 
 // ── Server settings commands ────────────────────────────
@@ -1715,7 +1801,8 @@ fn save_mail_settings(
     account_id: String,
     settings: sync_state::MailServerSettings,
 ) -> Result<(), String> {
-    {
+    // The stored row carries the IDLE support the form does not send.
+    let settings = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         let login = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
         sync_state::save_mail_settings(&conn, &login, &settings).map_err(|e| e.to_string())?;
@@ -1728,7 +1815,10 @@ fn save_mail_settings(
                 account_id, attached
             );
         }
-    }
+        let login = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
+        sync_state::load_mail_settings(&conn, &login).map_err(|e| e.to_string())?.unwrap_or(settings)
+    };
+    inbox_idle::watch(&app, &account_id)?;
     let seq = state.next_seq();
     events::emit_settings_mail_server_saved(&app, events::SettingsMailServerSavedEvent {
         account_id,
@@ -1985,6 +2075,15 @@ async fn sync_mail(
     if is_gmail {
         log::info!("sync_mail [{}]: server advertises X-GM-EXT-1; will fetch X-GM-LABELS", account_id);
     }
+    let idle_supported = imap_client::detect_idle(&mut session).await;
+    if idle_supported != settings.idle_supported {
+        {
+            let conn = state.db.lock().map_err(|e| e.to_string())?;
+            sync_state::save_idle_supported(&conn, &login::LoginId::new_unchecked(&account_id), idle_supported)
+                .map_err(|e| e.to_string())?;
+        }
+        inbox_idle::watch(&app, &event_account_id)?;
+    }
 
     let mut total_new = 0usize;
     let mut total_deleted = 0usize;
@@ -2187,9 +2286,18 @@ async fn sync_mail(
                 // Persist Gmail labels and apply category → Priority mapping.
                 apply_email_labels(&tx, &account_id, &email_id, &env.labels);
 
-                // Auto-junk: move to junk if sender is blocked or auth hard-fails
+                // Auto-junk: a sender rule "always junk", an older block entry no "never junk" rule
+                // overrides, or a hard authentication failure.
                 if local_id == "inbox" {
-                    let blocked = db::is_sender_blocked(&tx, &env.from_email, &account_id);
+                    let rule_junk: String = tx
+                        .query_row(
+                            "SELECT junk FROM sender_rules WHERE account_id = ?1 AND sender = lower(?2)",
+                            rusqlite::params![account_id, env.from_email],
+                            |row| row.get(0),
+                        )
+                        .unwrap_or_default();
+                    let blocked = rule_junk == "junk"
+                        || (rule_junk != "not_junk" && db::is_sender_blocked(&tx, &env.from_email, &account_id));
                     let auth_fail = {
                         let ar = env.auth_results.to_lowercase();
                         ar.contains("spf=fail") || ar.contains("dkim=fail") || ar.contains("dmarc=fail")
@@ -2268,60 +2376,13 @@ async fn sync_mail(
         }
     }
 
-    // Reclassify inbox emails now that all folders (incl. sent recipients)
-    // and Gmail labels are in the DB. Priority signals from Gmail itself
-    // (`CATEGORY_PERSONAL`, `\Important`) win over our sender heuristic —
-    // they're generally more accurate and match what the user sees in
-    // Gmail web. Messages Gmail has classified into non-Primary categories
-    // go to Regular. Everything else falls through to the sender heuristic,
-    // which defaults to Regular for unknown senders (the conservative
-    // choice that keeps non-Gmail accounts' behavior unchanged).
+    // Sort the Inbox now that all folders (sent recipients included) and Gmail labels are stored:
+    // sender rules first, then stored AI verdicts, Gmail signals and the sender heuristic (sorting.rs).
     {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-        conn.execute(
-            "UPDATE emails SET is_focused = CASE
-               -- Gmail signals first (authoritative when present).
-               WHEN EXISTS (
-                 SELECT 1 FROM email_labels el
-                 WHERE el.email_id = emails.id
-                   AND el.label IN ('CATEGORY_PERSONAL', '\\Important')
-               ) THEN 1
-               WHEN EXISTS (
-                 SELECT 1 FROM email_labels el
-                 WHERE el.email_id = emails.id
-                   AND el.label IN ('CATEGORY_PROMOTIONS','CATEGORY_SOCIAL','CATEGORY_UPDATES','CATEGORY_FORUMS')
-               ) THEN 0
-
-               -- Sender heuristic for everything else
-               WHEN lower(from_email) GLOB 'noreply*'
-                 OR lower(from_email) GLOB 'no-reply*'
-                 OR lower(from_email) GLOB 'no_reply*'
-                 OR lower(from_email) GLOB 'donotreply*'
-                 OR lower(from_email) GLOB 'do-not-reply*'
-                 OR lower(from_email) GLOB '*+noreply*'
-               THEN 0
-               WHEN EXISTS (
-                 SELECT 1 FROM contacts c
-                 WHERE c.account_id = emails.account_id
-                   AND lower(c.email) = lower(emails.from_email)
-               ) THEN 1
-               WHEN EXISTS (
-                 SELECT 1 FROM contact_emails ce
-                 JOIN contacts c ON ce.contact_id = c.id
-                 WHERE c.account_id = emails.account_id
-                   AND lower(ce.address) = lower(emails.from_email)
-               ) THEN 1
-               WHEN EXISTS (
-                 SELECT 1 FROM email_recipients er
-                 JOIN emails sent ON er.email_id = sent.id
-                 WHERE sent.account_id = emails.account_id
-                   AND lower(er.email) = lower(emails.from_email)
-               ) THEN 1
-               ELSE 0
-             END
-             WHERE account_id = ?1 AND folder = 'inbox' AND is_focused_manual = 0",
-            rusqlite::params![account_id],
-        ).ok();
+        if let Err(e) = sorting::sort_inbox(&conn, &account_id) {
+            log::warn!("sync_mail [{}]: inbox sort failed: {}", account_id, e);
+        }
     }
 
     // Logout cleanly
@@ -4151,7 +4212,7 @@ fn reschedule_outbox_message(state: tauri::State<'_, AppState>, id: String, dela
     Ok(())
 }
 
-/// Watch the Inbox of the account's login over IMAP IDLE; a no-op while a watch runs.
+/// Start or stop the IMAP IDLE watch on the Inbox of the account's login, by its inbox push setting.
 #[tauri::command]
 async fn watch_inbox(app: tauri::AppHandle, account_id: String) -> Result<(), String> {
     inbox_idle::watch(&app, &account_id)
@@ -6758,6 +6819,8 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
     let mut labels_by_email = query_user_labels_for(conn, &in_view, params.as_slice());
     let mut label_folders_by_email = query_label_folders_for(conn, &in_view, params.as_slice());
     let reply_verdicts = query_reply_verdicts_for(conn, &in_view, params.as_slice());
+    let mut sorting_by_email = query_sorting_for(conn, &in_view, params.as_slice());
+    let sender_rules = sorting::rules_for_login(conn, login_id).unwrap_or_default();
 
     // `body` is read to derive `search_text` and is not sent. The frontend only
     // ever used it at load time as the raw material for exactly this text, and
@@ -6794,6 +6857,8 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
         let mut label_folders = label_folders_by_email.remove(&id).unwrap_or_default();
         label_folders.retain(|f| *f != folder);
         let search_text = search_text::build(&body);
+        let (focus_source, ai_verdict) = sorting_by_email.remove(&id).unwrap_or_default();
+        let sender_rule = sender_rules.get(&fe.to_lowercase()).cloned();
         let no_reply = reply_verdicts
             .get(&id)
             .copied()
@@ -6828,6 +6893,9 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
             auth_results,
             labels,
             draft_data: draft_data.and_then(|s| serde_json::from_str(&s).ok()),
+            focus_source,
+            ai_verdict,
+            sender_rule,
         }
     })
     .collect()
@@ -6900,6 +6968,39 @@ fn query_attachments_for(
         by_email.entry(email_id).or_default().push(attachment);
     }
     by_email
+}
+
+/// What decided each message's Priority value, and its stored AI verdict, for every message matching `in_view`.
+fn query_sorting_for(
+    conn: &Connection,
+    in_view: &str,
+    params: &[&dyn rusqlite::ToSql],
+) -> std::collections::HashMap<String, (String, Option<AiVerdictView>)> {
+    let sql = format!(
+        "SELECT e.id, CASE WHEN e.is_focused_manual = 1 THEN 'manual' ELSE e.focus_source END,
+                c.email_id, COALESCE(c.action, ''), COALESCE(c.is_junk, 0), COALESCE(c.is_priority, 0),
+                c.p_spam, c.p_phishing, c.p_priority, COALESCE(c.model, '')
+         FROM emails e LEFT JOIN email_ai_classification c ON c.email_id = e.id
+         WHERE e.id IN {in_view}"
+    );
+    let Ok(mut stmt) = conn.prepare(&sql) else { return Default::default() };
+    let Ok(rows) = stmt.query_map(params, |r| {
+        let judged: Option<String> = r.get(2)?;
+        let verdict = match judged {
+            Some(_) => Some(AiVerdictView {
+                action: r.get(3)?,
+                is_junk: r.get::<_, i32>(4)? != 0,
+                is_priority: r.get::<_, i32>(5)? != 0,
+                p_spam: r.get(6)?,
+                p_phishing: r.get(7)?,
+                p_priority: r.get(8)?,
+                model: r.get(9)?,
+            }),
+            None => None,
+        };
+        Ok((r.get::<_, String>(0)?, (r.get::<_, String>(1)?, verdict)))
+    }) else { return Default::default() };
+    rows.filter_map(|r| r.ok()).collect()
 }
 
 /// Stored model replyability verdicts (`no_reply`) for every message matching
@@ -7641,12 +7742,29 @@ fn install_webview_cache_model<R: tauri::Runtime>(app: &tauri::App<R>) {
 #[cfg(not(target_os = "linux"))]
 fn install_webview_cache_model<R: tauri::Runtime>(_app: &tauri::App<R>) {}
 
+/// SIMPLE_MAIL_DATA_DIR runs a separate instance, such as a demo, beside the real one: its own data folder, no
+/// single-instance hand-over, no saved window position and no automatic update.
+fn separate_data_dir() -> Option<PathBuf> {
+    std::env::var_os("SIMPLE_MAIL_DATA_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+#[tauri::command]
+fn is_separate_instance() -> bool {
+    separate_data_dir().is_some()
+}
+
 fn resolve_storage_dir<R: tauri::Runtime>(app: &tauri::App<R>) -> PathBuf {
+    if let Some(dir) = separate_data_dir() {
+        return dir;
+    }
     let home_dir = app.path().home_dir().expect("failed to get user home directory");
     home_dir.join(".cortexist").join("mail")
 }
 
 fn migrate_legacy_database<R: tauri::Runtime>(app: &tauri::App<R>, storage_dir: &PathBuf) {
+    if separate_data_dir().is_some() {
+        return;
+    }
     let legacy_dir = app.path().app_data_dir().expect("failed to get legacy app data dir");
     if legacy_dir == *storage_dir {
         return;
@@ -7856,8 +7974,21 @@ fn list_dav_users(state: tauri::State<'_, AppState>) -> Result<Vec<(String, Stri
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+    let separate = separate_data_dir();
+    if let Some(dir) = &separate {
+        // WebView2 keeps its storage beside the program unless told otherwise.
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", dir.join("webview"));
+    }
+    let log = match &separate {
+        Some(dir) => tauri_plugin_log::Builder::new().clear_targets().targets([
+            tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
+            tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Folder { path: dir.join("logs"), file_name: None }),
+        ]),
+        None => tauri_plugin_log::Builder::new(),
+    };
+    let mut builder = tauri::Builder::default();
+    if separate.is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // Focus the existing window when a second instance is launched
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_focus();
@@ -7868,7 +7999,6 @@ pub fn run() {
             }
             mail_window::open_mail_arg(app, args);
         }))
-        .manage(mail_window::MailWindowRequests::default())
         // Size, position and maximised state only: the window draws its own title bar, so decorations stay off.
         .plugin(
             tauri_plugin_window_state::Builder::new()
@@ -7880,10 +8010,15 @@ pub fn run() {
                 .with_filter(|label| label == "main")
                 .build(),
         )
-        .plugin(tauri_plugin_log::Builder::new().level(LevelFilter::Info).build())
+        .plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    builder
+        .manage(mail_window::MailWindowRequests::default())
+        .plugin(log.level(LevelFilter::Info).build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             // Leftovers from a run that ended without a clean exit.
             std::thread::spawn(clear_opened_attachments);
@@ -7936,6 +8071,7 @@ pub fn run() {
             bench::bench_sample,
             bench::bench_append,
             get_all_accounts,
+            is_separate_instance,
             mail_window::open_mail_window,
             mail_window::take_mail_window_request,
             mail_window::launch_mail_arg,
@@ -7965,6 +8101,11 @@ pub fn run() {
             update_email_replied,
             update_email_pinned,
             update_email_focused,
+            record_sender_choice,
+            undo_sender_choice,
+            list_sender_rules,
+            remove_sender_rule,
+            ai_overview,
             delete_email,
             empty_folder,
             create_folder,
@@ -8089,7 +8230,10 @@ pub fn run() {
 
 /// Attachments opened from mail are written here so the desktop can open them.
 fn opened_attachments_dir() -> std::path::PathBuf {
-    std::env::temp_dir().join("mail_attachments")
+    match separate_data_dir() {
+        Some(dir) => dir.join("opened-attachments"),
+        None => std::env::temp_dir().join("mail_attachments"),
+    }
 }
 
 /// Deletes opened attachments file by file, so one still held open by another

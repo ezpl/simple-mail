@@ -13,9 +13,11 @@
     darkMode?: boolean;
     onFocus?: () => void;
     onHoverLink?: (href: string | null) => void;
+    /** A mailto link was clicked. */
+    onMailto?: (href: string) => void;
   }
 
-  let { html, darkMode = false, onFocus, onHoverLink }: Props = $props();
+  let { html, darkMode = false, onFocus, onHoverLink, onMailto }: Props = $props();
 
   let iframeEl: HTMLIFrameElement | undefined = $state();
 
@@ -287,13 +289,15 @@
           teardownIframe = null;
         };
 
-        // Intercept link clicks → open in system browser
+        // Web links open in the browser; mailto opens this app's compose, never the system mail program.
         doc.addEventListener('click', (evt) => {
           const anchor = (evt.target as Element)?.closest?.('a');
           if (anchor) {
             evt.preventDefault();
-            const href = anchor.getAttribute('href');
-            if (href && (href.startsWith('http://') || href.startsWith('https://') || href.startsWith('mailto:'))) {
+            const href = (anchor.getAttribute('href') ?? '').trim();
+            if (/^mailto:/i.test(href)) {
+              onMailto?.(href);
+            } else if (href.startsWith('http://') || href.startsWith('https://')) {
               open(href);
             }
           }

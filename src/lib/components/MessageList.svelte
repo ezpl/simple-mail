@@ -7,6 +7,7 @@
   import { beginFolderDrag } from '$lib/folderDrag.svelte';
   import { dueOf, formatReminder } from '$lib/starReminders.svelte';
   import { stripReplyPrefixes } from '$lib/threading';
+  import { sortingLine } from '$lib/sortingLine';
   import { mailView, setThreadPreview, type ThreadPreview } from '$lib/mailView.svelte';
 
   interface Props {
@@ -557,7 +558,7 @@
                   </svg>
                 </button>
                 {#if isInbox}
-                  <button class="hover-btn" tabindex="-1" aria-label="Focus" data-tooltip={(email.isFocused ?? true) ? t('messageList.moveToRegular') : t('messageList.moveToPriority')} data-tooltip-position="bottom" onclick={(e) => handleAction(e, () => onToggleFocused?.(email))}>
+                  <button class="hover-btn" tabindex="-1" aria-label="Focus" data-tooltip={[sortingLine(email), (email.isFocused ?? true) ? t('messageList.moveToRegular') : t('messageList.moveToPriority')].filter(Boolean).join(' — ')} data-tooltip-position="bottom" onclick={(e) => handleAction(e, () => onToggleFocused?.(email))}>
                     {#if email.isFocused ?? true}
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                         <circle cx="12" cy="12" r="10"/><line x1="8" y1="12" x2="16" y2="12"/>

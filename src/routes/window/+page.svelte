@@ -10,7 +10,7 @@
   import ComposePane from '$lib/components/ComposePane.svelte';
   import FolderModal from '$lib/components/FolderModal.svelte';
   import type { ComposeDraft, ComposeMode, Contact, Email } from '$lib/types';
-  import { attachmentContent, copyAttachment, deleteOutboxMessage, rescheduleOutboxMessage, fetchEmailBody, flushOutbox, loadAccentColor, loadLocale, loadTheme, openAttachment, queueDelayedEmail, saveAttachment } from '$lib/data/dataService';
+  import { attachmentContent, copyAttachment, deleteEmails, deleteOutboxMessage, rescheduleOutboxMessage, fetchEmailBody, flushOutbox, loadAccentColor, loadLocale, loadTheme, openAttachment, queueDelayedEmail, saveAttachment } from '$lib/data/dataService';
   import { sendDelay, loadSendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
   import { loadBlockedTypes } from '$lib/blockedTypes.svelte';
   import { fireDeleteEmail, fireSendEmail } from '$lib/stores/mailStore.svelte';
@@ -20,7 +20,7 @@
   import { contactColour } from '$lib/contactColour';
   import { initialsOf } from '$lib/initials';
   import { parseMailto } from '$lib/mailto';
-  import type { MailWindowRequest } from '$lib/mailWindow';
+  import { openMailWindow, type MailWindowRequest } from '$lib/mailWindow';
 
   let request = $state<MailWindowRequest | null>(null);
   let email = $state<Email | null>(null);
@@ -174,14 +174,21 @@
     win.close();
   }
 
-  // A message already in Deleted Items goes for good, and that is asked first.
+  // A message already in Deleted Items, or on an account without one, goes for good, and that is asked first.
   let confirmDelete = $state(false);
-  function handleDelete(confirmed = false) {
+  async function handleDelete(confirmed = false) {
     if (!email || request?.kind !== 'message') return;
-    if (email.folder === 'deleted' && !confirmed) { confirmDelete = true; return; }
+    const forever = email.folder === 'deleted' || request.hasTrash === false;
+    if (forever && !confirmed) { confirmDelete = true; return; }
     confirmDelete = false;
-    fireDeleteEmail(accountId, email.id, confirmed);
-    win.close();
+    if (!forever) { fireDeleteEmail(accountId, email.id, false); win.close(); return; }
+    try {
+      await deleteEmails(accountId, [email.id], true, true);
+      await emit('mail:local-change');
+      win.close();
+    } catch (err) {
+      failed = String(err);
+    }
   }
 
   async function handleSaveAttachment(index: number, filename: string) {
@@ -227,6 +234,7 @@
     </div>
     <ReadingPane
       {email}
+      onMailto={(href) => openMailWindow({ kind: 'compose', accountId, mode: 'new', mailto: href, signature: request?.signature ?? '' })}
       {darkMode}
       isJunk={email.folder === 'junk'}
       focused
