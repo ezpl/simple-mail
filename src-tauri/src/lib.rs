@@ -40,6 +40,7 @@ mod tasks;
 mod star_reminders;
 mod sorting;
 mod mail_rules;
+mod code_expiry;
 
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -2581,6 +2582,10 @@ async fn sync_mail(
                 Ok(n) if n > 0 => log::info!("mail rules [{}]: moved {} message(s)", acct, n),
                 Ok(_) => {}
                 Err(e) => log::error!("mail rules [{}] failed: {}", acct, e),
+            }
+            // Gated inside on the one-time code setting and a language model.
+            if let Err(e) = code_expiry::judge_new_mail(&db, &app_for_ai, &acct).await {
+                log::error!("code expiry [{}] failed: {}", acct, e);
             }
             match ai_service::classify_new_mail(&db, &app_for_ai, &acct).await {
                 Ok(n) if n > 0 => log::info!("ai classify [{}]: applied {} verdict(s)", acct, n),
@@ -8490,6 +8495,7 @@ pub fn run() {
             tasks::init_tables(&conn).expect("failed to initialize task tables");
             star_reminders::init_tables(&conn).expect("failed to initialize star reminder table");
             mail_rules::init_tables(&conn).expect("failed to initialize mail rule tables");
+            code_expiry::init_tables(&conn).expect("failed to initialize code expiry table");
 
             // Only seed mock data in debug builds (tauri dev).
             // Release builds (tauri build) start with an empty database.
@@ -8514,6 +8520,7 @@ pub fn run() {
             // Resume offline-download workers for any accounts that had the
             // toggle enabled in a previous session.
             resume_offline_workers(app.handle().clone(), db.clone(), storage_dir.clone());
+            code_expiry::start(db.clone(), app.handle().clone());
             install_webview_cache_model(app);
 
             Ok(())

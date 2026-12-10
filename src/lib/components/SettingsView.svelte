@@ -1678,6 +1678,18 @@
     void loadMailRules();
   });
 
+  // ── One-time codes: the moment the setting was switched on, '' when off ──
+  const CODE_EXPIRY_KEY = 'ai_code_expiry_since';
+  let codeExpirySince = $state('');
+  $effect(() => {
+    if (selectedTab !== 'ai') return;
+    loadSetting(CODE_EXPIRY_KEY).then((v) => { codeExpirySince = v ?? ''; }).catch(() => {});
+  });
+  function toggleCodeExpiry() {
+    codeExpirySince = codeExpirySince ? '' : new Date().toISOString();
+    fireSetSetting(CODE_EXPIRY_KEY, codeExpirySince);
+  }
+
   // ── Mail rules ──
   let mailRules = $state<MailRule[]>([]);
   let rulesAiAvailable = $state(false);
@@ -3415,6 +3427,24 @@
               </div>
             </div>
           </section>
+
+          {#if aiForm.enabled}
+            <section class="settings-section">
+              <h4 class="section-title"><span class="ai-mark">AI</span> {t('codeExpiry.title')}</h4>
+              <p class="dav-description">{t('codeExpiry.description')}</p>
+              <div class="detail-form">
+                <div class="form-row toggle-row">
+                  <button type="button" class="toggle-switch" class:on={!!codeExpirySince} aria-pressed={!!codeExpirySince} aria-label={t('codeExpiry.enable')}
+                    disabled={!aiForm.baseUrl.trim()} onclick={toggleCodeExpiry}>
+                    <span class="toggle-knob"></span>
+                  </button>
+                  <span class="form-label toggle-label">{t('codeExpiry.enable')}</span>
+                </div>
+                {#if !aiForm.baseUrl.trim()}<p class="dav-description">{t('codeExpiry.needsLanguageModel')}</p>{/if}
+                <p class="dav-description"><strong>{t('settings.aiPrivacyLabel')}</strong> {t('codeExpiry.aiStatement')}</p>
+              </div>
+            </section>
+          {/if}
 
           <section class="settings-section">
             <h4 class="section-title">{t('settings.aiModelApi')}</h4>

@@ -1183,6 +1183,11 @@
     "suggestionDismiss": "Not now"
   },
   "codeExpiry": {
-    "movedTooltip": "A one-time code that has expired, moved to Deleted by the AI service's reading of its lifetime"
+    "movedTooltip": "A one-time code that has expired, moved to Deleted by the AI service's reading of its lifetime",
+    "title": "One-time codes",
+    "description": "Sign-in and verification code mail moves to Deleted when its code expires, as the message states it (\"expires in 10 minutes\" or a time). Only mail that arrives after this is switched on; mail without a stated expiry, flagged or replied to, moved out of the Inbox or brought back by hand stays. Expired codes are moved only while Simple Mail is open.",
+    "enable": "Move expired one-time codes to Deleted",
+    "needsLanguageModel": "Needs a language model under Model API.",
+    "aiStatement": "The sender, subject, date and the start of the text of each new Inbox message are sent to the AI service to recognise a one-time code and its lifetime."
   }
 }

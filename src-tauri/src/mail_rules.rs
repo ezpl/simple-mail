@@ -286,10 +286,11 @@ pub fn set_enabled(conn: &Connection, id: &str, enabled: bool) -> rusqlite::Resu
     conn.execute("UPDATE mail_rules SET enabled = ?2 WHERE id = ?1", params![id, enabled as i64]).map(|_| ())
 }
 
-/// How each listed message was moved: 'rule' or 'ai_rule'.
+/// How each listed message was moved: 'rule', 'ai_rule' or 'ai_code' (code_expiry.rs).
 pub fn moved_marks(conn: &Connection, in_view: &str, p: &[&dyn rusqlite::ToSql]) -> HashMap<String, String> {
     let sql = format!(
-        "SELECT email_id, CASE WHEN ai = 1 THEN 'ai_rule' ELSE 'rule' END FROM mail_rule_moves WHERE email_id IN {in_view}"
+        "SELECT email_id, CASE WHEN ai = 1 THEN 'ai_rule' ELSE 'rule' END FROM mail_rule_moves WHERE email_id IN {in_view}
+         UNION ALL SELECT email_id, 'ai_code' FROM code_expiry WHERE state = 'moved' AND email_id IN {in_view}"
     );
     let Ok(mut stmt) = conn.prepare(&sql) else { return HashMap::new() };
     let Ok(rows) = stmt.query_map(p, |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) else {
