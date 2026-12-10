@@ -1239,7 +1239,8 @@
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4" />
               </svg>
-              {newestFirst ? t('readingPane.newestFirst') : t('readingPane.oldestFirst')}
+              <!-- The label names what pressing does, not the order shown. -->
+              {newestFirst ? t('readingPane.showOldestFirst') : t('readingPane.showNewestFirst')}
             </button>
           {/if}
         </div>
