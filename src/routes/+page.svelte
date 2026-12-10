@@ -3314,7 +3314,7 @@
   }
 
   /** Move messages at once in the list with one batched server call; a refusal puts them back and says why. */
-  function moveMany(targets: Email[], targetFolder: string, action: 'move' | 'archive' | 'junk', toastKey: 'moved' | 'archived' | 'movedToJunk' | 'movedToInbox', extra: MailSingleUndo[] = [], targetAccount = '') {
+  function moveMany(targets: Email[], targetFolder: string, action: 'move' | 'archive' | 'junk', toastKey: 'moved' | 'archived' | 'movedToJunk' | 'movedToInbox', targetAccount = '') {
     if (!activeAccountId || targets.length === 0) return;
     const shown = targets.length;
     // A folder of another account: each message's account is its source. Of a message with copies one
@@ -3342,7 +3342,7 @@
     targets = own.filter((e) => e.folder !== folderFor(e));
     if (targets.length === 0) return;
     const entries: MailSingleUndo[] = targets.map((e): MailSingleUndo => ({ view: 'mail', action, emailId: e.id, prevFolder: e.folder }));
-    entries.push(...extra);
+    entries.push(...junkRuleEntries(targets, folderFor));
     selectAfter(targets);
     const moves = byOwner(targets).flatMap(([accountId, list]) =>
       [...new Set(list.map(folderFor))].map((folder) => ({ accountId, folder, list: list.filter((e) => folderFor(e) === folder) })));
@@ -3356,11 +3356,21 @@
     clearBatchSelection();
   }
 
+  /** Every move into Junk records its senders as junk, and every move out of it as not junk; deleting
+   *  from Junk records nothing. */
+  function junkRuleEntries(targets: Email[], folderFor: (e: Email) => string): MailSingleUndo[] {
+    return [
+      ...senderRuleEntry(targets.filter((e) => e.folder !== 'junk' && folderFor(e) === 'junk'), 'junk'),
+      ...senderRuleEntry(targets.filter((e) => e.folder === 'junk' && !['junk', 'deleted'].includes(folderFor(e))), 'not_junk'),
+    ];
+  }
+
   /** Move to a folder of another account: stored there first, removed from the source once stored. The
    *  messages leave the list at once; the copies show when the target account has synced that folder. */
   function moveAcross(targets: Email[], targetAccount: string, targetFolder: string) {
     const groups = byOwner(targets);
     undoMail = null;
+    junkRuleEntries(targets, () => targetFolder); // No undo: a move across accounts has none.
     selectAfter(targets);
     dropEmails(new Set(targets.map((e) => e.id)));
     const target = accounts.find((a) => a.id === targetAccount);
@@ -3383,7 +3393,7 @@
   function handleDropMessages(folderId: string, accountId: string) {
     const targets = mailPool.filter((e) => dragIds.includes(e.id) && (e.folder !== folderId || ownerOf(e.id) !== accountId));
     dragIds = [];
-    moveMany(targets, folderId, 'move', 'moved', [], accountId);
+    moveMany(targets, folderId, 'move', 'moved', accountId);
   }
 
   /** Optimistically mirror the backend's up-front local change so the list
@@ -3463,7 +3473,7 @@
       fireSetSetting(recentFoldersKey, JSON.stringify(recentMoveFolders));
     }
     const account = targetAccount || activeAccountId;
-    moveMany(getActionTargets().filter((e) => e.folder !== targetFolder || ownerOf(e.id) !== account), targetFolder, 'move', 'moved', [], account);
+    moveMany(getActionTargets().filter((e) => e.folder !== targetFolder || ownerOf(e.id) !== account), targetFolder, 'move', 'moved', account);
   }
   /** The other accounts' folders, offered in the move menus. */
   let moveAccounts = $derived(accounts.length > 1
@@ -3486,8 +3496,7 @@
     const target: string = anyNonJunk ? 'junk' : 'inbox';
     const toMove = targets.filter((e) => e.folder !== target);
     if (toMove.length === 0) return;
-    const rule = senderRuleEntry(toMove, target === 'junk' ? 'junk' : 'not_junk');
-    moveMany(toMove, target, 'junk', target === 'junk' ? 'movedToJunk' : 'movedToInbox', rule);
+    moveMany(toMove, target, 'junk', target === 'junk' ? 'movedToJunk' : 'movedToInbox');
   }
 
   /** Apply a backend-pushed echo to every view holding the message.
