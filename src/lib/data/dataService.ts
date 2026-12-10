@@ -993,8 +993,9 @@ export const removeMailRule = (id: string) => call<void>('remove_mail_rule', { i
 export const reorderMailRules = (ids: string[]) => call<void>('reorder_mail_rules', { ids });
 export const setMailRuleEnabled = (id: string, enabled: boolean) => call<void>('set_mail_rule_enabled', { id, enabled });
 /** How many Inbox messages the rule would move now; nothing moves. */
-export const previewMailRule = (id: string) => call<number>('preview_mail_rule', { id });
-export const runMailRule = (id: string) => call<number>('run_mail_rule', { id });
+/** The ids of the Inbox messages a rule would move now; a plain-words rule asks the AI service. */
+export const previewMailRule = (id: string) => call<string[]>('preview_mail_rule', { id });
+export const runMailRule = (id: string, emailIds: string[]) => call<number>('run_mail_rule', { id, emailIds });
 export async function mailRuleSuggestion(accountId: string): Promise<MailRuleSuggestion | null> {
   if (!isTauri()) return null;
   return call('mail_rule_suggestion', { accountId });

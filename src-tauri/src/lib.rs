@@ -1889,19 +1889,22 @@ fn all_account_ids(conn: &Connection) -> Result<Vec<String>, String> {
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
 }
 
-/// How many Inbox messages a saved rule would move now. Nothing moves.
+/// The Inbox messages a saved rule would move now, as message ids. Nothing moves.
 #[tauri::command]
-fn preview_mail_rule(state: tauri::State<'_, AppState>, id: String) -> Result<usize, String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let rule = mail_rules::list(&conn).map_err(|e| e.to_string())?.into_iter().find(|r| r.id == id).ok_or("rule not found")?;
-    Ok(mail_rules::preview(&conn, &rule, &all_account_ids(&conn)?)?.len())
+async fn preview_mail_rule(state: tauri::State<'_, AppState>, id: String) -> Result<Vec<String>, String> {
+    let (rule, accounts) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let rule = mail_rules::list(&conn).map_err(|e| e.to_string())?.into_iter().find(|r| r.id == id).ok_or("rule not found")?;
+        (rule, all_account_ids(&conn)?)
+    };
+    Ok(mail_rules::find(&state.db, &rule, &accounts).await?.into_iter().map(|(_, m)| m).collect())
 }
 
-/// Run a saved rule on the Inbox now. Returns how many messages moved.
+/// Run a saved rule now on the messages its preview counted. Returns how many messages moved.
 #[tauri::command]
-async fn run_mail_rule(app: tauri::AppHandle, state: tauri::State<'_, AppState>, id: String) -> Result<usize, String> {
+async fn run_mail_rule(app: tauri::AppHandle, state: tauri::State<'_, AppState>, id: String, email_ids: Vec<String>) -> Result<usize, String> {
     let accounts = all_account_ids(&*state.db.lock().map_err(|e| e.to_string())?)?;
-    mail_rules::run_now(&state.db, &app, &id, &accounts).await
+    mail_rules::run_now(&state.db, &app, &id, &accounts, &email_ids).await
 }
 
 /// A rule to suggest after repeated hand moves, when AI is configured.

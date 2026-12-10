@@ -523,13 +523,17 @@ pub async fn run_on_new_mail(db: &Arc<Mutex<Connection>>, app: &AppHandle, accou
     Ok(moved)
 }
 
-/// Inbox messages of every account the rule applies to that it would move now. Plain criteria only; a
-/// plain-words rule is not run on existing mail. Returns (account id, message id) pairs.
+/// How many messages Run now asks the AI service about at most, newest first per account.
+const RUN_NOW_AI_CAP: usize = 100;
+
+/// Inbox messages of every account the rule applies to that its plain criteria let through now; a
+/// plain-words criterion is still to be asked. Returns (account id, message id) pairs.
 pub fn preview(conn: &Connection, rule: &MailRule, account_ids: &[String]) -> Result<Vec<(String, String)>, String> {
-    if rule.uses_ai() {
-        return Err("a rule in plain words runs on new mail only".into());
-    }
-    let mut out = Vec::new();
+    Ok(candidates(conn, rule, account_ids)?.into_iter().map(|(a, m)| (a, m.id)).collect())
+}
+
+fn candidates(conn: &Connection, rule: &MailRule, account_ids: &[String]) -> Result<Vec<(String, Message)>, String> {
+    let mut out: Vec<(String, Message)> = Vec::new();
     let mut logins = std::collections::HashSet::new();
     for a in account_ids.iter().filter(|a| (rule.account_id.is_empty() || **a == rule.account_id) && has_target(conn, rule, a)) {
         let view = crate::login::view_of(conn, a).map_err(|e| e.to_string())?;
@@ -539,23 +543,46 @@ pub fn preview(conn: &Connection, rule: &MailRule, account_ids: &[String]) -> Re
         }
         let single = [MailRule { enabled: true, ..rule.clone() }];
         for m in inbox_messages(conn, a, false, i64::MAX)? {
-            if out.iter().any(|(_, id)| *id == m.id) {
+            if out.iter().any(|(_, o)| o.id == m.id) {
                 continue;
             }
-            if let Outcome::Move(_) = decide(&single, a, &m, &HashMap::new()) {
-                out.push((a.clone(), m.id));
+            if let Outcome::Move(_) | Outcome::Ask(_) = decide(&single, a, &m, &HashMap::new()) {
+                out.push((a.clone(), m));
             }
         }
     }
     Ok(out)
 }
 
-/// Move the messages `preview` found, re-checked against the rule as it is now. Returns how many moved.
-pub async fn run_now(db: &Arc<Mutex<Connection>>, app: &AppHandle, rule_id: &str, account_ids: &[String]) -> Result<usize, String> {
+/// The messages a saved rule would move now: the plain criteria, then the plain-words criterion asked of the
+/// AI service for at most RUN_NOW_AI_CAP of them. Returns (account id, message id) pairs.
+pub async fn find(db: &Arc<Mutex<Connection>>, rule: &MailRule, account_ids: &[String]) -> Result<Vec<(String, String)>, String> {
+    let (found, cfg) = {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        (candidates(&conn, rule, account_ids)?, ai_config::load_ai_config(&conn).map_err(|e| e.to_string())?)
+    };
+    if !rule.uses_ai() {
+        return Ok(found.into_iter().map(|(a, m)| (a, m.id)).collect());
+    }
+    if !ai_available(&cfg) {
+        return Err("the AI service is not set up".into());
+    }
+    let mut out = Vec::new();
+    for (a, m) in found.into_iter().take(RUN_NOW_AI_CAP) {
+        if ask_ai(&cfg, &rule.ai_criterion, &m).await == AiAnswer::Yes {
+            out.push((a, m.id));
+        }
+    }
+    Ok(out)
+}
+
+/// Move the messages `find` counted (`chosen`), re-checked against the rule's plain criteria as it is now; the
+/// AI answers given for the count stand. Returns how many moved.
+pub async fn run_now(db: &Arc<Mutex<Connection>>, app: &AppHandle, rule_id: &str, account_ids: &[String], chosen: &[String]) -> Result<usize, String> {
     let (rule, found) = {
         let conn = db.lock().map_err(|e| e.to_string())?;
         let rule = list(&conn).map_err(|e| e.to_string())?.into_iter().find(|r| r.id == rule_id).ok_or("rule not found")?;
-        let found = preview(&conn, &rule, account_ids)?;
+        let found: Vec<(String, String)> = preview(&conn, &rule, account_ids)?.into_iter().filter(|(_, id)| chosen.contains(id)).collect();
         (rule, found)
     };
     let mut by_account: HashMap<String, Vec<String>> = HashMap::new();
@@ -582,7 +609,7 @@ pub async fn run_now(db: &Arc<Mutex<Connection>>, app: &AppHandle, rule_id: &str
             let Some(folder) = folder else { continue };
             if folder == rule.target() {
                 moved += 1;
-                events::emit_email_auto_moved(app, &account, id, "rule");
+                events::emit_email_auto_moved(app, &account, id, if rule.uses_ai() { "ai_rule" } else { "rule" });
             } else {
                 conn.execute("DELETE FROM mail_rule_moves WHERE email_id = ?1", [id]).ok();
             }

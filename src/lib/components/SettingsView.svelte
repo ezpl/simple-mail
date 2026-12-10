@@ -1824,10 +1824,12 @@
     ruleError = '';
     ruleNote = '';
     try {
-      const count = await previewMailRule(r.id);
-      if (count === 0) { ruleNote = t('rules.runNone'); return; }
-      if (!(await ask(t('rules.runConfirm', { count })))) return;
-      ruleNote = t('rules.runDone', { count: await runMailRule(r.id) });
+      if (r.aiCriterion) ruleNote = t('rules.runAsking');
+      const ids = await previewMailRule(r.id);
+      ruleNote = '';
+      if (ids.length === 0) { ruleNote = t('rules.runNone'); return; }
+      if (!(await ask(t('rules.runConfirm', { count: ids.length })))) return;
+      ruleNote = t('rules.runDone', { count: await runMailRule(r.id, ids) });
     } catch (e) {
       ruleError = String(e);
     }
@@ -3488,7 +3490,7 @@
                   <span class="ai-recent-source">{accountName(r.accountId)}</span>
                   <button class="account-reorder-btn" disabled={i === 0} onclick={() => moveRule(i, -1)} aria-label={t('settings.moveUp')} data-tooltip={t('settings.moveUp')}>↑</button>
                   <button class="account-reorder-btn" disabled={i === mailRules.length - 1} onclick={() => moveRule(i, 1)} aria-label={t('settings.moveDown')} data-tooltip={t('settings.moveDown')}>↓</button>
-                  <button class="btn btn-secondary btn-sm" disabled={!!r.aiCriterion} data-tooltip={r.aiCriterion ? t('rules.runNowAi') : t('rules.runNowTooltip')} onclick={() => runRuleNow(r)}>{t('rules.runNow')}</button>
+                  <button class="btn btn-secondary btn-sm" disabled={!!r.aiCriterion && !rulesAiAvailable} data-tooltip={r.aiCriterion ? t('rules.runNowAi') : t('rules.runNowTooltip')} onclick={() => runRuleNow(r)}>{t('rules.runNow')}</button>
                   <button class="btn btn-secondary btn-sm" onclick={() => editRule(r)}>{t('rules.edit')}</button>
                   <button class="btn btn-secondary btn-sm" onclick={() => dropMailRule(r)}>{t('common.remove')}</button>
                 </div>
