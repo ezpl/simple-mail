@@ -74,8 +74,15 @@ pub(crate) fn same_origin(a: &str, b: &str) -> bool {
     }
 }
 
+/// A server that stops answering fails the request instead of holding the sync forever; the read
+/// timeout restarts with every chunk, so a large, slow REPORT still completes.
+pub(crate) const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+pub(crate) const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub(crate) fn build_client() -> Result<Client> {
     Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
         .danger_accept_invalid_certs(false)
         .user_agent(crate::identity::http_user_agent())
         .build()

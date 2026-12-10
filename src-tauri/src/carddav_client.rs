@@ -109,6 +109,8 @@ pub async fn download_photo(url: &str, book_url: &str, username: &str, password:
     // No redirects: one could lead to another host.
     let client = Client::builder()
         .user_agent(crate::identity::http_user_agent())
+        .connect_timeout(crate::caldav_client::CONNECT_TIMEOUT)
+        .read_timeout(crate::caldav_client::READ_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .ok()?;
