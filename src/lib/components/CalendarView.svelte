@@ -24,6 +24,7 @@
   import { firstDayOfWeek, firstWeekRule, showWeekNumbers, formatLocale } from '$lib/regional.svelte';
   import DatePicker from './DatePicker.svelte';
   import Select from './Select.svelte';
+  import { calendarKey, calendarPickerOptions, preferredCalendar, rememberCalendar } from '$lib/calendarPicker.svelte';
   import TimePicker from './TimePicker.svelte';
 
   interface Props {
@@ -31,7 +32,10 @@
     categories: CalendarCategory[];
     viewMode: CalendarViewMode;
     contacts?: FullContact[];
-    onSaveEvent?: (event: CalendarEvent) => void;
+    /** `accountId` is the chosen calendar's account; a saved event whose calendar changed moves there. */
+    onSaveEvent?: (event: CalendarEvent, accountId?: string) => void;
+    /** A copy of a saved event in the chosen calendar, of any account. */
+    onDuplicateEvent?: (eventId: string, accountId: string | undefined, calendarId: string) => void;
     onDeleteEvent?: (eventId: string, instanceDate?: string, deleteMode?: 'single' | 'future' | 'all') => void;
     requestNewEvent?: number;
     onResetNewEvent?: () => void;
@@ -51,7 +55,7 @@
     accountGroups?: AccountGroup[];
   }
 
-  let { events, categories, viewMode, contacts = [], onSaveEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest, onRespondEvent, onVisibilityChange, ownAddresses = [], accountGroups = [] }: Props = $props();
+  let { events, categories, viewMode, contacts = [], onSaveEvent, onDuplicateEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest, onRespondEvent, onVisibilityChange, ownAddresses = [], accountGroups = [] }: Props = $props();
 
   /** Someone else organised it: only the user's own answer can change. */
   function isInvitation(e: CalendarEvent): boolean {
@@ -67,12 +71,8 @@
     return e.attendees?.find((a) => ownAddresses.includes(a.email.toLowerCase()))?.status;
   }
 
-  /** Someone else's meeting not yet accepted: unanswered or tentatively accepted. */
-  function isTentative(e: CalendarEvent): boolean {
-    if (!isInvitation(e)) return false;
-    const status = ownStatus(e);
-    return !status || status === 'NEEDS-ACTION' || status === 'TENTATIVE';
-  }
+  const isTentative = (e: CalendarEvent) => isInvitation(e) && ownStatus(e) === 'TENTATIVE';
+  const isUnanswered = (e: CalendarEvent) => isInvitation(e) && (ownStatus(e) ?? 'NEEDS-ACTION') === 'NEEDS-ACTION';
 
   function statusLabel(status?: string): string {
     return t(`invite.status.${status || 'NEEDS-ACTION'}`);
@@ -92,7 +92,10 @@
     return key ? t(key) : cat.name;
   }
 
-  const HOUR_HEIGHT = 48;
+  // The hours stretch to fill the day and week views; in a low window they keep this height and scroll.
+  const MIN_HOUR_HEIGHT = 48;
+  let gridHeight = $state(0);
+  let hourHeight = $derived(Math.max(MIN_HOUR_HEIGHT, gridHeight / 24));
   const SLOT_MINUTES = 15;
   const START_HOUR = 0;
   const END_HOUR = 24;
@@ -130,8 +133,9 @@
     events.filter((e) => (visibleCategories.includes(e.calendarId) || isTask(e)) &&
       !(since && (e.recurrence ? e.recurrence.endDate && new Date(e.recurrence.endDate + 'T23:59:59') < since : e.end < since))).map((e) => {
       const moved = drag?.moved && !drag.cancelled && drag.id === e.id ? drag : pendingMoves[e.id];
-      return moved ? { ...e, start: moved.start, end: moved.end } : e;
-    })
+      if (!moved) return [e];
+      return e.recurrence ? [e, { ...e, recurrence: undefined, start: moved.start, end: moved.end }] : [{ ...e, start: moved.start, end: moved.end }];
+    }).flat()
   );
 
   // ── Search results ──
@@ -310,10 +314,23 @@
 
   /** A virtual instance of a recurring event on `day`, or null when the series does not land on that day. */
   function getRecurringInstanceForDay(event: CalendarEvent, day: Date): CalendarEvent | null {
-    const instStart = since && day < since ? null : occurrenceOn(event, day);
-    if (!instStart) return null;
-    return { ...event, start: instStart, end: new Date(instStart.getTime() + event.end.getTime() - event.start.getTime()) };
+    const moved = event.changed?.find((c) => onDay(c, day));
+    if (moved) return { ...event, title: moved.title, location: moved.location, start: moved.start, end: moved.end };
+    // An occurrence that started on an earlier day and runs into this one shows here too.
+    const length = event.end.getTime() - event.start.getTime();
+    for (let k = 0; k <= Math.ceil(length / 86400000); k++) {
+      const from = new Date(day.getFullYear(), day.getMonth(), day.getDate() - k);
+      const instStart = since && from < since ? null : occurrenceOn(event, from);
+      if (!instStart) continue;
+      const end = new Date(instStart.getTime() + length);
+      if (k === 0 || end > startOfDay(day)) return { ...event, start: instStart, end };
+    }
+    return null;
   }
+
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  /** Whether a single event starts on `day` or runs into it from an earlier day. */
+  const onDay = (e: Pick<CalendarEvent, 'start' | 'end'>, day: Date) => isSameDay(e.start, day) || (e.start < startOfDay(day) && e.end > startOfDay(day));
 
   function getEventsForDay(day: Date): CalendarEvent[] {
     const result: CalendarEvent[] = [];
@@ -321,7 +338,7 @@
       if (e.recurrence) {
         const inst = getRecurringInstanceForDay(e, day);
         if (inst && !inst.isAllDay) result.push(inst);
-      } else if (!e.isAllDay && isSameDay(e.start, day)) {
+      } else if (!e.isAllDay && onDay(e, day)) {
         result.push(e);
       }
     }
@@ -381,7 +398,7 @@
       if (e.recurrence) {
         const inst = getRecurringInstanceForDay(e, day);
         if (inst?.isAllDay) result.push(inst);
-      } else if (e.isAllDay && isSameDay(e.start, day)) {
+      } else if (e.isAllDay && onDay(e, day)) {
         result.push(e);
       }
     }
@@ -394,7 +411,7 @@
       if (e.recurrence) {
         const inst = getRecurringInstanceForDay(e, day);
         if (inst) result.push(inst);
-      } else if (isSameDay(e.start, day)) {
+      } else if (onDay(e, day)) {
         result.push(e);
       }
     }
@@ -427,11 +444,13 @@
     });
   }
 
-  function getEventStyle(event: CalendarEvent, column = 0, totalColumns = 1): string {
-    const startMinutes = event.start.getHours() * 60 + event.start.getMinutes();
-    const endMinutes = event.end.getHours() * 60 + event.end.getMinutes();
-    const top = (startMinutes / 60) * HOUR_HEIGHT;
-    const height = Math.max(((endMinutes - startMinutes) / 60) * HOUR_HEIGHT, 20);
+  function getEventStyle(event: CalendarEvent, column = 0, totalColumns = 1, day = event.start): string {
+    // A part of an event that crosses midnight fills the day from its start or to its end.
+    const dayStart = startOfDay(day), dayEnd = new Date(dayStart.getFullYear(), dayStart.getMonth(), dayStart.getDate() + 1);
+    const startMinutes = event.start < dayStart ? 0 : event.start.getHours() * 60 + event.start.getMinutes();
+    const endMinutes = event.end >= dayEnd ? 24 * 60 : event.end.getHours() * 60 + event.end.getMinutes();
+    const top = (startMinutes / 60) * hourHeight;
+    const height = Math.max(((endMinutes - startMinutes) / 60) * hourHeight, 20);
     const widthPct = 100 / totalColumns;
     const leftPct = column * widthPct;
     return `top: ${top}px; height: ${height}px; left: calc(${leftPct}% + 2px); width: calc(${widthPct}% - 6px); background: ${event.color}80; border-left: 4px solid ${event.color}; color: var(--text-primary);`;
@@ -469,7 +488,7 @@
 
   function columnMinutes(e: MouseEvent, col: HTMLElement): number {
     // getBoundingClientRect().top is already scroll-adjusted (viewport coords)
-    return minutesAtY(e.clientY - col.getBoundingClientRect().top, HOUR_HEIGHT);
+    return minutesAtY(e.clientY - col.getBoundingClientRect().top, hourHeight);
   }
 
   function selectBetween(date: Date, anchor: number, slot: number) {
@@ -560,7 +579,7 @@
   }
 
   // ── Drag an event to a new time or day ──
-  // Recurring events are not dragged: the edit path saves the whole series, with no single-occurrence edit.
+  // A dropped occurrence of a series asks which occurrences move, as an edit does.
   type DragKind = 'timed' | 'allDay' | 'month';
   let drag = $state<{
     id: string; kind: DragKind; x: number; y: number; origStart: Date; origEnd: Date;
@@ -599,7 +618,7 @@
   });
 
   function startDrag(e: PointerEvent, event: CalendarEvent, kind: DragKind) {
-    if (e.button !== 0 || event.recurrence || isInvitation(event) || isTask(event)) return;
+    if (e.button !== 0 || isInvitation(event) || isTask(event)) return;
     drag = { id: event.id, kind, x: e.clientX, y: e.clientY, origStart: event.start, origEnd: event.end, start: event.start, end: event.end, moved: false, cancelled: false };
     window.addEventListener('pointermove', moveDrag);
     window.addEventListener('pointerup', endDrag);
@@ -614,7 +633,7 @@
     const o = drag.origStart;
     const duration = drag.origEnd.getTime() - o.getTime();
     const start = drag.kind === 'timed'
-      ? new Date(y, m - 1, d, 0, draggedStartMinutes(o.getHours() * 60 + o.getMinutes(), e.clientY - drag.y, HOUR_HEIGHT, duration / 60000))
+      ? new Date(y, m - 1, d, 0, draggedStartMinutes(o.getHours() * 60 + o.getMinutes(), e.clientY - drag.y, hourHeight, duration / 60000))
       : new Date(y, m - 1, d, o.getHours(), o.getMinutes(), o.getSeconds());
     drag.start = start;
     // A whole-day move shifts both ends by calendar days, so a clock change on the way adds no day.
@@ -634,6 +653,7 @@
     if (d.cancelled || d.start.getTime() === d.origStart.getTime()) return;
     const original = events.find((ev) => ev.id === d.id);
     if (!original) return;
+    if (original.recurrence) { pendingEdit = { series: original, occStart: d.origStart, edited: { ...original, start: d.start, end: d.end } }; return; }
     pendingMoves[d.id] = { start: d.start, end: d.end };
     onSaveEvent?.({ ...original, start: d.start, end: d.end });
   }
@@ -659,42 +679,23 @@
     setTimeout(() => window.removeEventListener('click', stop, true), 0);
   }
 
-  // Auto-scroll Day/Week view to earliest event or 6 AM (minus 15 min gap)
-  let lastAutoScroll = '';
+  // Day and week views open centred on 12:00; scrolling afterwards is the user's own.
+  let centredView = '';
   $effect(() => {
-    if (!timeGridScrollEl || viewMode === 'month') return;
-
-    // Track the view, the dates and the stored events only: a drag's state must not scroll the grid.
-    const days = viewMode === 'day' ? [currentDate] : weekDays;
-    void events; void visibleCategories;
-    const dayEvents = untrack(() => days.flatMap((d) => getEventsForDay(d)));
-
-    // Earliest event start in minutes from midnight
-    let earliestMinutes = 6 * 60; // default 6:00 AM
-    for (const ev of dayEvents) {
-      const m = ev.start.getHours() * 60 + ev.start.getMinutes();
-      if (m < earliestMinutes) earliestMinutes = m;
-    }
-
-    // Subtract 15 min gap, clamp to 0
-    const scrollMinutes = Math.max(0, earliestMinutes - 15);
-    const scrollPx = (scrollMinutes / 60) * HOUR_HEIGHT;
-    // A save that leaves the target unchanged keeps the user's own scroll position.
-    const key = `${viewMode}|${days[0]?.toDateString()}|${scrollPx}`;
-    if (key === lastAutoScroll) return;
-    lastAutoScroll = key;
-
-    // Use tick-like delay so DOM is ready
+    if (viewMode === 'month') { centredView = ''; return; }
+    if (!timeGridScrollEl || !gridHeight || centredView === viewMode) return;
+    centredView = viewMode;
+    const noon = 12 * untrack(() => hourHeight);
     requestAnimationFrame(() => {
-      if (timeGridScrollEl) {
-        timeGridScrollEl.scrollTop = scrollPx;
-      }
+      if (timeGridScrollEl) timeGridScrollEl.scrollTop = noon - timeGridScrollEl.clientHeight / 2;
     });
   });
 
   // ── Event Edit/Create Modal ──
   let showEventModal = $state(false);
   let editingEventId = $state<string | null>(null);
+  /** Start of the occurrence a series was opened from, for the choice of occurrences on save. */
+  let editingOccurrence: Date | null = null;
 
   let evTitle = $state('');
   let evDate = $state('');
@@ -728,7 +729,10 @@
   });
   let evLocation = $state('');
   let evDescription = $state('');
-  let evCalendarId = $state('');
+  // The chosen calendar as "account|calendar": two accounts may use the same calendar id.
+  let evCalendarKey = $state('');
+  let evCalendarId = $derived(evCalendarKey.slice(evCalendarKey.indexOf('|') + 1));
+  let evCalendarAccount = $derived(evCalendarKey.slice(0, Math.max(0, evCalendarKey.indexOf('|'))) || undefined);
   let evIsAllDay = $state(false);
   let evIsOnline = $state(false);
   let evMeetingUrl = $state('');
@@ -821,13 +825,45 @@
     { value: 'yearly',  label: t('calendar.years') },
   ]);
 
-  // A saved event stays in its own account; a new one may go to any account's calendar.
-  let evAccountId = $state<string | undefined>();
-  let calendarOptions = $derived(categories
-    .filter((c) => !evAccountId || c.accountId === evAccountId)
-    .map((c) => ({ value: c.id, label: accountGroups.length ? `${calendarDisplayName(c)} (${accountGroups.find((g) => g.id === c.accountId)?.label ?? ''})` : calendarDisplayName(c) })));
+  // Any account's calendar, for a new event and for moving or duplicating a saved one.
+  // A saved event's own calendar, listed even when read-only.
+  let ownCalendarKey = $state('');
+  let calendarOptions = $derived(calendarPickerOptions(categories, accountGroups, ownCalendarKey, calendarDisplayName));
 
   let showDeleteRecurDialog = $state(false);
+  /** An edit or drop of one occurrence of a series, waiting for the choice of occurrences it applies to. */
+  let pendingEdit = $state<{ series: CalendarEvent; occStart: Date; edited: CalendarEvent; accountId?: string } | null>(null);
+
+  function closeRecurDialog() {
+    showDeleteRecurDialog = false;
+    pendingDeleteEvent = null;
+    pendingEdit = null;
+  }
+
+  const chooseRecur = (mode: 'single' | 'future' | 'all') => (pendingEdit ? applyRecurEdit(mode) : executeRecurDelete(mode));
+
+  function applyRecurEdit(mode: 'single' | 'future' | 'all') {
+    const p = pendingEdit;
+    pendingEdit = null;
+    const rec = p?.series.recurrence;
+    if (!p || !rec) return;
+    const { series, occStart, edited, accountId } = p;
+    const day = dayKey(occStart);
+    const length = edited.end.getTime() - edited.start.getTime();
+    if (mode === 'all' || (mode === 'future' && day === dayKey(series.start))) {
+      // The series keeps its first day; a change of day or time moves every occurrence alike.
+      const days = Math.round((startOfDay(edited.start).getTime() - startOfDay(occStart).getTime()) / 86400000);
+      const s = series.start;
+      const start = new Date(s.getFullYear(), s.getMonth(), s.getDate() + days, edited.start.getHours(), edited.start.getMinutes());
+      onSaveEvent?.({ ...edited, start, end: new Date(start.getTime() + length) }, accountId);
+      return;
+    }
+    // The series stops before this occurrence, or skips it; the change becomes an event of its own.
+    const before = new Date(occStart.getFullYear(), occStart.getMonth(), occStart.getDate() - 1);
+    onSaveEvent?.({ ...series, recurrence: mode === 'single' ? { ...rec, exdates: [...(rec.exdates ?? []), day] } : { ...rec, endDate: dayKey(before) } });
+    const recurrence = mode === 'single' || !edited.recurrence ? undefined : { ...edited.recurrence, exdates: edited.recurrence.exdates?.filter((d) => d > day) };
+    onSaveEvent?.({ ...edited, id: crypto.randomUUID(), uid: undefined, recurrence }, accountId);
+  }
   let pendingDeleteEvent = $state<CalendarEvent | null>(null);
   let pendingDeleteInstanceDate = $state<string>('');
 
@@ -897,6 +933,7 @@
 
   function openNewEvent(range?: { date: Date; from: number; to: number }) {
     editingEventId = null;
+    editingOccurrence = null;
     const d = range?.date ?? selectedSlot?.date ?? currentDate;
     const { from, to } = range ?? oneHourFrom(selectedSlot?.minutes ?? 9 * 60);
     evDate = dayKey(d);
@@ -906,8 +943,8 @@
     evTitle = '';
     evLocation = '';
     evDescription = '';
-    evCalendarId = categories[0]?.id ?? '';
-    evAccountId = undefined;
+    ownCalendarKey = '';
+    evCalendarKey = preferredCalendar(categories);
     evIsAllDay = false;
     evIsOnline = false;
     evMeetingUrl = '';
@@ -926,6 +963,7 @@
     // Someone else's meeting opens read-only, with the answer buttons.
     if (isInvitation(event) || isTask(event)) { selectedEvent = event; return; }
     editingEventId = event.id;
+    editingOccurrence = event.recurrence ? event.start : null;
     const s = event.start;
     evDate = `${s.getFullYear()}-${String(s.getMonth() + 1).padStart(2, '0')}-${String(s.getDate()).padStart(2, '0')}`;
     evStartTime = `${String(s.getHours()).padStart(2, '0')}:${String(s.getMinutes()).padStart(2, '0')}`;
@@ -937,8 +975,7 @@
     evTitle = event.title;
     evLocation = event.location ?? '';
     evDescription = event.description ?? '';
-    evCalendarId = event.calendarId;
-    evAccountId = categories.find((c) => c.id === event.calendarId)?.accountId;
+    evCalendarKey = ownCalendarKey = calendarKey(categories.find((c) => c.id === event.calendarId));
     evIsAllDay = event.isAllDay;
     evIsOnline = event.isOnlineMeeting ?? false;
     evMeetingUrl = event.meetingUrl ?? '';
@@ -1007,18 +1044,23 @@
     const endDays = evIsAllDay && evEndDays > 0 && eh === 0 && em === 0 ? evEndDays - 1 : evEndDays;
     const end = new Date(y, m - 1, d + endDays, evIsAllDay ? 23 : eh, evIsAllDay ? 59 : em);
     if (end < start) { document.getElementById('ev-end')?.focus(); return; }
-    const cat = categories.find((c) => c.id === evCalendarId);
+    const cat = categories.find((c) => calendarKey(c) === evCalendarKey);
+    rememberCalendar(evCalendarKey);
 
     // Auto-set yearly recurrence for birthday/anniversary calendars
     const catName = (cat?.name ?? '').toLowerCase();
     const isBirthdayOrAnniversary = catName.includes('birthday') || catName.includes('anniversary');
+    const series = editingEventId ? events.find((e) => e.id === editingEventId) : undefined;
+    const storedRec = series?.recurrence;
     const autoYearly = isBirthdayOrAnniversary && !evRepeats;
     const recurrence = (evRepeats || autoYearly) ? {
       freq: autoYearly ? 'yearly' : evRecurFreq,
       interval: autoYearly ? 1 : evRecurInterval,
       endDate: autoYearly ? undefined : (evRecurEndDate || undefined),
-      byDay: (!autoYearly && (evRecurFreq === 'monthly' || evRecurFreq === 'yearly') && evRecurByDayMode === 'weekday') ? deriveByDay(evDate) : undefined,
-      exdates: editingEventId ? events.find(e => e.id === editingEventId)?.recurrence?.exdates : undefined,
+      byDay: autoYearly ? undefined
+        : (evRecurFreq === 'monthly' || evRecurFreq === 'yearly') && evRecurByDayMode === 'weekday' ? deriveByDay(evDate)
+        : evRecurFreq === 'weekly' && storedRec?.freq === 'weekly' ? storedRec.byDay : undefined,
+      exdates: storedRec?.exdates,
     } : undefined;
 
     const ev: CalendarEvent = {
@@ -1039,9 +1081,10 @@
       alertMinutes: evAlertMinutes ?? undefined,
     };
 
-    onSaveEvent?.(ev);
-    if (!editingEventId) selection = null;
     showEventModal = false;
+    if (series?.recurrence && editingOccurrence) { pendingEdit = { series, occStart: editingOccurrence, edited: ev, accountId: evCalendarAccount }; return; }
+    onSaveEvent?.(ev, evCalendarAccount);
+    if (!editingEventId) selection = null;
   }
 
   function deleteEvent() {
@@ -1050,7 +1093,7 @@
       if (ev) {
         // Build instance with the date from the edit form
         const [y, m, d] = evDate.split('-').map(Number);
-        const instanceEvent = { ...ev, start: new Date(y, m - 1, d) };
+        const instanceEvent = { ...ev, start: editingOccurrence ?? new Date(y, m - 1, d) };
         confirmDeleteEvent(instanceEvent);
       }
       return;
@@ -1123,8 +1166,8 @@
 
   function scrollSlotIntoView(minutes: number): void {
     if (!timeGridScrollEl) return;
-    const slotTop = (minutes / 60) * HOUR_HEIGHT;
-    const slotBottom = slotTop + HOUR_HEIGHT;
+    const slotTop = (minutes / 60) * hourHeight;
+    const slotBottom = slotTop + hourHeight;
     const { scrollTop, clientHeight } = timeGridScrollEl;
     if (slotTop < scrollTop) {
       timeGridScrollEl.scrollTop = slotTop;
@@ -1266,10 +1309,9 @@
       {@const mine = group ? categories.filter((c) => c.accountId === group.id) : categories}
       {#if group}<AccountHead {group} />{/if}
       <div class="calendar-list" onmousedown={() => onFocusPaneRequest?.('cal-list-inner')}>
-        <h3 class="sidebar-section-title">{t('calendar.myCalendars')}</h3>
         {#each mine.filter(c => c.group !== 'other') as cat}
           {@const idx = categories.indexOf(cat)}
-          <label class="calendar-item" class:item-focused={calFocusedPane === 'cal-sidebar' && calInnerPane === 'cal-list-inner' && calListFocusedIndex === idx}>
+          <label class="calendar-item sidebar-row" class:item-focused={calFocusedPane === 'cal-sidebar' && calInnerPane === 'cal-list-inner' && calListFocusedIndex === idx}>
             <button
               type="button"
               class="toggle-switch"
@@ -1278,7 +1320,7 @@
               onclick={() => { cat.visible = !cat.visible; onVisibilityChange?.(); }}
               aria-label={t('calendar.toggle', { name: calendarDisplayName(cat) })}
             ><span class="toggle-knob"></span></button>
-            <span class="calendar-item-name">{calendarDisplayName(cat)}</span>
+            <span class="calendar-item-name" title={calendarDisplayName(cat)}>{calendarDisplayName(cat)}</span>
           </label>
         {/each}
       </div>
@@ -1288,7 +1330,7 @@
         <h3 class="sidebar-section-title">{t('calendar.otherCalendars')}</h3>
         {#each mine.filter(c => c.group === 'other') as cat}
           {@const idx = categories.indexOf(cat)}
-          <label class="calendar-item" class:item-focused={calFocusedPane === 'cal-sidebar' && calInnerPane === 'cal-list-inner' && calListFocusedIndex === idx}>
+          <label class="calendar-item sidebar-row" class:item-focused={calFocusedPane === 'cal-sidebar' && calInnerPane === 'cal-list-inner' && calListFocusedIndex === idx}>
             <button
               type="button"
               class="toggle-switch"
@@ -1297,7 +1339,7 @@
               onclick={() => { cat.visible = !cat.visible; onVisibilityChange?.(); }}
               aria-label={t('calendar.toggle', { name: calendarDisplayName(cat) })}
             ><span class="toggle-knob"></span></button>
-            <span class="calendar-item-name">{calendarDisplayName(cat)}</span>
+            <span class="calendar-item-name" title={calendarDisplayName(cat)}>{calendarDisplayName(cat)}</span>
           </label>
         {/each}
       </div>
@@ -1544,6 +1586,7 @@
                     class="month-event-pill"
                     class:dragging={drag?.moved && drag.id === event.id}
                     class:tentative={isTentative(event)}
+                    class:unanswered={isUnanswered(event)}
                     onpointerdown={(e) => startDrag(e, event, 'month')}
                     style="background: {event.color}80; color: var(--text-primary); border-left: 4px solid {event.color};"
                     onclick={() => (selectedEvent = event)}
@@ -1589,6 +1632,7 @@
                   class="all-day-event"
                   class:dragging={drag?.moved && drag.id === event.id}
                   class:tentative={isTentative(event)}
+                  class:unanswered={isUnanswered(event)}
                   onpointerdown={(e) => startDrag(e, event, 'allDay')}
                   style="background: {event.color}80; color: var(--text-primary); border-left: 4px solid {event.color};"
                   onclick={() => (selectedEvent = event)}
@@ -1602,12 +1646,12 @@
         </div>
 
         <!-- Time grid -->
-        <div class="time-grid-scroll" bind:this={timeGridScrollEl}>
-          <div class="time-grid" style="height: {(END_HOUR - START_HOUR) * HOUR_HEIGHT}px">
+        <div class="time-grid-scroll" bind:this={timeGridScrollEl} bind:clientHeight={gridHeight}>
+          <div class="time-grid" style="height: {(END_HOUR - START_HOUR) * hourHeight}px">
             <!-- Hour lines -->
             <div class="time-gutter-col">
               {#each hours as hour}
-                <div class="time-label" style="top: {hour * HOUR_HEIGHT}px">
+                <div class="time-label" style="top: {hour * hourHeight}px">
                   {#if hour !== 0}
                     {formatRegional(new Date(2024, 0, 1, hour), { hour: 'numeric' })}
                   {/if}
@@ -1618,8 +1662,8 @@
             <div class="day-columns" role="region" aria-label={t('calendar.timeGrid')} aria-describedby="cal-grid-status">
               <div id="cal-grid-status" class="visually-hidden" aria-live="polite">{gridStatus}</div>
               {#each hours as hour}
-                <div class="hour-line" style="top: {hour * HOUR_HEIGHT}px"></div>
-                <div class="half-hour-line" style="top: {hour * HOUR_HEIGHT + HOUR_HEIGHT / 2}px"></div>
+                <div class="hour-line" style="top: {hour * hourHeight}px"></div>
+                <div class="half-hour-line" style="top: {hour * hourHeight + hourHeight / 2}px"></div>
               {/each}
 
               {#each viewMode === 'day' ? [currentDate] : weekDays as day}
@@ -1636,19 +1680,19 @@
                   {#if viewMode === 'week' && !isWeekday}
                     <div class="non-working-shade" style="top: 0; bottom: 0"></div>
                   {:else if viewMode === 'week' && isWeekday}
-                    <div class="non-working-shade" style="top: 0; height: {8 * HOUR_HEIGHT}px"></div>
-                    <div class="non-working-shade" style="top: {17 * HOUR_HEIGHT}px; bottom: 0"></div>
+                    <div class="non-working-shade" style="top: 0; height: {8 * hourHeight}px"></div>
+                    <div class="non-working-shade" style="top: {17 * hourHeight}px; bottom: 0"></div>
                   {/if}
                   {#if selectedSlot && isSameDay(selectedSlot.date, day) && selectedSlot.minutes !== null}
                     <div
                       class="slot-highlight"
-                      style="top: {(selectedSlot.minutes / 60) * HOUR_HEIGHT}px; height: {HOUR_HEIGHT * SLOT_MINUTES / 60}px"
+                      style="top: {(selectedSlot.minutes / 60) * hourHeight}px; height: {hourHeight * SLOT_MINUTES / 60}px"
                     ></div>
                   {/if}
                   {#if selection && isSameDay(selection.date, day)}
                     <div
                       class="selection-block"
-                      style="top: {(selection.from / 60) * HOUR_HEIGHT}px; height: {((selection.to - selection.from) / 60) * HOUR_HEIGHT}px"
+                      style="top: {(selection.from / 60) * hourHeight}px; height: {((selection.to - selection.from) / 60) * hourHeight}px"
                     >{formatTimeRange(atMinutes(day, selection.from), atMinutes(day, selection.to))}</div>
                   {/if}
                   {#each layoutEventsForDay(getEventsForDay(day)) as { event, column, totalColumns }}
@@ -1656,8 +1700,9 @@
                       class="event-block"
                       class:dragging={drag?.moved && drag.id === event.id}
                       class:tentative={isTentative(event)}
+                      class:unanswered={isUnanswered(event)}
                       onpointerdown={(e) => startDrag(e, event, 'timed')}
-                      style={getEventStyle(event, column, totalColumns)}
+                      style={getEventStyle(event, column, totalColumns, day)}
                       onclick={() => (selectedEvent = event)}
                       data-tooltip={getEventTooltip(event)}
                       data-tooltip-position="right"
@@ -1682,11 +1727,11 @@
               {#if dayIndex >= 0}
                 <div
                   class="now-dashline"
-                  style="top: {(nowMinutes / 60) * HOUR_HEIGHT}px; left: 60px; width: calc({dayIndex} * (100% - 60px) / {viewMode === 'day' ? 1 : 7})"
+                  style="top: {(nowMinutes / 60) * hourHeight}px; left: 60px; width: calc({dayIndex} * (100% - 60px) / {viewMode === 'day' ? 1 : 7})"
                 ></div>
                 <div
                   class="now-indicator"
-                  style="top: {(nowMinutes / 60) * HOUR_HEIGHT}px; left: calc(60px + {dayIndex} * (100% - 60px) / {viewMode === 'day' ? 1 : 7}); width: calc((100% - 60px) / {viewMode === 'day' ? 1 : 7})"
+                  style="top: {(nowMinutes / 60) * hourHeight}px; left: calc(60px + {dayIndex} * (100% - 60px) / {viewMode === 'day' ? 1 : 7}); width: calc((100% - 60px) / {viewMode === 'day' ? 1 : 7})"
                 >
                   <div class="now-dot"></div>
                   <div class="now-line"></div>
@@ -1917,7 +1962,7 @@
 
         <div class="ev-field">
           <label class="ev-label" for="ev-calendar">{t('calendar.calendarLabel')}</label>
-          <Select id="ev-calendar" bind:value={evCalendarId} options={calendarOptions} />
+          <Select id="ev-calendar" bind:value={evCalendarKey} options={calendarOptions} />
         </div>
 
         <div class="ev-field">
@@ -1984,6 +2029,10 @@
       <div class="ev-modal-footer">
         {#if editingEventId}
           <button class="btn btn-danger" onclick={deleteEvent}>{t('common.delete')}</button>
+          {#if onDuplicateEvent}
+            <button class="btn btn-secondary" data-tooltip={t('calendar.duplicateHint')}
+              onclick={() => { if (editingEventId) { rememberCalendar(evCalendarKey); onDuplicateEvent(editingEventId, evCalendarAccount, evCalendarId); } closeEventModal(); }}>{t('calendar.duplicate')}</button>
+          {/if}
         {/if}
         <div class="ev-footer-spacer"></div>
         <button class="btn btn-secondary" onclick={closeEventModal}>{t('common.cancel')}</button>
@@ -1993,12 +2042,12 @@
   </div>
 {/if}
 
-{#if showDeleteRecurDialog && pendingDeleteEvent}
+{#if (showDeleteRecurDialog && pendingDeleteEvent) || pendingEdit}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="ev-modal-overlay" onclick={() => { showDeleteRecurDialog = false; pendingDeleteEvent = null; }}
+  <div class="ev-modal-overlay" onclick={closeRecurDialog}
     onkeydown={(e) => {
       e.stopPropagation();
-      if (e.key === 'Escape') { showDeleteRecurDialog = false; pendingDeleteEvent = null; return; }
+      if (e.key === 'Escape') { closeRecurDialog(); return; }
       if (e.key === 'Tab') { e.preventDefault(); return; }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
@@ -2011,14 +2060,14 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <div class="ev-delete-recur-dialog" onclick={(e) => e.stopPropagation()} use:focusFirst>
-      <h3 class="ev-delete-recur-title">{t('calendar.deleteRecurring')}</h3>
-      <p class="ev-delete-recur-desc">{t('calendar.deleteRecurringDesc', { title: pendingDeleteEvent.title })}</p>
+      <h3 class="ev-delete-recur-title">{t(pendingEdit ? 'calendar.editRecurring' : 'calendar.deleteRecurring')}</h3>
+      <p class="ev-delete-recur-desc">{t(pendingEdit ? 'calendar.editRecurringDesc' : 'calendar.deleteRecurringDesc', { title: pendingEdit?.series.title ?? pendingDeleteEvent?.title ?? '' })}</p>
       <div class="ev-delete-recur-actions">
-        <button class="btn btn-secondary" onclick={() => executeRecurDelete('single')}>{t('calendar.thisEventOnly')}</button>
-        <button class="btn btn-secondary" onclick={() => executeRecurDelete('future')}>{t('calendar.thisAndFuture')}</button>
-        <button class="btn btn-danger" onclick={() => executeRecurDelete('all')}>{t('calendar.allEvents')}</button>
+        <button class="btn btn-secondary" onclick={() => chooseRecur('single')}>{t('calendar.thisEventOnly')}</button>
+        <button class="btn btn-secondary" onclick={() => chooseRecur('future')}>{t('calendar.thisAndFuture')}</button>
+        <button class="btn {pendingEdit ? 'btn-secondary' : 'btn-danger'}" onclick={() => chooseRecur('all')}>{t('calendar.allEvents')}</button>
       </div>
-      <button class="btn btn-secondary ev-delete-recur-cancel" onclick={() => { showDeleteRecurDialog = false; pendingDeleteEvent = null; }}>{t('common.cancel')}</button>
+      <button class="btn btn-secondary ev-delete-recur-cancel" onclick={closeRecurDialog}>{t('common.cancel')}</button>
     </div>
   </div>
 {/if}
@@ -2229,8 +2278,6 @@
 
   .cal-list-wrapper {
     display: block;
-    border-left: 2px solid transparent;
-    padding: 0 12px;
   }
 
   .calendar-list:has(.item-focused) .sidebar-section-title {
@@ -2243,6 +2290,7 @@
 
   /* Calendar list */
   .sidebar-section-title {
+    padding: 8px 12px 0 20px;
     font-size: 12px;
     font-weight: 600;
     color: var(--text-secondary);
@@ -2250,15 +2298,7 @@
     letter-spacing: 0.3px;
   }
 
-  .calendar-item {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 0;
-    font-size: 13px;
-    color: var(--text-primary);
-    cursor: pointer;
-  }
+  .calendar-item { cursor: pointer; }
 
   .toggle-switch {
     position: relative;
@@ -2294,9 +2334,7 @@
     transform: translateX(14px);
   }
 
-  .calendar-item-name {
-    flex: 1;
-  }
+  .calendar-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   /* ── Main Calendar ── */
   .calendar-main {
@@ -2624,6 +2662,20 @@
   /* Hatched like a tentative slot; !important because the colour comes inline as the background shorthand. */
   .event-block.tentative, .all-day-event.tentative, .month-event-pill.tentative {
     background-image: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--bg-primary) 55%, transparent) 5px 10px) !important;
+  }
+  /* Unanswered: outline only, with a question mark. */
+  .event-block.unanswered, .all-day-event.unanswered, .month-event-pill.unanswered {
+    background: transparent !important;
+    box-shadow: inset 0 0 0 1px var(--text-tertiary);
+  }
+  .all-day-event.unanswered, .month-event-pill.unanswered { position: relative; }
+  .event-block.unanswered::after, .all-day-event.unanswered::after, .month-event-pill.unanswered::after {
+    content: '?';
+    position: absolute;
+    top: 0;
+    right: 4px;
+    font-weight: 700;
+    color: var(--text-secondary);
   }
   .event-block.dragging, .all-day-event.dragging, .month-event-pill.dragging {
     cursor: grabbing;

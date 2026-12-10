@@ -56,6 +56,8 @@ pub struct EnvelopeInfo {
     pub is_read: bool,
     pub is_starred: bool,
     pub is_replied: bool,
+    /// The $Completed keyword: the flag of a message marked complete.
+    pub is_completed: bool,
     pub has_attachment: bool,
     pub preview: String,
     #[serde(skip)]
@@ -68,6 +70,11 @@ pub struct EnvelopeInfo {
     /// fetched; empty otherwise.
     #[serde(skip)]
     pub raw_headers: String,
+    /// The emoji when this message is a reaction to the one in `in_reply_to`
+    /// (see [`extract_reaction`]); empty otherwise. Filled only where the whole
+    /// message is fetched.
+    #[serde(skip)]
+    pub reaction: String,
     /// Gmail labels (X-GM-LABELS) including internal markers like \Inbox or
     /// CATEGORY_PERSONAL. Empty for non-Gmail servers. Display-side strips the
     /// internal markers; storage keeps them so the Priority mapper can read
@@ -84,7 +91,7 @@ pub struct EnvelopeInfo {
 pub struct SyncResult {
     pub new_emails: Vec<EnvelopeInfo>,
     pub deleted_uids: Vec<u32>,
-    pub flag_changes: Vec<(u32, bool, bool, bool)>, // (uid, is_read, is_starred, is_replied)
+    pub flag_changes: Vec<(u32, bool, bool, bool, bool)>, // (uid, is_read, is_starred, is_replied, is_completed)
     pub full_resync: bool,
     #[serde(skip)]
     pub new_state: ImapFolderState,
@@ -552,6 +559,7 @@ pub async fn sync_folder(
                                 result.new_emails[idx].body = html;
                                 result.new_emails[idx].auth_results = auth;
                                 result.new_emails[idx].raw_headers = extract_raw_headers(&raw).to_string();
+                                result.new_emails[idx].reaction = extract_reaction(&raw);
                                 result.new_emails[idx].has_attachment = has_attach;
                                 result.new_emails[idx].attachments = attach_meta;
                             }
@@ -651,7 +659,7 @@ pub async fn sync_folder(
                             let is_read = has_flag(fetch, Flag::Seen);
                             let is_starred = has_flag(fetch, Flag::Flagged);
                             let is_replied = has_flag(fetch, Flag::Answered);
-                            result.flag_changes.push((uid, is_read, is_starred, is_replied));
+                            result.flag_changes.push((uid, is_read, is_starred, is_replied, has_completed(fetch)));
                         }
                     }
                 }
@@ -1231,6 +1239,27 @@ pub async fn move_messages(session: &mut ImapSession, from_folder: &str, to_fold
         .collect())
 }
 
+/// One message as the server holds it, for storing on another server: raw bytes, its flags as an APPEND
+/// flag list, and its arrival time as an APPEND date.
+pub async fn fetch_for_copy(session: &mut ImapSession, folder: &str, uid: u32) -> Result<(Vec<u8>, String, Option<String>)> {
+    session.select(folder).await?;
+    let fetches: Vec<Fetch> = session.uid_fetch(uid.to_string(), "(FLAGS INTERNALDATE BODY.PEEK[])").await?.try_collect().await?;
+    let f = fetches.iter().find(|f| f.body().is_some()).with_context(|| format!("no message with UID {uid} in {folder}"))?;
+    let flags: Vec<String> = f
+        .flags()
+        .filter_map(|fl| match fl {
+            Flag::Seen => Some("\\Seen".to_string()),
+            Flag::Answered => Some("\\Answered".to_string()),
+            Flag::Flagged => Some("\\Flagged".to_string()),
+            Flag::Draft => Some("\\Draft".to_string()),
+            Flag::Custom(c) if !c.starts_with('\\') => Some(c.to_string()),
+            _ => None,
+        })
+        .collect();
+    let date = f.internal_date().map(|d| d.format("\"%d-%b-%Y %H:%M:%S %z\"").to_string());
+    Ok((f.body().unwrap_or_default().to_vec(), format!("({})", flags.join(" ")), date))
+}
+
 /// Delete many messages for good: one STORE \Deleted and one expunge of just those UIDs.
 pub async fn delete_messages(session: &mut ImapSession, folder: &str, uids: &[u32]) -> Result<()> {
     if uids.is_empty() {
@@ -1289,6 +1318,35 @@ pub async fn append_to_mailbox(
 
 fn has_flag(fetch: &Fetch, flag: Flag<'_>) -> bool {
     fetch.flags().any(|f| f == flag)
+}
+
+/// The keyword marking a flag complete; IMAP has no standard flag for it.
+const COMPLETED: &str = "$Completed";
+
+fn has_completed(fetch: &Fetch) -> bool {
+    fetch.flags().any(|f| matches!(f, Flag::Custom(ref c) if c.eq_ignore_ascii_case(COMPLETED)))
+}
+
+/// The flag state of one message on the server: \Flagged when flagged, and the $Completed keyword when
+/// complete where the folder takes keywords of its own (PERMANENTFLAGS \*); elsewhere completion stays local.
+pub async fn store_flag_state(settings: &MailServerSettings, folder: &str, uid: u32, flagged: bool, completed: bool) -> Result<()> {
+    let mut session = connect(settings).await?;
+    let res = store_flag_state_in(&mut session, settings, folder, uid, flagged, completed).await;
+    let _ = session.logout().await;
+    res
+}
+
+async fn store_flag_state_in(session: &mut ImapSession, settings: &MailServerSettings, folder: &str, uid: u32, flagged: bool, completed: bool) -> Result<()> {
+    let remote = list_folders(session, &settings.folder_roles).await.unwrap_or_default();
+    let Some((name, _)) = remote.iter().find(|(_, mapped)| mapped == folder) else { return Ok(()) };
+    let mailbox = session.select(name).await?;
+    let set = uid.to_string();
+    store_uids(session, &set, if flagged { "+FLAGS.SILENT (\\Flagged)" } else { "-FLAGS.SILENT (\\Flagged)" }).await?;
+    if mailbox.permanent_flags.contains(&Flag::MayCreate) {
+        let sign = if completed { '+' } else { '-' };
+        store_uids(session, &set, &format!("{sign}FLAGS.SILENT ({COMPLETED})")).await?;
+    }
+    Ok(())
 }
 
 /// Extract Gmail X-GM-LABELS as owned strings; empty Vec on non-Gmail or
@@ -1670,12 +1728,14 @@ fn envelope_info(uid: u32, fetch: &Fetch) -> EnvelopeInfo {
         date: envelope.7,
         is_read: has_flag(fetch, Flag::Seen),
         is_starred: has_flag(fetch, Flag::Flagged),
+        is_completed: has_completed(fetch),
         is_replied: has_flag(fetch, Flag::Answered),
         has_attachment: envelope.8,
         preview: String::new(),
         body: String::new(),
         auth_results: String::new(),
         raw_headers: String::new(),
+        reaction: String::new(),
         labels: extract_gmail_labels(fetch),
         attachments: Vec::new(),
     }
@@ -2247,6 +2307,39 @@ fn received_word(received: &str, key: &str) -> Option<String> {
     None
 }
 
+/// Whether a Received hop came from outside the organisation whose domains are `own`. The connecting
+/// host is read from the TCP information the receiving server wrote, never from the HELO name the
+/// sender chose: "(rdns [ip])" (Postfix, Sendmail), "([ip] helo=…)" after the verified name (Exim).
+/// Exchange writes only "(ip)"; a private address there is internal, and a public one, which
+/// Microsoft 365 also uses between its own servers, falls back to the HELO name.
+fn received_from_outside(received: &str, own: &[String]) -> bool {
+    let by = received_word(received, "by").and_then(|b| registrable_domain(&b));
+    let outside_name = |name: &str| registrable_domain(name).is_some_and(|d| !own.contains(&d) && by.as_ref() != Some(&d));
+    let outside_ip = |ip: std::net::IpAddr| match ip {
+        std::net::IpAddr::V4(v4) => !(v4.is_loopback() || v4.is_private() || v4.is_link_local()),
+        std::net::IpAddr::V6(v6) => !(v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00),
+    };
+    let lower = received.to_ascii_lowercase();
+    let Some(from) = received_word(received, "from") else { return false };
+    let after_from = lower.find("from ").map_or("", |i| &lower[i + 5..]);
+    let tcp = after_from.split_once('(').filter(|(before, _)| !before.contains(" by ")).and_then(|(_, rest)| rest.split_once(')')).map(|(t, _)| t.trim());
+    let Some(tcp) = tcp else {
+        return match from.parse() { Ok(ip) => outside_ip(ip), Err(_) => outside_name(&from) };
+    };
+    let bracket_ip = tcp.split_once('[').and_then(|(_, r)| r.split_once(']')).and_then(|(ip, _)| ip.trim_start_matches("ipv6:").parse().ok());
+    let Some(ip) = bracket_ip else {
+        return match tcp.parse() {
+            Ok(ip) if !outside_ip(ip) => false,
+            _ => from.parse().map_or_else(|_| outside_name(&from), outside_ip),
+        };
+    };
+    let rdns = if tcp.contains("helo=") { Some(from.as_str()) } else { tcp.split('[').next().map(str::trim).filter(|n| n.contains('.') && !n.contains(' ')) };
+    match rdns.filter(|n| n.parse::<std::net::IpAddr>().is_err()) {
+        Some(name) => outside_name(name),
+        None => outside_ip(ip),
+    }
+}
+
 /// Methods taken from one Authentication-Results value, with the authserv-id when it names one.
 /// Each item after a `;` is a result; the first item is the authserv-id unless it is a result.
 fn auth_items(value: &str) -> (Option<String>, Vec<(String, String)>) {
@@ -2274,7 +2367,7 @@ fn auth_items(value: &str) -> (Option<String>, Vec<(String, String)>) {
 /// receiving organisation and are ignored. Above that hop, headers whose authserv-id shares the
 /// IMAP host's domain are trusted; failing that, the topmost one and any with its authserv-id.
 /// ARC-Authentication-Results (highest i=) is read only when no Authentication-Results is trusted.
-/// Several DKIM results: pass wins.
+/// Each method comes from the topmost trusted header that reports it; several DKIM results there: pass wins.
 pub(crate) fn extract_auth_results(raw: &str, imap_host: &str) -> String {
     let own_domain = registrable_domain(imap_host);
     let mut own: Vec<String> = own_domain.iter().cloned().collect();
@@ -2283,18 +2376,8 @@ pub(crate) fn extract_auth_results(raw: &str, imap_host: &str) -> String {
     for (name, value) in header_fields(extract_raw_headers(raw)) {
         match name.as_str() {
             "received" => {
-                let by = received_word(&value, "by").and_then(|b| registrable_domain(&b));
-                let from = received_word(&value, "from");
-                let foreign = match from.as_deref().map(|f| (f.parse::<std::net::IpAddr>(), f)) {
-                    Some((Ok(ip), _)) => match ip {
-                        std::net::IpAddr::V4(v4) => !(v4.is_loopback() || v4.is_private() || v4.is_link_local()),
-                        std::net::IpAddr::V6(v6) => !v6.is_loopback(),
-                    },
-                    Some((Err(_), f)) => registrable_domain(f).is_some_and(|d| !own.contains(&d) && by.as_ref() != Some(&d)),
-                    None => false,
-                };
-                if foreign { break; }
-                own.extend(by);
+                if received_from_outside(&value, &own) { break; }
+                own.extend(received_word(&value, "by").and_then(|b| registrable_domain(&b)));
             }
             "authentication-results" => ar.push(value),
             "arc-authentication-results" => {
@@ -2333,7 +2416,8 @@ pub(crate) fn extract_auth_results(raw: &str, imap_host: &str) -> String {
 
     let mut parts = Vec::new();
     for method in ["spf", "dkim", "dmarc"] {
-        let mut results = trusted.iter().flat_map(|r| r.iter()).filter(|(m, _)| m == method).map(|(_, r)| r.as_str());
+        let header = trusted.iter().find(|r| r.iter().any(|(m, _)| m == method));
+        let mut results = header.into_iter().flat_map(|r| r.iter()).filter(|(m, _)| m == method).map(|(_, r)| r.as_str());
         let first = results.next();
         let chosen = if method == "dkim" && first != Some("pass") {
             results.find(|r| *r == "pass").or(first)
@@ -2391,11 +2475,65 @@ mod auth_results_tests {
         assert_eq!(extract_auth_results(&raw, HOST), "spf=pass dkim=pass");
     }
 
+    // Microsoft 365 as documented: hops between its own servers carry public IPv6 addresses in "(ip)",
+    // the border hop "(ip)" of the sender, and the receiving header no authserv-id.
+    const M365_INBOUND: &str = "Received: from AM0PR04MB1234.eurprd04.prod.outlook.com (2603:10a6:208:16a::14) by DB9PR04MB5678.eurprd04.prod.outlook.com (2603:10a6:10:2c1::9) with Microsoft SMTP Server; Mon, 7 Dec 2026 10:00:02 +0000\r\n\
+        Received: from DU6PEPF0000A7E1.eurprd02.prod.outlook.com (2603:10a6:10:42::cafe) by AM0PR04MB1234.eurprd04.prod.outlook.com (2603:10a6:208:16a::14) with Microsoft SMTP Server; Mon, 7 Dec 2026 10:00:01 +0000\r\n\
+        Authentication-Results: spf=pass (sender IP is 203.0.113.5) smtp.mailfrom=sender.test; dkim=none (message not signed) header.d=none;dmarc=fail action=quarantine header.from=sender.test;compauth=fail reason=001\r\n";
+
+    #[test]
+    fn m365_internal_hops_are_crossed_and_a_header_below_the_border_is_not_read() {
+        let border = "Received: from mx.outlook.com (203.0.113.5) by DU6PEPF0000A7E1.mail.protection.outlook.com (10.167.8.40) with Microsoft SMTP Server; Mon, 7 Dec 2026 10:00:00 +0000\r\n";
+        let forged = "Authentication-Results: spf=pass smtp.mailfrom=sender.test; dkim=pass header.d=sender.test; dmarc=pass header.from=sender.test\r\n";
+        let raw = msg(&format!("{M365_INBOUND}{border}{forged}"));
+        assert_eq!(extract_auth_results(&raw, "outlook.office365.com"), "spf=pass dkim=none dmarc=fail");
+    }
+
+    #[test]
+    fn a_helo_in_the_receiving_domain_does_not_admit_a_forged_header() {
+        let border = "Received: from relay.receiver.example (unknown [203.0.113.5]) by mx1.receiver.example with ESMTPS; Mon, 7 Dec 2026 10:00:00 +0000\r\n";
+        let forged = "Authentication-Results: mx1.receiver.example; dkim=pass header.d=sender.test\r\n";
+        let raw = msg(&format!("Authentication-Results: mx1.receiver.example; spf=pass smtp.mailfrom=sender.test; dkim=fail header.d=sender.test; dmarc=fail header.from=sender.test\r\n{border}{forged}"));
+        assert_eq!(extract_auth_results(&raw, HOST), "spf=pass dkim=fail dmarc=fail");
+    }
+
     #[test]
     fn arc_is_read_only_without_a_trusted_header() {
         let raw = msg(&format!("ARC-Authentication-Results: i=1; relay.test; spf=fail\r\nARC-Authentication-Results: i=2; mx1.receiver.example; spf=pass; dkim=pass\r\n{BORDER}"));
         assert_eq!(extract_auth_results(&raw, HOST), "spf=pass dkim=pass");
     }
+}
+
+/// The emoji when the message is a reaction, or empty: an RFC 9078 part with
+/// `Content-Disposition: reaction`, Gmail's `text/vnd.google.email-reaction+json`
+/// part, or Outlook's notification mail ("… reacted to your message"), whose
+/// reaction is a picture named in its alt text.
+pub(crate) fn extract_reaction(raw: &str) -> String {
+    use mail_parser::MimeHeaders;
+    let Some(msg) = mail_parser::MessageParser::default().parse(raw.as_bytes()) else { return String::new() };
+    for part in &msg.parts {
+        let text = || part.text_contents().unwrap_or("").trim().to_string();
+        if part.content_disposition().is_some_and(|d| d.c_type.eq_ignore_ascii_case("reaction")) {
+            let emoji = text();
+            if !emoji.is_empty() && emoji.chars().count() <= 16 {
+                return emoji;
+            }
+        }
+        if part.content_type().is_some_and(|ct| ct.c_subtype.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("vnd.google.email-reaction+json"))) {
+            if let Some(emoji) = serde_json::from_str::<serde_json::Value>(&text()).ok().and_then(|v| v["emoji"].as_str().map(str::to_string)) {
+                return emoji;
+            }
+        }
+    }
+    let html = msg.body_html(0).unwrap_or_default();
+    if !html.to_ascii_lowercase().contains("reacted to your message") {
+        return String::new();
+    }
+    const OUTLOOK: &[(&str, &str)] = &[("like", "👍"), ("heart", "❤️"), ("love", "❤️"), ("laugh", "😆"), ("surprised", "😮"), ("sad", "😢"), ("celebrate", "🎉")];
+    html.split("alt=").skip(1)
+        .filter_map(|s| s.trim_start_matches(['"', '\'']).split(['"', '\'']).next())
+        .find_map(|alt| OUTLOOK.iter().find(|(name, _)| alt.trim().eq_ignore_ascii_case(name)).map(|(_, e)| e.to_string()))
+        .unwrap_or_default()
 }
 
 /// The body to show. A message carrying a winmail.dat that decodes starts with

@@ -66,6 +66,7 @@ function hydrateAccountDates(account: Account): Account {
       ...ev,
       start: new Date(ev.start),
       end: new Date(ev.end),
+      changed: ev.changed?.map((c) => ({ ...c, start: new Date(c.start), end: new Date(c.end) })),
     })),
   } as unknown as Account;
 }
@@ -176,6 +177,20 @@ export async function getAccountOfflineDownload(accountId: string): Promise<bool
   const inv = await getInvoke();
   if (!inv) return false;
   return (await inv('get_account_offline_download', { accountId })) as boolean;
+}
+
+/** Copies a saved event, whole, into any account's calendar; `move` then removes the original. Resolves the copy's id. */
+export async function copyCalendarEvent(accountId: string, eventId: string, targetAccountId: string, targetCalendarId: string, move: boolean): Promise<string> {
+  const inv = await getInvoke();
+  if (!inv) throw new Error('Not available');
+  return (await inv('copy_calendar_event', { accountId, eventId, targetAccountId, targetCalendarId, removeSource: move })) as string;
+}
+
+/** Sends an emoji reaction to a stored message; rejects with the reason it was not sent. */
+export async function sendReaction(accountId: string, emailId: string, emoji: string): Promise<void> {
+  const inv = await getInvoke();
+  if (!inv) return;
+  await inv('send_reaction', { accountId, emailId, emoji });
 }
 
 export interface OfflineDownloadStatus {
@@ -730,6 +745,19 @@ export async function listDavUsers(): Promise<[string, string][]> {
 import type { ContactList } from '$lib/types';
 
 /** Get all contact lists with members for an account. */
+export interface AddressBook {
+  url: string;
+  name: string;
+  readOnly: boolean;
+}
+
+/** The address books an account shows. */
+export async function listAddressBooks(accountId: string): Promise<AddressBook[]> {
+  const inv = await getInvoke();
+  if (!inv) return [];
+  return (await inv('list_address_books', { accountId })) as AddressBook[];
+}
+
 export async function getContactLists(accountId: string): Promise<ContactList[]> {
   if (!isTauri()) return [];
   const inv = await getInvoke();
@@ -839,6 +867,13 @@ export async function moveEmails(accountId: string, emailIds: string[], targetFo
   const inv = await getInvoke();
   if (!isTauri() || !inv) return;
   await inv('move_emails', { accountId, emailIds, targetFolder });
+}
+
+/** Move messages to a folder of another account; rejects when either server refuses. */
+export async function moveEmailsToAccount(accountId: string, emailIds: string[], targetAccountId: string, targetFolder: string): Promise<void> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) return;
+  await inv('move_emails_to_account', { accountId, emailIds, targetAccountId, targetFolder });
 }
 
 /** Delete many messages; mail already in Deleted, or `permanent`, goes for good and needs `confirmed`. */

@@ -8,13 +8,15 @@
     folders: Folder[];
     currentFolder: string;
     recent: string[];
-    onMove: (folderId: string) => void;
+    /** The account on screen; `others` are offered after its folders. */
+    onMove: (folderId: string, accountId?: string) => void;
+    others?: { id: string; name: string; folders: Folder[] }[];
     /** A filter field, focused, with arrows, Enter and Esc. */
     filterable?: boolean;
     onCancel?: () => void;
   }
 
-  let { folders, currentFolder, recent, onMove, filterable = false, onCancel }: Props = $props();
+  let { folders, currentFolder, recent, onMove, filterable = false, onCancel, others = [] }: Props = $props();
 
   let rows = $derived(flattenFolders(folders, folderDisplayName));
   const canTake = (f: Folder) => f.selectable !== false && f.id !== currentFolder && f.id !== 'outbox' && f.id !== 'drafts';
@@ -27,17 +29,29 @@
   let query = $state('');
   let active = $state(0);
   let listEl = $state<HTMLElement>();
+  let otherRows = $derived(others.map((a) => ({ ...a, rows: flattenFolders(a.folders, folderDisplayName) })));
+  const canTakeOther = (f: Folder) => f.selectable !== false && f.id !== 'outbox' && f.id !== 'drafts';
+  const fits = (f: Folder, q: string) => folderDisplayName(f).toLocaleLowerCase().includes(q);
   let matches = $derived.by(() => {
     const q = query.trim().toLocaleLowerCase();
-    return q ? rows.map((r) => r.folder).filter((f) => canTake(f) && folderDisplayName(f).toLocaleLowerCase().includes(q)) : [];
+    return q ? rows.map((r) => r.folder).filter((f) => canTake(f) && fits(f, q)) : [];
   });
-  /** The options the arrows step through, in the order shown. */
-  let nav = $derived(
+  let otherMatches = $derived.by(() => {
+    const q = query.trim().toLocaleLowerCase();
+    return q ? otherRows.flatMap((a) => a.rows.map((r) => r.folder).filter((f) => canTakeOther(f) && fits(f, q)).map((folder) => ({ account: a, folder }))) : [];
+  });
+  /** The options the arrows step through, in the order shown, each with the account it belongs to. */
+  let nav = $derived<[string, string, string?][]>(
     query.trim()
-      ? matches.map((f) => `f:${f.id}`)
-      : [...recentFolders.map((f) => `r:${f.id}`), ...rows.filter((r) => canTake(r.folder)).map((r) => `t:${r.folder.id}`)]
+      ? [...matches.map((f): [string, string] => [`f:${f.id}`, f.id]), ...otherMatches.map((m): [string, string, string] => [`o:${m.account.id}\n${m.folder.id}`, m.folder.id, m.account.id])]
+      : [
+          ...recentFolders.map((f): [string, string] => [`r:${f.id}`, f.id]),
+          ...rows.filter((r) => canTake(r.folder)).map((r): [string, string] => [`t:${r.folder.id}`, r.folder.id]),
+          ...otherRows.flatMap((a) => a.rows.filter((r) => canTakeOther(r.folder)).map((r): [string, string, string] => [`o:${a.id}\n${r.folder.id}`, r.folder.id, a.id])),
+        ]
   );
-  let activeKey = $derived(filterable ? nav[Math.min(active, nav.length - 1)] : undefined);
+  let activeItem = $derived(filterable ? nav[Math.min(active, nav.length - 1)] : undefined);
+  let activeKey = $derived(activeItem?.[0]);
 
   $effect(() => {
     if (activeKey) listEl?.querySelector(`[data-nav="${CSS.escape(activeKey)}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -51,7 +65,7 @@
     ev.stopPropagation();
     if (ev.key === 'ArrowDown') { ev.preventDefault(); active = Math.min(active + 1, nav.length - 1); }
     else if (ev.key === 'ArrowUp') { ev.preventDefault(); active = Math.max(active - 1, 0); }
-    else if (ev.key === 'Enter') { ev.preventDefault(); if (activeKey) onMove(activeKey.slice(2)); }
+    else if (ev.key === 'Enter') { ev.preventDefault(); if (activeItem) onMove(activeItem[1], activeItem[2]); }
     else if (ev.key === 'Escape') { ev.preventDefault(); onCancel?.(); }
   }
 </script>
@@ -79,6 +93,10 @@
   {#each matches as folder (folder.id)}
     <button class="move-option" class:highlight={activeKey === `f:${folder.id}`} data-nav="f:{folder.id}" tabindex="-1" onclick={() => onMove(folder.id)}>{@render icon(folder)}{folderDisplayName(folder)}</button>
   {/each}
+  {#each otherMatches as m (`${m.account.id}\n${m.folder.id}`)}
+    {@const key = `o:${m.account.id}\n${m.folder.id}`}
+    <button class="move-option" class:highlight={activeKey === key} data-nav={key} tabindex="-1" onclick={() => onMove(m.folder.id, m.account.id)}>{@render icon(m.folder)}{folderDisplayName(m.folder)} · {m.account.name}</button>
+  {/each}
 {:else}
 {#if recentFolders.length > 0}
   <div class="move-heading">{t('folders.recentFolders')}</div>
@@ -97,6 +115,22 @@
     disabled={!canTake(row.folder)}
     onclick={() => onMove(row.folder.id)}
   >{@render icon(row.folder)}{folderDisplayName(row.folder)}</button>
+{/each}
+{#each otherRows as a (a.id)}
+  <div class="move-separator"></div>
+  <div class="move-heading">{a.name}</div>
+  {#each a.rows as row (row.folder.id)}
+    {@const key = `o:${a.id}\n${row.folder.id}`}
+    <button
+      class="move-option"
+      class:highlight={activeKey === key}
+      data-nav={key}
+      tabindex="-1"
+      style:padding-left="{10 + row.depth * 14}px"
+      disabled={!canTakeOther(row.folder)}
+      onclick={() => onMove(row.folder.id, a.id)}
+    >{@render icon(row.folder)}{folderDisplayName(row.folder)}</button>
+  {/each}
 {/each}
 {/if}
 </div>

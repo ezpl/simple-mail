@@ -530,6 +530,9 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN source_tzid TEXT").ok();
     conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN dtstamp TEXT").ok();
 
+    // A series' occurrences changed on the server, shown in place of the originals (idempotent)
+    conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN changed_occurrences TEXT").ok();
+
     // query_events looks up each event's resource and attendees; without these it is quadratic.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_caldav_resource_event ON caldav_resource_state(account_id, event_id)", []).ok();
     conn.execute("CREATE INDEX IF NOT EXISTS idx_event_attendees_event ON event_attendees(event_id)", []).ok();
@@ -552,6 +555,7 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
 
     // The server's default calendar, where meeting requests are filed at sync (idempotent)
     conn.execute_batch("ALTER TABLE caldav_collection_state ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0").ok();
+    conn.execute_batch("ALTER TABLE caldav_collection_state ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0").ok();
     // Inbox messages already looked at for a meeting request, so a removed or declined one is not filed again.
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS filed_meeting_requests (
@@ -595,11 +599,16 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     let thread_columns_added = conn
         .execute_batch("ALTER TABLE emails ADD COLUMN thread_index TEXT NOT NULL DEFAULT ''")
         .is_ok() || thread_columns_added;
+    // The emoji when a message is a reaction to its In-Reply-To (imap_client::extract_reaction).
+    conn.execute_batch("ALTER TABLE emails ADD COLUMN reaction TEXT NOT NULL DEFAULT ''").ok();
     // List-Unsubscribe (RFC 2369) and its One-Click flag (RFC 8058); stored mail gains them the same way.
     let unsubscribe_columns_added = conn
         .execute_batch("ALTER TABLE emails ADD COLUMN list_unsubscribe TEXT NOT NULL DEFAULT ''")
         .is_ok();
     conn.execute_batch("ALTER TABLE emails ADD COLUMN list_unsubscribe_post INTEGER NOT NULL DEFAULT 0").ok();
+
+    // A flag marked complete; \Flagged stays the flag itself (idempotent)
+    conn.execute_batch("ALTER TABLE emails ADD COLUMN is_completed INTEGER NOT NULL DEFAULT 0").ok();
     if thread_columns_added || unsubscribe_columns_added {
         conn.execute(
             "UPDATE imap_folder_state SET uid_next = COALESCE(

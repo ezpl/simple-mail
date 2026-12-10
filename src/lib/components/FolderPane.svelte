@@ -34,7 +34,7 @@
     dueCount?: number;
     /** The account whose expanded folders are remembered on this PC. */
     accountKey?: string;
-    /** The account on screen owns these folders; only its pane takes drops and starts drags. */
+    /** The account on screen owns these folders; only its pane starts folder drags. Every pane takes dropped messages. */
     current?: boolean;
   }
 
@@ -121,11 +121,11 @@
   }
 
   // ── Drag and drop (pointer events, see folderDrag) ──
-  let dropTarget = $derived(folderDrag.over);
+  let dropTarget = $derived(folderDrag.account === accountKey ? folderDrag.over : null);
   let paneEl = $state<HTMLElement>();
 
   $effect(() => {
-    if (!current) return;
+    const account = accountKey;
     const target = {
       accepts(kind: FolderDragKind, source: string, target: string) {
         if (kind === 'folder') return canMoveInto(source, target);
@@ -137,19 +137,19 @@
         else onDropMessages?.(target);
       },
     };
-    setFolderDropTarget(target);
-    return () => clearFolderDropTarget(target);
+    setFolderDropTarget(account, target);
+    return () => clearFolderDropTarget(account, target);
   });
 
   function pressRow(ev: PointerEvent, folder: Folder) {
-    if (current && isOwn(folder.id) && !editing) beginFolderDrag(ev, 'folder', folder.id, () => folderDisplayName(folder));
+    if (current && isOwn(folder.id) && !editing) beginFolderDrag(ev, 'folder', folder.id, () => folderDisplayName(folder), accountKey);
   }
 
   // A collapsed folder opens after the pointer rests on it.
   const EXPAND_AFTER_MS = 700;
   $effect(() => {
     const id = folderDrag.hover;
-    if (!current || !folderDrag.kind || !id || expanded.has(id) || !sortedFolders.find((r) => r.folder.id === id)?.hasChildren) return;
+    if (folderDrag.account !== accountKey || !folderDrag.kind || !id || expanded.has(id) || !sortedFolders.find((r) => r.folder.id === id)?.hasChildren) return;
     const timer = setTimeout(() => (expanded = new Set([...expanded, id])), EXPAND_AFTER_MS);
     return () => clearTimeout(timer);
   });
@@ -437,7 +437,7 @@
     class:folder-node={folder.selectable === false}
     class:drop-target={dropTarget === folder.id}
     style:padding-left="{16 + depth * 22}px"
-    data-folder-id={current ? folder.id : undefined}
+    data-folder-id={folder.id}
     onpointerdown={(ev) => pressRow(ev, folder)}
     onclick={() => { if (folder.selectable !== false) onSelectFolder(folder.id); }}
     oncontextmenu={(ev) => contextMenu(ev, folder.id)}
@@ -499,7 +499,7 @@
   {/if}
 {/snippet}
 
-<div class="folder-pane" class:active bind:this={paneEl}>
+<div class="folder-pane" class:active bind:this={paneEl} data-folder-account={accountKey}>
   <!-- Folders -->
   <div class="folder-section">
     <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -545,7 +545,7 @@
   <div
     class="folder-pane-rest"
     class:drop-target={dropTarget === ''}
-    data-folder-drop-root={current || undefined}
+    data-folder-drop-root
     oncontextmenu={(ev) => contextMenu(ev, null)}
   ></div>
 

@@ -19,6 +19,8 @@
     value: unknown;
     label: string;
     disabled?: boolean;
+    /** A group's title; also `disabled`. */
+    heading?: boolean;
   }
 
   interface Props {
@@ -289,6 +291,7 @@
           class:active={i === activeIndex}
           class:selected={i === selectedIndex}
           class:disabled={opt.disabled}
+          class:heading={opt.heading}
           role="option"
           aria-selected={i === selectedIndex}
           aria-disabled={opt.disabled}
@@ -407,4 +410,5 @@
     cursor: default;
   }
   .sel-option.disabled.active { background: none; }
+  .sel-option.heading { font-size: 11px; font-weight: 600; text-transform: uppercase; }
 </style>

@@ -4,6 +4,7 @@
   import { onMount } from 'svelte';
   import { loadRegional } from '$lib/regional.svelte';
   import { installZoom, zoom } from '$lib/zoom.svelte';
+  import { loadFonts } from '$lib/fonts.svelte';
 
   interface Props {
     children: Snippet;
@@ -13,6 +14,7 @@
 
   onMount(() => {
     loadRegional().catch((err) => console.error('regional_settings failed:', err));
+    void loadFonts();
     const removeZoom = installZoom();
 
     // Renderer errors into the backend log file (no devtools in a release

@@ -10,7 +10,13 @@ use base64::Engine;
 use rand::RngExt;
 use std::sync::Mutex;
 
-const SERVICE_NAME: &str = "cortexist-mail";
+/// The credential-store service; a separate instance (SIMPLE_MAIL_DATA_DIR) keeps its keys apart from the real ones.
+fn service_name() -> String {
+    match crate::separate_data_dir() {
+        Some(dir) => format!("cortexist-mail:{}", dir.display()),
+        None => "cortexist-mail".to_string(),
+    }
+}
 const KEY_ENTRY: &str = "master-encryption-key";
 
 /// Cached master key (loaded once per process).
@@ -45,7 +51,7 @@ fn get_master_key() -> Result<[u8; 32], String> {
         return Ok(key);
     }
 
-    let entry = keyring::Entry::new(SERVICE_NAME, KEY_ENTRY)
+    let entry = keyring::Entry::new(&service_name(), KEY_ENTRY)
         .map_err(|e| keyring_unavailable(&e))?;
 
     let key = match entry.get_password() {
@@ -153,7 +159,7 @@ pub fn encrypt_if_plaintext(value: &str) -> Result<String, String> {
 }
 
 fn named_entry(name: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(SERVICE_NAME, name).map_err(|e| keyring_unavailable(&e))
+    keyring::Entry::new(&service_name(), name).map_err(|e| keyring_unavailable(&e))
 }
 
 /// Keep a 256-bit key in the OS credential store under its own entry.

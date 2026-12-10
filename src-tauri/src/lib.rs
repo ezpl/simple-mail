@@ -144,6 +144,36 @@ pub struct FullContact {
     pub rev: Option<String>,
     #[serde(default)]
     pub is_read_only: bool,
+    /// The address book holding the contact; '' for one kept only on this computer.
+    #[serde(default)]
+    pub book: String,
+}
+
+/// An address book of a login, as the Contacts view lists it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AddressBook {
+    url: String,
+    name: String,
+    read_only: bool,
+}
+
+/// The address books an account shows.
+#[tauri::command]
+fn list_address_books(state: tauri::State<'_, AppState>, account_id: String) -> Result<Vec<AddressBook>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let view = login::view_of(&conn, &account_id).map_err(|e| e.to_string())?;
+    let sql = format!(
+        "SELECT collection_url, display_name, read_only FROM carddav_collection_state WHERE account_id = ?1{} ORDER BY display_name",
+        login::collection_clause(&view, "carddav", "collection_url", 2),
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let books = stmt
+        .query_map(view.collection_params().as_slice(), |r| Ok(AddressBook { url: r.get(0)?, name: r.get(1)?, read_only: r.get::<_, i32>(2)? != 0 }))
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .collect();
+    Ok(books)
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -174,6 +204,9 @@ pub struct Email {
     pub date: String,
     pub is_read: bool,
     pub is_starred: bool,
+    /// The flag is marked complete; `is_starred` is the flag itself.
+    #[serde(default)]
+    pub is_completed: bool,
     pub is_pinned: bool,
     pub is_focused: bool,
     pub is_replied: bool,
@@ -225,6 +258,17 @@ pub struct Email {
     /// The sender's rule, if one exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_rule: Option<sorting::RuleValues>,
+    /// Reactions received on this message; the reaction mails themselves are not listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<Reaction>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Reaction {
+    pub emoji: String,
+    pub name: String,
+    pub email: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -326,6 +370,9 @@ pub struct CalendarEvent {
     /// The organiser's IANA time zone, which the times of a recurring meeting follow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_tzid: Option<String>,
+    /// Occurrences of the series a server changed: original date, changed start, end, title and place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -339,6 +386,9 @@ pub struct CalendarCategory {
     /// The server's default calendar, where meeting requests are filed.
     #[serde(default)]
     pub is_default: bool,
+    /// The server refuses new or changed events.
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -737,9 +787,8 @@ async fn ai_draft_reply(
 
 // ── Storage quota ───────────────────────────────────────
 //
-// App-wide: a single quota governs total body bytes stored in the one SQLite
-// DB. Per-account "offline download" toggles can only be enabled once the
-// quota is set, so this is the gate for the bulk-download feature.
+// App-wide: an optional quota caps total body bytes stored in the one SQLite
+// DB. Without one, offline download runs until the disk floor.
 
 const STORAGE_QUOTA_MIN_BYTES: u64 = 100 * 1024 * 1024; // 100 MB
 const STORAGE_USED_OVERHEAD_NUM: u64 = 12; // pad body-byte sum by 20% to
@@ -794,9 +843,8 @@ fn get_storage_info(state: tauri::State<'_, AppState>) -> Result<serde_json::Val
     }))
 }
 
-/// Set the app-wide storage quota in bytes. Pass 0 to clear the quota — this
-/// also disables every per-account offline-download toggle, since those
-/// require a quota to be set, and cancels any running workers.
+/// Set the app-wide storage quota in bytes. Pass 0 to clear it; offline
+/// downloads then run without a limit.
 ///
 /// Validation (when `bytes > 0`):
 ///   - `bytes >= STORAGE_QUOTA_MIN_BYTES` (100 MB)
@@ -810,40 +858,13 @@ fn set_storage_quota(
     use fs4::available_space;
 
     if bytes == 0 {
-        let disabled_ids: Vec<String> = {
+        {
             let conn = state.db.lock().map_err(|e| e.to_string())?;
-            let mut ids: Vec<String> = conn
-                .prepare("SELECT SUBSTR(key, LENGTH('offline_download_') + 1) FROM settings WHERE key LIKE 'offline_download_%' AND value = '1'")
-                .ok()
-                .and_then(|mut stmt| {
-                    stmt.query_map([], |row| row.get::<_, String>(0))
-                        .ok()
-                        .map(|r| r.flatten().collect::<Vec<_>>())
-                })
-                .unwrap_or_default();
-            ids.sort();
-            ids.dedup();
-            conn.execute(
-                "DELETE FROM settings WHERE key = 'storage_quota_bytes'",
-                [],
-            )
-            .map_err(|e| e.to_string())?;
-            // Clearing the quota disables all per-account offline downloads so
-            // the invariant "offline download ⇒ quota set" holds at rest.
-            conn.execute(
-                "DELETE FROM settings WHERE key LIKE 'offline_download_%'",
-                [],
-            )
-            .map_err(|e| e.to_string())?;
-            ids
-        };
-        stop_all_offline_workers(&state);
+            conn.execute("DELETE FROM settings WHERE key = 'storage_quota_bytes'", [])
+                .map_err(|e| e.to_string())?;
+        }
         let seq = state.next_seq();
         events::emit_settings_storage_quota_changed(&app, None, seq);
-        for acct_id in disabled_ids {
-            let seq = state.next_seq();
-            events::emit_settings_offline_download_changed(&app, &acct_id, false, seq);
-        }
         return Ok(());
     }
 
@@ -910,18 +931,20 @@ fn get_offline_download_status(
         .map(|l| l.as_str().to_string())
         .unwrap_or_else(|_| account_id.clone());
 
+    // Only mail inside the download range counts.
+    let since = offline_download::cutoff(&conn, &login_id).unwrap_or_default();
     let total: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM emails WHERE account_id = ?1",
-            rusqlite::params![login_id],
+            "SELECT COUNT(*) FROM emails WHERE account_id = ?1 AND date >= ?2",
+            rusqlite::params![login_id, since],
             |row| row.get(0),
         )
         .unwrap_or(0);
 
     let pending: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM emails WHERE account_id = ?1 AND body = ''",
-            rusqlite::params![login_id],
+            "SELECT COUNT(*) FROM emails WHERE account_id = ?1 AND body = '' AND date >= ?2",
+            rusqlite::params![login_id, since],
             |row| row.get(0),
         )
         .unwrap_or(0);
@@ -949,8 +972,7 @@ fn get_account_offline_download(
     Ok(matches!(v.as_deref(), Some("1")))
 }
 
-/// Enable or disable offline download for one account. Enabling requires that
-/// an app-wide storage quota has been set — this mirrors the UI rule. The
+/// Enable or disable offline download for one account. The
 /// worker is spawned/cancelled synchronously with the setting change so the
 /// UI can trust the state at rest.
 #[tauri::command]
@@ -962,19 +984,6 @@ fn set_account_offline_download(
 ) -> Result<(), String> {
     {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-
-        if enabled {
-            let has_quota: bool = conn
-                .query_row(
-                    "SELECT 1 FROM settings WHERE key = 'storage_quota_bytes'",
-                    [],
-                    |_| Ok(true),
-                )
-                .unwrap_or(false);
-            if !has_quota {
-                return Err("Set a storage limit before enabling offline download.".to_string());
-            }
-        }
 
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
@@ -1076,13 +1085,6 @@ fn stop_offline_worker(state: &tauri::State<'_, AppState>, account_id: &str) {
     }
 }
 
-fn stop_all_offline_workers(state: &tauri::State<'_, AppState>) {
-    let Ok(mut workers) = state.offline_workers.lock() else { return };
-    for (_, tok) in workers.drain() {
-        tok.cancel();
-    }
-}
-
 /// Respawn workers for every account whose `offline_download_*` setting is
 /// "1". Called after a quota change, since quota increases may revive a
 /// worker that previously paused at the old cap.
@@ -1117,15 +1119,6 @@ fn resume_offline_workers(
     storage_dir: std::path::PathBuf,
 ) {
     let Ok(conn) = db.lock() else { return };
-
-    let has_quota: bool = conn
-        .query_row(
-            "SELECT 1 FROM settings WHERE key = 'storage_quota_bytes'",
-            [],
-            |_| Ok(true),
-        )
-        .unwrap_or(false);
-    if !has_quota { return; }
 
     let ids: Vec<String> = {
         let Ok(mut stmt) = conn.prepare(
@@ -1591,6 +1584,62 @@ fn update_email_starred(
     is_starred: bool,
 ) -> Result<(), String> {
     update_email_flag(app, &state, account_id, email_id, is_starred, async_imap::types::Flag::Flagged, "is_starred", "starred", None)
+}
+
+/// The flag state the server reports, written so a re-sync never loses or flips it: \Flagged flags and clears a
+/// completion, $Completed completes, and a completion the server cannot hold (no keywords) stays as stored.
+fn sync_flag_state(conn: &Connection, email_id: &str, flagged: bool, completed: bool) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE emails SET is_starred = ?2, is_completed = CASE WHEN ?2 THEN 0 WHEN ?3 THEN 1 ELSE is_completed END WHERE id = ?1",
+        rusqlite::params![email_id, flagged, completed],
+    )
+}
+
+/// The flag of one message, as in Outlook: 'none', 'flagged' (\Flagged, the Gmail star) or 'completed' ($Completed
+/// where the server takes keywords, else kept here). The row changes at once; a refusal on the server puts it back,
+/// and the echoes carry the state that holds.
+#[tauri::command]
+fn set_email_flag_state(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    email_id: String,
+    flag_state: String,
+) -> Result<(), String> {
+    let (flagged, completed) = (flag_state == "flagged", flag_state == "completed");
+    let write = |conn: &Connection, id: &str, f: bool, c: bool| {
+        conn.execute("UPDATE emails SET is_starred = ?2, is_completed = ?3 WHERE id = ?1", rusqlite::params![id, f, c])
+    };
+    let (prev, uid_folder, settings) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let prev: (bool, bool) = conn
+            .query_row("SELECT is_starred, is_completed FROM emails WHERE id = ?1", [&email_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| e.to_string())?;
+        write(&conn, &email_id, flagged, completed).map_err(|e| e.to_string())?;
+        let uid_folder: Option<(u32, String)> = conn
+            .query_row("SELECT uid, folder FROM imap_uid_map WHERE email_id = ?1", [&email_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .ok();
+        let settings = sync_state::load_mail_settings(&conn, &login::resolve(&conn, &account_id).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        (prev, uid_folder, settings)
+    };
+    let seq = state.next_seq();
+    let db_arc = state.db.clone();
+    tauri::async_runtime::spawn(async move {
+        let (mut f, mut c) = (flagged, completed);
+        if let (Some((uid, folder)), Some(settings)) = (uid_folder, settings) {
+            if let Err(e) = imap_client::store_flag_state(&settings, &folder, uid, flagged, completed).await {
+                log::error!("IMAP flag state failed for UID {}: {}", uid, e);
+                (f, c) = prev;
+                if let Ok(conn) = db_arc.lock() {
+                    let _ = write(&conn, &email_id, f, c);
+                }
+            }
+        }
+        events::emit_email_flag_changed(&app, &account_id, &email_id, "completed", c, seq);
+        events::emit_email_flag_changed(&app, &account_id, &email_id, "starred", f, seq);
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -2216,9 +2265,10 @@ async fn sync_mail(
                         .unwrap_or(false);
                     let folder = if still_home { None } else { Some(local_id.as_str()) };
                     tx.execute(
-                        "UPDATE emails SET folder = COALESCE(?1, folder), is_read = ?2, is_starred = ?3 WHERE id = ?4",
-                        rusqlite::params![folder, env.is_read as i32, env.is_starred as i32, existing_id],
+                        "UPDATE emails SET folder = COALESCE(?1, folder), is_read = ?2 WHERE id = ?3",
+                        rusqlite::params![folder, env.is_read as i32, existing_id],
                     ).ok();
+                    sync_flag_state(&tx, &existing_id, env.is_starred, env.is_completed).ok();
                     store_thread_headers(&tx, &existing_id, env);
                     apply_email_labels(&tx, &account_id, &existing_id, &env.labels);
                     sync_state::insert_imap_uid(&tx, &account_id, local_id, env.uid, &existing_id).ok();
@@ -2234,8 +2284,8 @@ async fn sync_mail(
                      (id, account_id, from_name, from_email, from_initials, from_color,
                       subject, preview, body, date, is_read, is_starred, is_replied, has_attachment, folder, is_pinned,
                       reply_to, message_id, auth_results, delivered_to, raw_headers, in_reply_to, thread_refs, thread_index,
-                      list_unsubscribe, list_unsubscribe_post)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,0,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)",
+                      list_unsubscribe, list_unsubscribe_post, reaction)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,0,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26)",
                     rusqlite::params![
                         email_id, account_id,
                         env.from_name, env.from_email, initials, color,
@@ -2253,8 +2303,10 @@ async fn sync_mail(
                         env.raw_headers,
                         env.in_reply_to, env.references, env.thread_index,
                         env.list_unsubscribe, env.list_unsubscribe_post as i32,
+                        env.reaction,
                     ],
                 ).ok();
+                sync_flag_state(&tx, &email_id, env.is_starred, env.is_completed).ok();
 
                 for (name, email) in &env.to_list {
                     let ri = make_initials(name, email);
@@ -2359,12 +2411,13 @@ async fn sync_mail(
                     total_deleted += 1;
                 }
 
-                for (uid, is_read, is_starred, is_replied) in &sync_result.flag_changes {
+                for (uid, is_read, is_starred, is_replied, is_completed) in &sync_result.flag_changes {
                     if let Some((_, email_id)) = uid_map.iter().find(|(u, _)| u == uid) {
                         tx.execute(
-                            "UPDATE emails SET is_read = ?2, is_starred = ?3, is_replied = ?4 WHERE id = ?1",
-                            rusqlite::params![email_id, *is_read as i32, *is_starred as i32, *is_replied as i32],
+                            "UPDATE emails SET is_read = ?2, is_replied = ?3 WHERE id = ?1",
+                            rusqlite::params![email_id, *is_read as i32, *is_replied as i32],
                         ).ok();
+                        sync_flag_state(&tx, email_id, *is_starred, *is_completed).ok();
                         total_flags += 1;
                     }
                 }
@@ -2935,6 +2988,12 @@ fn delete_draft(
 #[tauri::command]
 async fn move_emails(state: tauri::State<'_, AppState>, account_id: String, email_ids: Vec<String>, target_folder: String) -> Result<(), String> {
     mail_service::move_emails(&state.db, &account_id, &email_ids, &target_folder).await
+}
+
+/// Move messages to a folder of another account: stored there first, removed here once stored.
+#[tauri::command]
+async fn move_emails_to_account(state: tauri::State<'_, AppState>, account_id: String, email_ids: Vec<String>, target_account_id: String, target_folder: String) -> Result<(), String> {
+    mail_service::move_to_account(&state.db, &account_id, &email_ids, &target_account_id, &target_folder).await
 }
 
 /// Delete many messages: to Deleted, or for good when `permanent` or already in Deleted, which needs `confirmed`.
@@ -3956,6 +4015,7 @@ fn store_sender_signature(state: tauri::State<'_, AppState>, address: String, ba
 /// clicking Accept/Decline/Tentative in the invitation preview.
 #[tauri::command]
 async fn respond_to_calendar_invite(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     account_id: String,
     email_id: String,
@@ -3969,7 +4029,13 @@ async fn respond_to_calendar_invite(
 
     let event = caldav_client::parse_ical_event_public(&ical, "", "")
         .ok_or("This attachment has no readable calendar event in it.")?;
-    send_rsvp(&state, &account_id, &event, ical_sequence(&ical), partstat, verb).await
+    // The answer joins the invitation's conversation.
+    let invitation_id: String = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.query_row("SELECT COALESCE(message_id, '') FROM emails WHERE id = ?1", rusqlite::params![email_id], |r| r.get(0))
+            .unwrap_or_default()
+    };
+    send_rsvp(&app, &state, &account_id, &event, ical_sequence(&ical), partstat, verb, &invitation_id).await
 }
 
 /// Change the user's answer to a meeting already in the calendar: mail the
@@ -3977,6 +4043,7 @@ async fn respond_to_calendar_invite(
 /// Sends only when called — the confirmation is the user pressing the button.
 #[tauri::command]
 async fn respond_to_calendar_event(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     account_id: String,
     event_id: String,
@@ -4013,12 +4080,12 @@ async fn respond_to_calendar_event(
         alert_minutes: None,
         source_tzid: None,
         dtstamp: None,
-        recurrence_id: None,
+        recurrence_id: None, changed: None,
         sequence,
         resource_url: String::new(),
         etag: String::new(),
     };
-    send_rsvp(&state, &account_id, &parsed, sequence, partstat, verb).await
+    send_rsvp(&app, &state, &account_id, &parsed, sequence, partstat, verb, "").await
 }
 
 fn rsvp_words(response: &str) -> Result<(&'static str, &'static str), String> {
@@ -4032,13 +4099,16 @@ fn rsvp_words(response: &str) -> Result<(&'static str, &'static str), String> {
 
 /// Mail `event`'s organiser an iTIP REPLY with `partstat` from the account's
 /// address. Returns the organiser's address.
+#[allow(clippy::too_many_arguments)]
 async fn send_rsvp(
+    app: &tauri::AppHandle,
     state: &tauri::State<'_, AppState>,
     account_id: &str,
     event: &caldav_client::ParsedEvent,
     sequence: u32,
     partstat: &str,
     verb: &str,
+    in_reply_to: &str,
 ) -> Result<String, String> {
     let email_id = &event.uid;
     let (_organizer_name, organizer_email) = event.organizer.clone()
@@ -4086,17 +4156,34 @@ async fn send_rsvp(
         verb, event.summary.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
     );
 
-    smtp_client::send_invitation_reply(
-        &settings, &reply_email, &reply_name, &organizer_email, &subject, &html_body, &reply_ics,
+    let domain = reply_email.rsplit('@').next().filter(|d| !d.is_empty()).unwrap_or("localhost");
+    let message_id = format!("<{}@{}>", uuid::Uuid::new_v4(), domain);
+    let raw = smtp_client::send_invitation_reply(
+        &settings, &reply_email, &reply_name, &organizer_email, &subject, &html_body, &reply_ics, &message_id, in_reply_to,
     )
     .await
     .map_err(|e| format!("Couldn't send the reply: {:#}", e))?;
 
     log::info!("RSVP [{}]: {} sent", email_id, partstat);
+    // Listed in Sent at once, as any sent message; the server copy follows.
+    let sent = smtp_client::OutboundEmail {
+        to: vec![organizer_email.clone()], cc: Vec::new(), bcc: Vec::new(), subject, body_html: html_body,
+        attachments: Vec::new(), reply_to_email_id: None, in_reply_to: in_reply_to.to_string(), references: in_reply_to.to_string(),
+    };
+    mail_service::list_sent_locally(&state.db, account_id, &reply_name, &reply_email, &message_id, &sent);
+    let _ = tauri::Emitter::emit(app, "mail:local-change", ());
+    let account = account_id.to_string();
+    tauri::async_runtime::spawn(async move { mail_service::save_to_sent(&settings, &account, &raw).await });
     Ok(organizer_email)
 }
 
 // ── SMTP send command ───────────────────────────────────
+
+/// Send an emoji reaction to a message; see `mail_service::send_reaction`.
+#[tauri::command]
+async fn send_reaction(state: tauri::State<'_, AppState>, app: tauri::AppHandle, account_id: String, email_id: String, emoji: String) -> Result<(), String> {
+    mail_service::send_reaction(&state.db, &app, &account_id, &email_id, &emoji).await
+}
 
 #[tauri::command]
 async fn send_email(
@@ -4809,13 +4896,13 @@ async fn sync_calendars(
                 conn.execute(
                     // No DTSTAMP: a server's copy carries its own revision time, not the organiser's.
                     "INSERT OR IGNORE INTO calendar_events
-                     (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, rrule, exdates, alert_minutes, organizer_name, organizer_email, sequence, source_tzid)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12,?13,?14,?15,?16,?17)",
+                     (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, rrule, exdates, alert_minutes, organizer_name, organizer_email, sequence, source_tzid, changed_occurrences)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12,?13,?14,?15,?16,?17,?18)",
                     rusqlite::params![
                         event_id, account_id, evt.summary, evt.dtstart, evt.dtend,
                         cal.color, evt.location, evt.description, evt.is_all_day as i32, cal.url, evt.rrule,
                         exdates_csv, evt.alert_minutes, org_name, org_email, evt.sequence,
-                        iana_zone(evt.source_tzid.as_deref()),
+                        iana_zone(evt.source_tzid.as_deref()), evt.changed,
                     ],
                 ).ok();
 
@@ -4841,8 +4928,8 @@ async fn sync_calendars(
                     let exdates_csv = evt.exdates.as_ref().map(|v| v.join(","));
                     let (org_name, org_email) = evt.organizer.clone().unzip();
                     conn.execute(
-                        "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, rrule=?8, exdates=?9, alert_minutes=?10, organizer_name=?11, organizer_email=?12, sequence=MAX(sequence, ?13), source_tzid=?14 WHERE id=?1",
-                        rusqlite::params![event_id, evt.summary, evt.dtstart, evt.dtend, evt.location, evt.description, evt.is_all_day as i32, evt.rrule, exdates_csv, evt.alert_minutes, org_name, org_email, evt.sequence, iana_zone(evt.source_tzid.as_deref())],
+                        "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, rrule=?8, exdates=?9, alert_minutes=?10, organizer_name=?11, organizer_email=?12, sequence=MAX(sequence, ?13), source_tzid=?14, changed_occurrences=?15 WHERE id=?1",
+                        rusqlite::params![event_id, evt.summary, evt.dtstart, evt.dtend, evt.location, evt.description, evt.is_all_day as i32, evt.rrule, exdates_csv, evt.alert_minutes, org_name, org_email, evt.sequence, iana_zone(evt.source_tzid.as_deref()), evt.changed],
                     ).ok();
 
                     conn.execute(
@@ -4892,6 +4979,12 @@ async fn sync_calendars(
             "UPDATE caldav_collection_state SET is_default = (collection_url = ?2) WHERE account_id = ?1",
             rusqlite::params![account_id, default_url.as_deref().unwrap_or("")],
         ).ok();
+        for cal in &calendars {
+            conn.execute(
+                "UPDATE caldav_collection_state SET read_only = ?3 WHERE account_id = ?1 AND collection_url = ?2",
+                rusqlite::params![account_id, cal.url, cal.read_only as i32],
+            ).ok();
+        }
     }
 
     log::info!("sync_calendars: done for account {} — {} new, {} updated, {} deleted", account_id, total_new, total_updated, total_deleted);
@@ -5567,7 +5660,7 @@ async fn save_calendar_event(
         alert_minutes,
         source_tzid: zone.clone(),
         dtstamp: None,
-        recurrence_id: None,
+        recurrence_id: None, changed: None,
         sequence: prev_sequence,
         resource_url: String::new(),
         etag: String::new(),
@@ -5830,6 +5923,195 @@ async fn delete_calendar_event(
     result
 }
 
+/// Copies an event, whole, into any account's calendar and returns the copy's id; with
+/// `remove_source` it is a move, and the original goes only once the copy is stored.
+///
+/// The server's own iCalendar text is copied, so the rule, its exceptions and properties
+/// the app does not edit travel unchanged; an event without a server copy is written from
+/// what the app stores. A move keeps the UID, a duplicate gets a new one. Nobody is mailed:
+/// no invitation for the copy, no cancellation for the original.
+#[tauri::command]
+async fn copy_calendar_event(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    event_id: String,
+    target_account_id: String,
+    target_calendar_id: String,
+    remove_source: bool,
+) -> Result<String, String> {
+    let seq = state.next_seq();
+    let (src_login, src_dav, src_res, stored, online) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let login = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
+        let dav = sync_state::load_caldav_settings(&conn, &login).map_err(|e| e.to_string())?;
+        let res: Option<(String, String, String)> = conn.query_row(
+            "SELECT collection_url, resource_url, etag FROM caldav_resource_state WHERE account_id = ?1 AND event_id = ?2",
+            rusqlite::params![login.as_str(), event_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).ok();
+        let online: (i32, Option<String>) = conn.query_row(
+            "SELECT is_online_meeting, meeting_url FROM calendar_events WHERE id = ?1",
+            rusqlite::params![event_id], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).map_err(|_| "The event is no longer stored".to_string())?;
+        (login.as_str().to_string(), dav, res, stored_event(&conn, &event_id), online)
+    };
+    let (dst_login, dst_dav) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let login = login::resolve(&conn, &target_account_id).map_err(|e| e.to_string())?;
+        if !calendar_belongs(&conn, login.as_str(), &target_calendar_id) {
+            return Err("The chosen calendar is not one of that account's.".to_string());
+        }
+        (login.as_str().to_string(), sync_state::load_caldav_settings(&conn, &login).map_err(|e| e.to_string())?)
+    };
+
+    let server_copy = match (&src_dav, &src_res) {
+        (Some(d), Some((coll, res, _))) if res.starts_with("http") => caldav_client::multiget_raw(coll, &d.username, &d.password, std::slice::from_ref(res))
+            .await
+            .map_err(|e| format!("Couldn't read the event from the server: {e:#}"))?
+            .into_iter()
+            .next()
+            .map(|(_, _, ical)| ical),
+        _ => None,
+    };
+    let ical = match server_copy {
+        Some(ical) => ical,
+        None => caldav_client::build_ical_event_public(&stored.ok_or("The event is no longer stored")?),
+    };
+    let new_id = uuid::Uuid::new_v4().to_string();
+    let ical = if remove_source { ical } else { with_uid(&ical, &new_id) };
+
+    let create = async {
+        let on_server = target_calendar_id.starts_with("http://") || target_calendar_id.starts_with("https://");
+        let (res, etag) = match (&dst_dav, on_server) {
+            (Some(d), true) => {
+                let res = format!("{}/{}.ics", target_calendar_id.trim_end_matches('/'), new_id);
+                let etag = caldav_client::put_ical(&res, &d.username, &d.password, ical.clone())
+                    .await
+                    .map_err(|e| format!("Couldn't store the event in the chosen calendar: {e:#}"))?;
+                (res, etag)
+            }
+            (None, true) => return Err("The chosen calendar's account has no calendar server".to_string()),
+            (_, false) => (format!("local://{new_id}.ics"), String::new()),
+        };
+        let evt = caldav_client::parse_ical_event_public(&ical, &res, &etag).ok_or("The event could not be read")?;
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let color: String = conn.query_row(
+            "SELECT color FROM caldav_collection_state WHERE account_id = ?1 AND collection_url = ?2",
+            rusqlite::params![dst_login, target_calendar_id], |r| r.get(0),
+        ).unwrap_or_else(|_| "#0078d4".to_string());
+        let (org_name, org_email) = evt.organizer.clone().unzip();
+        conn.execute(
+            "INSERT INTO calendar_events (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, meeting_url, rrule, exdates, alert_minutes, organizer_name, organizer_email, sequence, source_tzid)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+            rusqlite::params![
+                new_id, dst_login, evt.summary, evt.dtstart, evt.dtend, color, evt.location, evt.description,
+                evt.is_all_day as i32, target_calendar_id, online.0, online.1, evt.rrule,
+                evt.exdates.as_ref().map(|v| v.join(",")), evt.alert_minutes, org_name, org_email, evt.sequence,
+                iana_zone(evt.source_tzid.as_deref()),
+            ],
+        ).map_err(|e| e.to_string())?;
+        insert_attendees(&conn, &new_id, &evt.attendees);
+        conn.execute(
+            "INSERT OR REPLACE INTO caldav_resource_state (account_id, collection_url, resource_url, etag, event_id, uid) VALUES (?1,?2,?3,?4,?5,?6)",
+            rusqlite::params![dst_login, target_calendar_id, res, etag, new_id, evt.uid],
+        ).map_err(|e| e.to_string())?;
+        Ok(new_id.clone())
+    };
+    let remove = || async {
+        if !remove_source {
+            return Ok(());
+        }
+        if let (Some(d), Some((_, res, etag))) = (&src_dav, &src_res) {
+            if res.starts_with("http") {
+                caldav_client::delete_event(res, &d.username, &d.password, etag).await.map_err(|e| format!("{e:#}"))?;
+            }
+        }
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM calendar_events WHERE id = ?1", rusqlite::params![event_id]).ok();
+        conn.execute("DELETE FROM caldav_resource_state WHERE account_id = ?1 AND event_id = ?2", rusqlite::params![src_login, event_id]).ok();
+        Ok(())
+    };
+    let result = create_then_remove(create, remove).await;
+
+    // The copy shows even when the original could not be removed.
+    let copy: Option<CalendarEvent> = state.db.lock().ok().and_then(|conn| {
+        login::view_of(&conn, &target_account_id).ok().and_then(|v| query_events(&conn, &v).into_iter().find(|e| e.id == new_id))
+    });
+    if let Some(event) = copy {
+        events::emit_calendar_event_upserted(&app, events::CalendarEventUpsertedEvent {
+            account_id: target_account_id.clone(), requested_id: new_id.clone(), event, seq,
+        });
+    }
+    if result.is_ok() && remove_source {
+        events::emit_calendar_event_removed(&app, &account_id, &event_id, state.next_seq());
+    }
+    result
+}
+
+/// Makes `create`, then runs `remove` only once `create` succeeded: a copy that fails never
+/// costs the original. A failed `remove` leaves both.
+async fn create_then_remove<T, F, Fut>(create: impl std::future::Future<Output = Result<T, String>>, remove: F) -> Result<T, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    let made = create.await?;
+    remove().await.map_err(|e| format!("The copy was made, but the original could not be removed: {e}"))?;
+    Ok(made)
+}
+
+/// The iCalendar text with every UID set to `uid`; a folded UID line is replaced whole.
+fn with_uid(ical: &str, uid: &str) -> String {
+    let mut out = Vec::new();
+    let mut in_uid = false;
+    for line in ical.split_inclusive('\n') {
+        if in_uid && (line.starts_with(' ') || line.starts_with('\t')) {
+            continue;
+        }
+        in_uid = line.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("UID:"));
+        if in_uid {
+            let ending = &line[line.trim_end_matches(['\r', '\n']).len()..];
+            out.push(format!("UID:{uid}{}", if ending.is_empty() { "\r\n" } else { ending }));
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    out.concat()
+}
+
+/// An event as the app stores it, for one without a server copy.
+fn stored_event(conn: &Connection, event_id: &str) -> Option<caldav_client::ParsedEvent> {
+    type Row = (String, String, String, Option<String>, Option<String>, i32, Option<String>, Option<String>, Option<i32>, Option<String>, Option<String>, i64, Option<String>);
+    let (title, start, end, location, description, all_day, rrule, exdates, alert, org_name, org_email, sequence, tzid): Row = conn.query_row(
+        "SELECT title, start, end, location, description, is_all_day, rrule, exdates, alert_minutes, organizer_name, organizer_email, sequence, source_tzid FROM calendar_events WHERE id = ?1",
+        rusqlite::params![event_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?)),
+    ).ok()?;
+    let uid: String = conn.query_row("SELECT uid FROM caldav_resource_state WHERE event_id = ?1", rusqlite::params![event_id], |r| r.get(0))
+        .ok().filter(|u: &String| !u.is_empty()).unwrap_or_else(|| event_id.to_string());
+    Some(caldav_client::ParsedEvent {
+        uid,
+        summary: title,
+        dtstart: start,
+        dtend: end,
+        location,
+        description,
+        is_all_day: all_day != 0,
+        organizer: org_email.filter(|e| !e.is_empty()).map(|e| (org_name.unwrap_or_default(), e)),
+        attendees: query_event_attendees(conn, event_id).into_iter().map(|a| (a.name, a.email, a.role, a.status.unwrap_or_default())).collect(),
+        rrule: rrule.filter(|r| !r.is_empty()),
+        exdates: exdates.map(|x| x.split(',').map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect()),
+        alert_minutes: alert,
+        source_tzid: tzid,
+        dtstamp: None,
+        recurrence_id: None, changed: None,
+        sequence: sequence.max(0) as u32,
+        resource_url: String::new(),
+        etag: String::new(),
+    })
+}
+
 /// The zone name when it is an IANA zone; a Windows name or an unknown one is not kept.
 fn iana_zone(tzid: Option<&str>) -> Option<String> {
     tzid.filter(|z| ical_zone::resolve(z).is_some()).map(str::to_string)
@@ -5862,7 +6144,7 @@ fn saved_snapshot(conn: &Connection, event_id: &str) -> (u32, Option<invitations
         alert_minutes: None,
         source_tzid: None,
         dtstamp: None,
-        recurrence_id: None,
+        recurrence_id: None, changed: None,
         sequence: sequence.max(0) as u32,
         resource_url: String::new(),
         etag: String::new(),
@@ -5916,7 +6198,7 @@ fn cancellation_for(state: &AppState, account_id: &str, event_id: &str, texts: O
         alert_minutes: None,
         source_tzid: None,
         dtstamp: None,
-        recurrence_id: None,
+        recurrence_id: None, changed: None,
         sequence: sequence.max(0) as u32 + 1,
         resource_url: String::new(),
         etag: String::new(),
@@ -6043,7 +6325,12 @@ async fn save_contact_entry(
     is_favorite: bool,
     photo_url: Option<String>,
     local_only: Option<bool>,
+    // The address book for a new contact; absent takes the first one, '' keeps it on this computer.
+    book_url: Option<String>,
+    // A contact this one copies: properties the app does not edit come from it.
+    copy_from: Option<String>,
 ) -> Result<String, String> {
+    let local_only = Some(local_only.unwrap_or(false) || book_url.as_deref() == Some(""));
     let seq = state.next_seq();
     let event_account_id = account_id.clone();
     let event_requested_id = contact_id.clone();
@@ -6096,8 +6383,16 @@ async fn save_contact_entry(
     };
     let uid = if uid.is_empty() { contact_id.clone() } else { uid };
 
-    // For new contacts, pick the first address book
-    let book_url = if let Some(dav_settings) = dav_settings.as_ref().filter(|_| existing.is_none()) {
+    // For new contacts, the chosen address book of this login, else the first one
+    let chosen_book = book_url.filter(|u| !u.is_empty()).filter(|u| {
+        state.db.lock().is_ok_and(|conn| conn.query_row(
+            "SELECT 1 FROM carddav_collection_state WHERE account_id = ?1 AND collection_url = ?2",
+            rusqlite::params![account_id, u], |_| Ok(()),
+        ).is_ok())
+    });
+    let book_url = if let (Some(book), None) = (&chosen_book, &existing) {
+        book.clone()
+    } else if let Some(dav_settings) = dav_settings.as_ref().filter(|_| existing.is_none()) {
         let normalized = normalize_url(&dav_settings.url);
         let (_home, books) = carddav_client::discover_address_books(
             &normalized, &dav_settings.username, &dav_settings.password,
@@ -6153,7 +6448,7 @@ async fn save_contact_entry(
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         conn.query_row(
             "SELECT extra_props FROM contacts WHERE id = ?1",
-            rusqlite::params![contact_id],
+            rusqlite::params![copy_from.as_deref().unwrap_or(&contact_id)],
             |row| row.get::<_, Option<String>>(0),
         )
         .ok()
@@ -6829,7 +7124,7 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
     // read. The stripped text is a small fraction of the size.
     let sql = format!(
         "SELECT id, from_name, from_email, from_initials, from_color, subject, preview, body, date,
-                is_read, is_starred, has_attachment, folder, is_pinned, is_focused,
+                is_read, is_starred | (is_completed << 1), has_attachment, folder, is_pinned, is_focused,
                 COALESCE(reply_to, ''), COALESCE(message_id, ''), COALESCE(auth_results, ''),
                 is_replied, replied_at, draft_data, in_reply_to, thread_refs, thread_index, list_unsubscribe != ''
          FROM emails WHERE account_id = ?1{mailbox_clause}
@@ -6837,7 +7132,7 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
     );
     let mut stmt = conn.prepare(&sql).unwrap();
 
-    stmt.query_map(params.as_slice(), |row| {
+    let emails: Vec<Email> = stmt.query_map(params.as_slice(), |row| {
         let email_id: String = row.get(0)?;
         Ok((email_id, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?,
             row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?,
@@ -6874,7 +7169,8 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
             search_text,
             date,
             is_read: read != 0,
-            is_starred: star != 0,
+            is_starred: star & 1 != 0,
+            is_completed: star & 2 != 0,
             is_pinned: pinned != 0,
             is_focused: focused != 0,
             is_replied: replied != 0,
@@ -6896,9 +7192,36 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
             focus_source,
             ai_verdict,
             sender_rule,
+            reactions: Vec::new(),
         }
     })
-    .collect()
+    .collect();
+    attach_reactions(emails, conn, &format!("SELECT id, in_reply_to, reaction, from_name, from_email FROM emails WHERE account_id = ?1{mailbox_clause} AND reaction != '' ORDER BY date"), params.as_slice())
+}
+
+/// Moves each reaction mail onto the message it answers; one whose message is not here stays listed.
+fn attach_reactions(mut emails: Vec<Email>, conn: &Connection, sql: &str, params: &[&dyn rusqlite::ToSql]) -> Vec<Email> {
+    let rows: Vec<(String, String, Reaction)> = conn
+        .prepare(sql)
+        .and_then(|mut stmt| {
+            stmt.query_map(params, |r| {
+                Ok((r.get(0)?, r.get(1)?, Reaction { emoji: r.get(2)?, name: imap_client::decode_mime_header(&r.get::<_, String>(3)?), email: r.get(4)? }))
+            })?
+            .collect()
+        })
+        .unwrap_or_default();
+    let by_mid: std::collections::HashMap<String, usize> = emails.iter().enumerate().filter(|(_, e)| !e.message_id.is_empty()).map(|(i, e)| (e.message_id.clone(), i)).collect();
+    let mut moved = std::collections::HashSet::new();
+    for (id, target, reaction) in rows {
+        if let Some(&i) = by_mid.get(&target) {
+            // A sender's later reaction replaces the earlier one (RFC 9078).
+            emails[i].reactions.retain(|r| !r.email.eq_ignore_ascii_case(&reaction.email));
+            emails[i].reactions.push(reaction);
+            moved.insert(id);
+        }
+    }
+    emails.retain(|e| !moved.contains(&e.id));
+    emails
 }
 
 /// Recipients for every message matching `in_view`, split into (to, cc) per id.
@@ -7338,7 +7661,7 @@ pub fn query_contacts(conn: &Connection, view: &login::View) -> Vec<FullContact>
                 c.job_title, c.department, c.organization, c.address, c.birthday, c.notes,
                 c.is_favorite, c.photo_url,
                 COALESCE(cs.read_only, 0),
-                c.first_name, c.last_name, c.middle_name, c.prefix, c.suffix, c.rev
+                c.first_name, c.last_name, c.middle_name, c.prefix, c.suffix, c.rev, COALESCE(rs.collection_url, '')
          FROM contacts c
          LEFT JOIN carddav_resource_state rs ON rs.contact_id = c.id AND rs.account_id = c.account_id
          LEFT JOIN carddav_collection_state cs ON cs.collection_url = rs.collection_url AND cs.account_id = c.account_id
@@ -7371,6 +7694,7 @@ pub fn query_contacts(conn: &Connection, view: &login::View) -> Vec<FullContact>
         prefix: Option<String>,
         suffix: Option<String>,
         rev: Option<String>,
+        book: String,
     }
 
     let rows: Vec<Row> = stmt.query_map(view.collection_params().as_slice(), |row| {
@@ -7397,6 +7721,7 @@ pub fn query_contacts(conn: &Connection, view: &login::View) -> Vec<FullContact>
             prefix: row.get::<_, Option<String>>(19).ok().flatten().filter(|s| !s.is_empty()),
             suffix: row.get::<_, Option<String>>(20).ok().flatten().filter(|s| !s.is_empty()),
             rev: row.get::<_, Option<String>>(21).ok().flatten(),
+            book: row.get(22)?,
         })
     }).ok()
     .into_iter()
@@ -7434,6 +7759,7 @@ pub fn query_contacts(conn: &Connection, view: &login::View) -> Vec<FullContact>
             photo_url: r.photo_url,
             rev: r.rev,
             is_read_only: r.is_read_only,
+            book: r.book,
         });
     }
     out
@@ -7517,7 +7843,7 @@ fn query_contact_addresses(conn: &Connection, contact_id: &str, legacy: &Option<
 
 fn query_cal_categories(conn: &Connection, view: &login::View) -> Vec<CalendarCategory> {
     let sql = format!(
-        "SELECT cs.collection_url, cs.display_name, cs.color, cs.visible, cs.calendar_group, cs.is_default
+        "SELECT cs.collection_url, cs.display_name, cs.color, cs.visible, cs.calendar_group, cs.is_default, cs.read_only
          FROM caldav_collection_state cs
          WHERE cs.account_id = ?1{}
          ORDER BY
@@ -7534,6 +7860,7 @@ fn query_cal_categories(conn: &Connection, view: &login::View) -> Vec<CalendarCa
             visible: row.get::<_, i32>(3)? != 0,
             group: row.get(4)?,
             is_default: row.get::<_, i32>(5)? != 0,
+            read_only: row.get::<_, i32>(6)? != 0,
         })
     })
     .unwrap()
@@ -7553,7 +7880,7 @@ pub fn query_events(conn: &Connection, view: &login::View) -> Vec<CalendarEvent>
                 e.rrule, e.exdates, e.alert_minutes, e.meeting_url,
                 e.organizer_name, e.organizer_email,
                 (SELECT rs.uid FROM caldav_resource_state rs WHERE rs.account_id = e.account_id AND rs.event_id = e.id LIMIT 1) AS uid,
-                e.source_tzid
+                e.source_tzid, e.changed_occurrences
          FROM calendar_events e
          LEFT JOIN caldav_collection_state cs
            ON cs.account_id = e.account_id AND cs.collection_url = e.calendar_id
@@ -7567,12 +7894,12 @@ pub fn query_events(conn: &Connection, view: &login::View) -> Vec<CalendarEvent>
             row.get(5)?, row.get(6)?, row.get::<_, i32>(7)?, row.get(8)?,
             row.get::<_, i32>(9)?, row.get::<_, String>(10)?, row.get::<_, Option<String>>(11)?,
             row.get::<_, Option<String>>(12)?, row.get::<_, Option<i32>>(13)?, row.get::<_, Option<String>>(14)?,
-            (row.get::<_, Option<String>>(15)?, row.get::<_, Option<String>>(16)?, row.get::<_, Option<String>>(17)?, row.get::<_, Option<String>>(18)?)))
+            (row.get::<_, Option<String>>(15)?, row.get::<_, Option<String>>(16)?, row.get::<_, Option<String>>(17)?, row.get::<_, Option<String>>(18)?, row.get::<_, Option<String>>(19)?)))
     })
     .unwrap()
     .filter_map(|r| r.ok())
-    .map(|(id, title, start, end, color, location, description, all_day, cal_id, online, cal_name, rrule, exdates_raw, alert_mins, meeting_url, (org_name, org_email, uid, source_tzid)):
-         (String, String, String, String, String, Option<String>, Option<String>, i32, String, i32, String, Option<String>, Option<String>, Option<i32>, Option<String>, (Option<String>, Option<String>, Option<String>, Option<String>))| {
+    .map(|(id, title, start, end, color, location, description, all_day, cal_id, online, cal_name, rrule, exdates_raw, alert_mins, meeting_url, (org_name, org_email, uid, source_tzid, changed)):
+         (String, String, String, String, String, Option<String>, Option<String>, i32, String, i32, String, Option<String>, Option<String>, Option<i32>, Option<String>, (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>))| {
         let attendees_list = query_event_attendees(conn, &id);
         let attendees = if attendees_list.is_empty() { None } else { Some(attendees_list) };
         let is_online = if online != 0 { Some(true) } else { None };
@@ -7603,6 +7930,7 @@ pub fn query_events(conn: &Connection, view: &login::View) -> Vec<CalendarEvent>
                 .map(|email| invite_attendee(org_name.as_deref().unwrap_or(""), &email, "required", None)),
             uid: uid.filter(|u| !u.is_empty()),
             source_tzid,
+            changed: changed.and_then(|c| serde_json::from_str(&c).ok()),
         }
     })
     .collect()
@@ -7788,7 +8116,7 @@ fn install_webview_cache_model<R: tauri::Runtime>(_app: &tauri::App<R>) {}
 
 /// SIMPLE_MAIL_DATA_DIR runs a separate instance, such as a demo, beside the real one: its own data folder, no
 /// single-instance hand-over, no saved window position and no automatic update.
-fn separate_data_dir() -> Option<PathBuf> {
+pub(crate) fn separate_data_dir() -> Option<PathBuf> {
     std::env::var_os("SIMPLE_MAIL_DATA_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
@@ -8103,8 +8431,7 @@ pub fn run() {
             });
 
             // Resume offline-download workers for any accounts that had the
-            // toggle enabled in a previous session — provided the app-wide
-            // quota is still set.
+            // toggle enabled in a previous session.
             resume_offline_workers(app.handle().clone(), db.clone(), storage_dir.clone());
             install_webview_cache_model(app);
 
@@ -8128,6 +8455,7 @@ pub fn run() {
             get_storage_info,
             set_storage_quota,
             get_account_offline_download,
+            send_reaction,
             set_account_offline_download,
             get_offline_download_status,
             update_account,
@@ -8140,6 +8468,7 @@ pub fn run() {
             set_account_positions,
             update_email_read,
             update_email_starred,
+            set_email_flag_state,
             star_reminders::star_reminders_list,
             star_reminders::star_reminder_set,
             update_email_replied,
@@ -8155,6 +8484,7 @@ pub fn run() {
             create_folder,
             relocate_folder,
             move_emails,
+            move_emails_to_account,
             delete_emails,
             set_read_many,
             mark_folder_read,
@@ -8229,6 +8559,8 @@ pub fn run() {
             list_dav_users,
             search_recipients,
             get_contact_lists,
+            list_address_books,
+            copy_calendar_event,
             save_contact_list,
             delete_contact_list,
             toggle_contact_favorite,
@@ -8251,6 +8583,7 @@ pub fn run() {
             settings_sync_local::settings_sync_create_profile,
             settings_sync_local::settings_sync_add_account,
             settings_sync_local::settings_sync_set_carrier,
+            settings_sync_local::settings_sync_set_folder,
             settings_sync_local::settings_sync_forget,
             settings_sync_local::settings_sync_export,
             settings_sync_local::settings_sync_import,
@@ -8297,6 +8630,33 @@ fn clear_opened_attachments() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A re-sync never loses or flips the flag state, on a server with keywords or without.
+    #[test]
+    fn a_resync_keeps_the_flag_state() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE emails (id TEXT, is_starred INTEGER, is_completed INTEGER);
+            INSERT INTO emails VALUES ('flagged', 1, 0), ('done', 0, 1), ('none', 0, 0);").unwrap();
+        let state = |id: &str| conn.query_row("SELECT is_starred, is_completed FROM emails WHERE id = ?1", [id], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?))).unwrap();
+        // A server without keywords reports a completed message as plain.
+        for (id, flagged) in [("flagged", true), ("done", false), ("none", false)] {
+            sync_flag_state(&conn, id, flagged, false).unwrap();
+        }
+        assert_eq!([state("flagged"), state("done"), state("none")], [(true, false), (false, true), (false, false)]);
+        sync_flag_state(&conn, "none", false, true).unwrap();
+        sync_flag_state(&conn, "done", true, false).unwrap();
+        assert_eq!([state("none"), state("done")], [(false, true), (true, false)]);
+    }
+
+    #[tokio::test]
+    async fn original_is_removed_only_after_the_copy_is_made() {
+        let removed = std::cell::Cell::new(false);
+        let failed = create_then_remove(async { Err::<(), _>("refused".to_string()) }, || async { removed.set(true); Ok(()) }).await;
+        assert!(failed.is_err() && !removed.get(), "a failed copy must keep the original");
+        let moved = create_then_remove(async { Ok::<_, String>(1) }, || async { removed.set(true); Ok(()) }).await;
+        assert_eq!(moved, Ok(1));
+        assert!(removed.get());
+    }
 
     #[test]
     fn count_ends_the_series() {
@@ -8703,7 +9063,7 @@ SUMMARY:Planning Review\r\n",
             uid: "u1".into(), summary: "Review".into(), dtstart: "2026-12-01T09:00:00Z".into(), dtend: "2026-12-01T10:00:00Z".into(),
             location: None, description: None, is_all_day: false, organizer: Some(("Org".into(), "org@example.org".into())),
             attendees: vec![], rrule: None, exdates: None, alert_minutes: None, source_tzid: None, dtstamp: None,
-            recurrence_id: None, sequence: 1, resource_url: String::new(), etag: String::new(),
+            recurrence_id: None, changed: None, sequence: 1, resource_url: String::new(), etag: String::new(),
         };
         let plan = invitations::Plan {
             cancel: vec![("Ann".into(), "ann@example.org".into()), ("Bad".into(), "not an address".into())],

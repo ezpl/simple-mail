@@ -1,7 +1,10 @@
 <script lang="ts">
+  import FlagIcon from './FlagIcon.svelte';
+  import { flagOf, flagActionKey } from '$lib/flag';
   import type { Snippet } from 'svelte';
   import { untrack } from 'svelte';
   import { authVerdict } from '$lib/authVerdict';
+  import { attended, READ_DELAY_MS } from '$lib/readDelay';
   import { SvelteMap } from 'svelte/reactivity';
   import type { Email } from '$lib/types';
   import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
@@ -17,6 +20,7 @@
   import AttachmentPreview from './AttachmentPreview.svelte';
   import { blockedTypes } from '$lib/blockedTypes.svelte';
   import { ensureReadableTextColors } from '$lib/readableColors';
+  import { fonts, fontFaces, fontStacks } from '$lib/fonts.svelte';
   import { buildMailDocument, hasRemoteContent, isHtmlDocument, unwrapHtmlDocument } from '$lib/emailBody';
   import { escapeHtml, sanitizeMailHtml } from '$lib/sanitizeHtml';
   import { installRenderTraceConsole } from '$lib/renderTrace';
@@ -25,7 +29,7 @@
   import { dueOf, formatReminder } from '$lib/starReminders.svelte';
   import { clockNow } from '$lib/clock.svelte';
   import { contactColour } from '$lib/contactColour';
-  import { pictureFile, PICTURE_ACCEPT } from '$lib/picture';
+  import { PICTURE_ACCEPT } from '$lib/picture';
   import { splitBody, visibleBody, type ShowParts } from '$lib/quoteStrip';
   import { remoteImagesAlwaysAllowed, allowSender, allowDomain, domainOf } from '$lib/remoteImages.svelte';
   import MailBodyFrame from './MailBodyFrame.svelte';
@@ -100,8 +104,10 @@
     /** An undone reply to put back into the reply box. */
     restoreReply?: { replyToId: string; text: string; options: QuickReplyOptions } | null;
     onReplyRestored?: () => void;
-    /** A picture chosen or dropped on a sender's avatar: saved to that sender's contact, or a new local one. */
+    /** A picture chosen for a sender's avatar: saved to that sender's contact, or a new local one. */
     onSetSenderPicture?: (sender: { name: string; email: string }, file: File) => void;
+    /** An emoji reaction chosen for a message. */
+    onReact?: (email: Email, emoji: string) => void;
     onToggleStar?: (email: Email) => void;
     /** The reminder menu for a message, from the arrow beside its star or a right-click on the star. */
     onStarMenu?: (email: Email, ev: MouseEvent) => void;
@@ -114,7 +120,11 @@
     onAiDraft?: (email: Email) => void;
   }
 
-  let { email, onMailto,loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], threadKey = '', newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored, onSetSenderPicture, onToggleStar, onStarMenu, onReminderDone, aiDraftEnabled = false, aiDraftBusy = false, onAiDraft }: Props = $props();
+  let { email, onMailto,loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], threadKey = '', newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored, onSetSenderPicture, onReact, onToggleStar, onStarMenu, onReminderDone, aiDraftEnabled = false, aiDraftBusy = false, onAiDraft }: Props = $props();
+
+  const REACTIONS = ['👍', '❤️', '😆', '😮', '😢', '🎉'];
+  // The message whose reaction choices are open.
+  let reactingTo = $state<string | null>(null);
 
   // The sender whose avatar was clicked, waiting for the file picker.
   let pictureInput = $state<HTMLInputElement>(undefined!);
@@ -123,13 +133,6 @@
     e.stopPropagation();
     pictureSender = sender;
     pictureInput?.click();
-  }
-  function dropSenderPicture(e: DragEvent, sender: { name: string; email: string }) {
-    const file = pictureFile(e.dataTransfer);
-    if (!file) return;
-    e.preventDefault();
-    e.stopPropagation();
-    onSetSenderPicture?.(sender, file);
   }
 
   // Messages whose list was left this session; their link goes.
@@ -223,6 +226,9 @@
   let visibleIds = $state(new Set<string>());
   let cardObserver: IntersectionObserver | null = null;
   let cardObserverRoot: Element | null = null;
+  // Cards actually on screen, with the time each got there: a narrower test than the render margin above.
+  const onScreen = new Map<string, number>();
+  let screenObserver: IntersectionObserver | null = null;
   function watchCard(node: HTMLElement, id: string) {
     node.dataset.cardId = id;
     const root = node.closest('.conversation-scroll');
@@ -239,13 +245,46 @@
         }
         visibleIds = next;
       }, { root, rootMargin: '600px 0px' });
+      screenObserver?.disconnect();
+      onScreen.clear();
+      screenObserver = new IntersectionObserver((entries) => {
+        for (const e of entries) {
+          const cardId = (e.target as HTMLElement).dataset.cardId!;
+          if (!e.isIntersecting) onScreen.delete(cardId);
+          else if (!onScreen.has(cardId)) onScreen.set(cardId, Date.now());
+        }
+      }, { root, rootMargin: '-48px 0px' });
     }
     const observer = cardObserver;
+    const screen = screenObserver!;
     observer.observe(node);
+    screen.observe(node);
     cardSizes?.observe(node);
-    return { destroy() { observer.unobserve(node); cardSizes?.unobserve(node); } };
+    return { destroy() { observer.unobserve(node); screen.unobserve(node); onScreen.delete(id); cardSizes?.unobserve(node); } };
   }
-  $effect(() => () => cardObserver?.disconnect());
+  $effect(() => () => { cardObserver?.disconnect(); screenObserver?.disconnect(); });
+
+  // A message already seen as read while the conversation is open, then unread again, was marked
+  // unread by hand and is left that way.
+  const wasRead = new Set<string>();
+  let wasReadKey = '';
+  $effect(() => {
+    if (conversationKey !== wasReadKey) { wasReadKey = conversationKey; wasRead.clear(); }
+    for (const m of thread) if (m.isRead) wasRead.add(m.id);
+  });
+
+  // Cards that stay on screen long enough are marked read, those due together in one call.
+  $effect(() => {
+    if (!inConversation || !onMarkRead) return;
+    const timer = setInterval(() => {
+      const now = Date.now();
+      if (!attended()) { for (const id of onScreen.keys()) onScreen.set(id, now); return; }
+      const due = orderedConversation.filter((m) => !m.isRead && !wasRead.has(m.id) && m.folder !== 'drafts'
+        && now - (onScreen.get(m.id) ?? now) >= READ_DELAY_MS);
+      if (due.length) onMarkRead(due);
+    }, 250);
+    return () => clearInterval(timer);
+  });
 
   $effect(() => {
     if (!inConversation) return;
@@ -701,7 +740,8 @@
   /** Build the self-contained document written into the iframe. The assembly
    *  lives in $lib/emailBody, where it stays pure and measurable. */
   function bodySrcdoc(body: string, allowRemote: boolean): string {
-    return buildMailDocument(body, { darkMode, isJunk, allowRemote, ensureReadableTextColors });
+    const font = fonts.choice === 'system' ? undefined : { faces: fontFaces(), ...fontStacks() };
+    return buildMailDocument(body, { darkMode, isJunk, allowRemote, ensureReadableTextColors, font });
   }
 
   // Remote content stays blocked until the reader allows it for this message, its sender or its domain.
@@ -790,12 +830,10 @@
   {#if onToggleStar && m.folder !== 'drafts' && m.folder !== 'outbox'}
     {@const due = dueOf(m)}
     <span class="star-control">
-      <button type="button" class="star-btn" class:active={m.isStarred} aria-pressed={m.isStarred}
-        aria-label={m.isStarred ? t('messageList.unstar') : t('messageList.star')} title={`${m.isStarred ? t('messageList.unstar') : t('messageList.star')} (Insert)`}
+      <button type="button" class="star-btn"
+        aria-label={t(flagActionKey(m))} title={`${t(flagActionKey(m))} (Insert)`}
         onclick={(e) => { e.stopPropagation(); onToggleStar(m); }} oncontextmenu={(e) => onStarMenu?.(m, e)}>
-        <svg width="16" height="16" viewBox="0 0 24 24" fill={m.isStarred ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-        </svg>
+        <FlagIcon flag={flagOf(m)} size={16} />
       </button>
       <button type="button" class="star-arrow" aria-label={t('star.remindMe')} title={t('star.remindMe')} aria-haspopup="menu" onclick={(e) => onStarMenu?.(m, e)}>
         <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9l6 6l6-6" /></svg>
@@ -886,6 +924,24 @@
   {@const open = m.id === email?.id}
   {@const sorted = sortingLine(m)}
   {#if sorted}<div class="sorting-line">{sorted}</div>{/if}
+  {#if m.reactions?.length || (onReact && m.messageId && !isOwn(m) && m.folder !== 'drafts')}
+    <div class="reactions">
+      {#each m.reactions ?? [] as r (r.email)}
+        <span class="reaction-chip" data-tooltip={r.name || r.email}>{r.emoji} {r.name || r.email}</span>
+      {/each}
+      {#if onReact && m.messageId && !isOwn(m) && m.folder !== 'drafts'}
+        {#if reactingTo === m.id}
+          {#each REACTIONS as emoji (emoji)}
+            <button type="button" class="reaction-choice" aria-label={emoji} onclick={() => { reactingTo = null; onReact(m, emoji); }}>{emoji}</button>
+          {/each}
+        {:else}
+          <button type="button" class="reaction-add" aria-label={t('readingPane.react')} data-tooltip={t('readingPane.react')} onclick={() => (reactingTo = m.id)}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="13" r="8" /><path d="M8 15s1 1.5 3 1.5 3-1.5 3-1.5M8.5 11h.01M13.5 11h.01M19 2v5M16.5 4.5h5" /></svg>
+          </button>
+        {/if}
+      {/if}
+    </div>
+  {/if}
   {#if m.authResults && !(open && showAllHeaders) && !isOwn(m)}
     {@const verdict = authVerdict(m.authResults)}
     {#if verdict === 'unverified'}
@@ -1220,7 +1276,7 @@
               {#if !own}
                 <button type="button" class="meta-avatar card-avatar avatar-button" style="background-color: {contactColour(m.from.email)}"
                   data-tooltip={t('contacts.addPhoto')} aria-label={t('contacts.addPhoto')}
-                  onclick={(e) => pickSenderPicture(e, m.from)} ondragover={(e) => e.preventDefault()} ondrop={(e) => dropSenderPicture(e, m.from)}>
+                  onclick={(e) => pickSenderPicture(e, m.from)}>
                   {#if m.from.photoUrl}<img class="meta-avatar-img" src={m.from.photoUrl} alt="" />{:else}{m.from.initials}{/if}
                 </button>
               {/if}
@@ -1307,7 +1363,7 @@
           <div class="email-meta">
             <button type="button" class="meta-avatar avatar-button" style="background-color: {contactColour(email.from.email)}"
               data-tooltip={t('contacts.addPhoto')} aria-label={t('contacts.addPhoto')}
-              onclick={(e) => pickSenderPicture(e, email.from)} ondragover={(e) => e.preventDefault()} ondrop={(e) => dropSenderPicture(e, email.from)}>
+              onclick={(e) => pickSenderPicture(e, email.from)}>
               {#if email.from.photoUrl}
                 <img class="meta-avatar-img" src={email.from.photoUrl} alt={email.from.name} />
               {:else}
@@ -1926,6 +1982,38 @@
     padding: 16px 32px;
   }
 
+  .reactions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    margin: 2px 0 6px;
+  }
+
+  .reaction-chip,
+  .reaction-choice,
+  .reaction-add {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 11px;
+    border: 1px solid var(--border);
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+
+  .reaction-choice,
+  .reaction-add {
+    cursor: pointer;
+  }
+
+  .reaction-choice:hover,
+  .reaction-add:hover {
+    background: var(--bg-hover);
+  }
+
   .sorting-line {
     font-size: 12px;
     color: var(--text-tertiary, var(--text-secondary));
@@ -1954,10 +2042,6 @@
     padding: 3px;
     border-radius: 4px;
     color: var(--text-secondary);
-  }
-
-  .star-btn.active {
-    color: var(--accent-text-active);
   }
 
   .star-btn:hover,
@@ -2115,6 +2199,7 @@
   }
 
   .meta-from strong {
+    font-family: var(--font-heading, inherit);
     font-weight: 600;
     color: var(--text-primary);
   }

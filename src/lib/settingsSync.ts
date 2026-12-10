@@ -5,6 +5,8 @@ export interface SyncProfile {
   name: string;
   /** '' when the profile travels by file only. */
   carrierAccountId: string;
+  /** The folder carrying the profile's file; '' when none. */
+  folder: string;
   accountIds: string[];
   lastSync: string | null;
   lastError: string | null;
@@ -29,6 +31,10 @@ export function addAccountToSyncProfile(profileId: string, accountId: string): P
 
 export function setSyncCarrier(profileId: string, accountId: string): Promise<void> {
   return invoke('settings_sync_set_carrier', { profileId, accountId });
+}
+
+export function setSyncFolder(profileId: string, folder: string): Promise<void> {
+  return invoke('settings_sync_set_folder', { profileId, folder });
 }
 
 export function forgetSyncProfile(profileId: string): Promise<void> {

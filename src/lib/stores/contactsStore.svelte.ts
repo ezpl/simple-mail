@@ -153,11 +153,19 @@ export async function subscribeContactListRemoved(handler: ContactListRemovedHan
 
 // ── Actions (fire-and-forget) ───────────────────────────
 
-/** `localOnly` keeps a new contact in this app's database rather than the address book. */
-export function fireSaveContactEntry(accountId: string, contact: FullContact, localOnly = false): void {
+/** `localOnly` keeps a new contact in this app's database rather than the address book; `bookUrl` picks the address book for a new one. */
+export function fireSaveContactEntry(accountId: string, contact: FullContact, localOnly = false, bookUrl?: string): void {
   const k = seqKey('contact', contact.id);
   incOp(k, { kind: 'carddav', accountId });
-  invoke('save_contact_entry', {
+  saveContactEntry(accountId, contact, { localOnly, bookUrl }).catch((err) => {
+    console.error('save_contact_entry rejected:', err);
+    decOp(k);
+  });
+}
+
+/** Stores a contact and resolves its id; `copyFrom` names the contact whose unedited properties it keeps. */
+export function saveContactEntry(accountId: string, contact: FullContact, opts: { localOnly?: boolean; bookUrl?: string; copyFrom?: string } = {}): Promise<string> {
+  return invoke<string>('save_contact_entry', {
     accountId,
     contactId: contact.id,
     name: contact.name,
@@ -176,19 +184,24 @@ export function fireSaveContactEntry(accountId: string, contact: FullContact, lo
     notes: contact.notes ?? null,
     isFavorite: contact.isFavorite,
     photoUrl: contact.photoUrl ?? null,
-    localOnly,
-  }).catch((err) => {
-    console.error('save_contact_entry rejected:', err);
-    decOp(k);
+    localOnly: opts.localOnly ?? false,
+    bookUrl: opts.bookUrl ?? null,
+    copyFrom: opts.copyFrom ?? null,
   });
 }
 
 export function fireDeleteContactEntry(accountId: string, contactId: string): void {
+  deleteContactEntry(accountId, contactId).catch(() => {});
+}
+
+/** Removes a contact; rejects with the reason it was kept. */
+export function deleteContactEntry(accountId: string, contactId: string): Promise<void> {
   const k = seqKey('contact', contactId);
   incOp(k, { kind: 'carddav', accountId });
-  invoke('delete_contact_entry', { accountId, contactId }).catch((err) => {
+  return invoke<void>('delete_contact_entry', { accountId, contactId }).catch((err) => {
     console.error('delete_contact_entry rejected:', err);
     decOp(k);
+    throw err;
   });
 }
 

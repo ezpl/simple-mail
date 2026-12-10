@@ -43,7 +43,8 @@ pub fn init_tables(conn: &Connection) -> rusqlite::Result<()> {
             uid_validity       INTEGER NOT NULL DEFAULT 0,
             uid_next           INTEGER NOT NULL DEFAULT 0,
             last_sync          TEXT,
-            last_error         TEXT
+            last_error         TEXT,
+            folder             TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS sync_profile_accounts (
             profile_id TEXT NOT NULL,
@@ -66,7 +67,10 @@ pub fn init_tables(conn: &Connection) -> rusqlite::Result<()> {
             account_id TEXT NOT NULL,
             FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
         );",
-    )
+    )?;
+    // Older databases lack the folder column; adding it a second time fails harmlessly.
+    let _ = conn.execute("ALTER TABLE sync_profiles ADD COLUMN folder TEXT NOT NULL DEFAULT ''", []);
+    Ok(())
 }
 
 fn pc_id(conn: &Connection) -> Result<String, String> {
@@ -560,6 +564,7 @@ pub struct ProfileView {
     id: String,
     name: String,
     carrier_account_id: String,
+    folder: String,
     account_ids: Vec<String>,
     last_sync: Option<String>,
     last_error: Option<String>,
@@ -725,15 +730,22 @@ fn message(address: &str, profile: &str, file: &[u8]) -> Vec<u8> {
 /// One sync step for a profile on its carrier account: read every copy, merge, write one copy, then delete the
 /// copies read. Skipped when neither the folder nor the local state changed. Returns whether anything was applied here.
 async fn run_profile(db: &Arc<Mutex<Connection>>, profile: &str) -> Result<bool, String> {
-    let (carrier, uid_validity, uid_next) = {
+    let (carrier, uid_validity, uid_next, folder) = {
         let conn = db.lock().map_err(s)?;
-        conn.query_row("SELECT carrier_account_id, uid_validity, uid_next FROM sync_profiles WHERE id = ?1", [profile], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u32, r.get::<_, i64>(2)? as u32))
+        conn.query_row("SELECT carrier_account_id, uid_validity, uid_next, folder FROM sync_profiles WHERE id = ?1", [profile], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u32, r.get::<_, i64>(2)? as u32, r.get::<_, String>(3)?))
         })
         .map_err(s)?
     };
     if carrier.is_empty() {
-        return Ok(false);
+        if folder.is_empty() {
+            return Ok(false);
+        }
+        let key = doc_key(profile)?;
+        let mut conn = db.lock().map_err(s)?;
+        let applied = run_folder(&mut conn, profile, &key, std::path::Path::new(&folder))?;
+        conn.execute("UPDATE sync_profiles SET last_sync = datetime('now'), last_error = NULL WHERE id = ?1", [profile]).map_err(s)?;
+        return Ok(applied);
     }
     let key = doc_key(profile)?;
     let settings = carrier_settings(db, &carrier)?;
@@ -797,13 +809,76 @@ async fn run_profile(db: &Arc<Mutex<Connection>>, profile: &str) -> Result<bool,
     Ok(outcome.applied)
 }
 
+// ── A folder kept alike by a file sync client ───────────
+
+/// The profile's file is `<stem>.smsync`; a conflict copy keeps the stem and the extension
+/// (Nextcloud "… (conflicted copy …).smsync", Syncthing "….sync-conflict-….smsync").
+fn folder_stem(profile: &str) -> String {
+    format!("simple-mail-settings-{profile}")
+}
+
+/// One sync step through a folder: read the profile's file and every conflict copy, merge, write the file anew
+/// through a temporary file and a rename, then delete the copies merged. A file that cannot be read or opened yet
+/// (locked, or still arriving) stops the step with nothing written or deleted; the next sync tries again.
+fn run_folder(conn: &mut Connection, profile: &str, key: &[u8; 32], folder: &std::path::Path) -> Result<bool, String> {
+    let entries = std::fs::read_dir(folder).map_err(|e| format!("the folder {} cannot be read: {e}", folder.display()))?;
+    let stem = folder_stem(profile);
+    let main = folder.join(format!("{stem}.smsync"));
+    let (mut remote, mut copies, mut unreadable) = (Vec::new(), Vec::new(), Vec::new());
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(&stem) || !name.ends_with(".smsync") {
+            continue;
+        }
+        match std::fs::read(entry.path()).map_err(s).and_then(|b| doc::open(&b, key)) {
+            Ok(d) if d.profile == profile => {
+                remote.push(d.records);
+                if entry.path() != main {
+                    copies.push(entry.path());
+                }
+            }
+            _ => unreadable.push(name),
+        }
+    }
+    if !unreadable.is_empty() {
+        return Err(format!("not readable yet, tried again at the next sync: {}", unreadable.join(", ")));
+    }
+    let outcome = merge_and_apply(conn, profile, &remote, false)?;
+    let needs_write = outcome.local_changed
+        || remote.len() != 1
+        || !copies.is_empty()
+        || remote[0].len() != outcome.merged.len()
+        || outcome.merged.iter().any(|(k, r)| !remote[0].get(k).is_some_and(|x| same_stamp(x, r)));
+    if needs_write {
+        let file = doc::seal(&Document { profile: profile.to_string(), slots: slots_of(conn, profile)?, records: outcome.merged }, key)?;
+        let part = folder.join(format!("{stem}.{}.part", uuid::Uuid::new_v4().simple()));
+        let written = (|| {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&part)?;
+            f.write_all(&file)?;
+            f.sync_all()?;
+            drop(f);
+            std::fs::rename(&part, &main)
+        })();
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("could not write {}: {e}", main.display()));
+        }
+        // The new file holds what the copies held; a copy that will not go is merged again next time.
+        for c in copies {
+            let _ = std::fs::remove_file(c);
+        }
+    }
+    Ok(outcome.applied)
+}
+
 // ── Commands ────────────────────────────────────────────
 
 #[tauri::command]
 pub fn settings_sync_profiles(state: tauri::State<'_, AppState>) -> Result<Vec<ProfileView>, String> {
     let conn = state.db.lock().map_err(s)?;
-    let list = rows(&conn, "SELECT id, name, carrier_account_id, last_sync, last_error FROM sync_profiles ORDER BY name", [], |r| {
-        Ok(ProfileView { id: r.get(0)?, name: r.get(1)?, carrier_account_id: r.get(2)?, account_ids: Vec::new(), last_sync: r.get(3)?, last_error: r.get(4)? })
+    let list = rows(&conn, "SELECT id, name, carrier_account_id, folder, last_sync, last_error FROM sync_profiles ORDER BY name", [], |r| {
+        Ok(ProfileView { id: r.get(0)?, name: r.get(1)?, carrier_account_id: r.get(2)?, folder: r.get(3)?, account_ids: Vec::new(), last_sync: r.get(4)?, last_error: r.get(5)? })
     })?;
     list.into_iter()
         .map(|mut p| {
@@ -851,8 +926,20 @@ pub fn settings_sync_add_account(state: tauri::State<'_, AppState>, profile_id: 
 pub fn settings_sync_set_carrier(state: tauri::State<'_, AppState>, profile_id: String, account_id: String) -> Result<(), String> {
     let conn = state.db.lock().map_err(s)?;
     conn.execute(
-        "UPDATE sync_profiles SET carrier_account_id = ?2, uid_validity = 0, uid_next = 0 WHERE id = ?1",
+        "UPDATE sync_profiles SET carrier_account_id = ?2, folder = '', uid_validity = 0, uid_next = 0, last_error = NULL WHERE id = ?1",
         params![profile_id, account_id],
+    )
+    .map_err(s)?;
+    Ok(())
+}
+
+/// Carry the profile in a file in `folder`, which a file sync client such as Nextcloud keeps alike on every PC.
+#[tauri::command]
+pub fn settings_sync_set_folder(state: tauri::State<'_, AppState>, profile_id: String, folder: String) -> Result<(), String> {
+    let conn = state.db.lock().map_err(s)?;
+    conn.execute(
+        "UPDATE sync_profiles SET folder = ?2, carrier_account_id = '', last_error = NULL WHERE id = ?1",
+        params![profile_id, folder],
     )
     .map_err(s)?;
     Ok(())
@@ -908,8 +995,13 @@ pub async fn settings_sync_import(
             merge_and_apply(&mut conn, &profile, &remote, false)?;
         } else {
             join(&mut conn, &document, &key, &remote, "")?;
-            // The carrier named in the file is followed when that account came along.
-            if let Some(carrier) = document.records.get("profile").map(|r| str_of(&r.value, "carrierAccountId").to_string()) {
+            let path = std::path::Path::new(&path);
+            if path.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&folder_stem(&profile))) {
+                // A file from a sync folder: the profile goes on travelling through that folder.
+                let folder = path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                conn.execute("UPDATE sync_profiles SET folder = ?2 WHERE id = ?1", params![profile, folder]).map_err(s)?;
+            } else if let Some(carrier) = document.records.get("profile").map(|r| str_of(&r.value, "carrierAccountId").to_string()) {
+                // The carrier named in the file is followed when that account came along.
                 conn.execute("UPDATE sync_profiles SET carrier_account_id = ?2 WHERE id = ?1", params![profile, carrier]).map_err(s)?;
             }
         }
@@ -1017,7 +1109,7 @@ pub async fn settings_sync_run(state: tauri::State<'_, AppState>) -> Result<bool
     let db = state.db.clone();
     let profiles: Vec<String> = {
         let conn = db.lock().map_err(s)?;
-        rows(&conn, "SELECT id FROM sync_profiles WHERE carrier_account_id != ''", [], |r| r.get(0))?
+        rows(&conn, "SELECT id FROM sync_profiles WHERE carrier_account_id != '' OR folder != ''", [], |r| r.get(0))?
     };
     let mut any = false;
     for p in profiles {
@@ -1076,6 +1168,7 @@ mod tests {
         ("caldav_collection_state.color", "read from the server"),
         ("caldav_collection_state.calendar_group", "read from the server"),
         ("caldav_collection_state.is_default", "read from the server"),
+        ("caldav_collection_state.read_only", "read from the server"),
         ("task_lists.name", "read from the server"),
         ("task_lists.color", "read from the server"),
         ("task_lists.ctag", "server sync position"),
@@ -1165,5 +1258,38 @@ mod tests {
         assert_eq!(get("accentColor").as_deref(), Some("red"), "a record only the other PC has arrives");
         // A second pass finds nothing new to do.
         assert!(!merge_and_apply(&mut conn, "p", &[out.merged], false).unwrap().local_changed);
+    }
+
+    #[test]
+    fn a_folder_merges_conflict_copies_into_one_file_and_waits_for_a_half_written_one() {
+        let dir = std::env::temp_dir().join(format!("sm-sync-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = doc::random_key();
+        let mut conn = db();
+        conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('theme', 'dark')", []).unwrap();
+        let later = |v: &str| Record { changed_at: "2999-01-01T00:00:00.000Z".into(), pc: "other".into(), deleted: false, value: v.into() };
+        let sealed = |k: &str, v: &str| doc::seal(&Document { profile: "p".into(), slots: Vec::new(), records: Records::from([(k.to_string(), later(v))]) }, &key).unwrap();
+        let stem = folder_stem("p");
+        let main = dir.join(format!("{stem}.smsync"));
+        let conflict = dir.join(format!("{stem} (conflicted copy 2026-12-10 120000).smsync"));
+        let half = dir.join(format!("{stem}.sync-conflict-20261210.smsync"));
+        std::fs::write(&main, sealed("setting:locale", "nb")).unwrap();
+        std::fs::write(&conflict, sealed("setting:accentColor", "red")).unwrap();
+        let whole = sealed("setting:fontSize", "large");
+        std::fs::write(&half, &whole[..whole.len() / 2]).unwrap();
+
+        assert!(run_folder(&mut conn, "p", &key, &dir).is_err(), "a half-written copy stops the step");
+        assert!(conflict.exists() && half.exists(), "nothing is deleted while a copy cannot be read");
+        std::fs::write(&half, &whole).unwrap();
+        assert!(run_folder(&mut conn, "p", &key, &dir).unwrap());
+
+        let left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, [format!("{stem}.smsync")], "the copies merged are gone and no temporary file is left");
+        let merged = doc::open(&std::fs::read(&main).unwrap(), &key).unwrap().records;
+        for k in ["setting:theme", "setting:locale", "setting:accentColor", "setting:fontSize"] {
+            assert!(merged.contains_key(k), "{k} survives the merge");
+        }
+        assert!(!run_folder(&mut conn, "p", &key, &dir).unwrap(), "a second step finds nothing new");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

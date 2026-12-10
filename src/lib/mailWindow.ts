@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { ComposeMode, Email } from './types';
 
 export type MailWindowRequest =
-  | { kind: 'message'; accountId: string; email: Email; signature: string; ownAddresses: string[]; hasTrash: boolean }
+  | { kind: 'message'; accountId: string; email: Email; signature: string; ownAddresses: string[]; hasTrash: boolean; copies?: { accountId: string; id: string; hasTrash: boolean }[] }
   | { kind: 'eml'; accountId: string; path: string; signature: string }
   | { kind: 'compose'; accountId: string; mode: ComposeMode; mailto: string | null; signature: string };
 

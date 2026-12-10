@@ -128,13 +128,15 @@ export interface MailDocumentOptions {
   /** Inline-color cleanup, injected so this module stays free of app imports
    *  and the render harness can measure with it in place. */
   ensureReadableTextColors?: (html: string) => string;
+  /** The chosen typeface for mail without its own: @font-face rules, and the text and code stacks. */
+  font?: { faces: string; text: string; mono: string };
 }
 
 /** Assemble the self-contained document the reading pane writes into its
  *  iframe. Kept pure and out of the component so a harness can render and
  *  measure exactly what the app renders, rather than a reconstruction of it. */
 export function buildMailDocument(body: string, opts: MailDocumentOptions = {}): string {
-  const { darkMode = false, isJunk = false, allowRemote = false, ensureReadableTextColors = (h: string) => h } = opts;
+  const { darkMode = false, isJunk = false, allowRemote = false, ensureReadableTextColors = (h: string) => h, font } = opts;
   const unwrapped = stripNavigation(disarmDarkModeQueries(isHtmlDocument(body) ? unwrapHtmlDocument(body) : body));
   // Colors are authored against white here (dark theme is an invert of the
   // white rendering), so drop inline text colors unreadable on white —
@@ -164,7 +166,8 @@ export function buildMailDocument(body: string, opts: MailDocumentOptions = {}):
     "default-src 'none'; " +
     "script-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; " +
     "form-action 'none'; base-uri 'none'; " +
-    "style-src 'unsafe-inline'; font-src data:; " +
+    // The app's own bundled fonts only; mail cannot fetch fonts.
+    "style-src 'unsafe-inline'; font-src data: 'self'; " +
     `img-src ${imgSrc}; media-src ${imgSrc};` +
     '">';
   const css = 'html,body{margin:0;padding:0;height:auto!important;overflow:visible!important;min-height:0!important;}' +
@@ -172,6 +175,7 @@ export function buildMailDocument(body: string, opts: MailDocumentOptions = {}):
     // colours (form controls, default text) must match the light design too.
     `html{color-scheme:light;}html,body{background-color:${canvasColor(body)};}` +
     'body{font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.65;color:#242424;overflow-wrap:break-word;}' +
+    (font ? `${font.faces}body{font-family:${font.text};}pre,code{font-family:${font.mono};}` : '') +
     'img,canvas{max-width:100%;height:auto;}a{color:#0078d4;}' + darkCss;
   // The geometry rules repeat AFTER the content. The email's own stylesheets
   // land between the two, so on equal-specificity ties (`body{height:100%

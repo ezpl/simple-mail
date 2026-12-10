@@ -22,14 +22,16 @@
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { mailView, setThreaded, setConversationOrder, type ConversationOrder } from '$lib/mailView.svelte';
   import { sendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
-  import { shownSince, setShownSince, parseSince, SINCE_UNITS, type SinceKind } from '$lib/shownSince.svelte';
+  import { shownSince, setShownSince, parseSince, SINCE_UNITS } from '$lib/shownSince.svelte';
+  import { loadSetting } from '$lib/data/dataService';
+  import { fireSetSetting } from '$lib/stores/settingsStore.svelte';
   import { updates, setCheckForUpdates, setInstallAutomatically, checkForUpdateNow } from '$lib/updates.svelte';
   import { remoteImages, forgetSender, forgetDomain } from '$lib/remoteImages.svelte';
   import { blockedTypes, setBlockedTypes, restoreBlockedTypes } from '$lib/blockedTypes.svelte';
   import CollapsibleSection from './CollapsibleSection.svelte';
   import { ask } from '@tauri-apps/plugin-dialog';
   import type { StorageInfo } from '$lib/data/dataService';
-  import { ACCENT_PRESETS, accentPreset, accentSwatch } from '$lib/theme';
+  import { ACCENT_PRESETS, ACCOUNT_COLOURS, DEFAULT_ACCOUNT_COLOUR, accentPreset, accentSwatch } from '$lib/theme';
   import {
     fireStartDavServer,
     fireStopDavServer,
@@ -61,8 +63,9 @@
   import { computerRegional, regionalOverrides, setRegionalOverride, formatLocale, type RegionalOverrides } from '$lib/regional.svelte';
   import type { DiscoveredConfig, ServerConfig } from '$lib/data/dataService';
   import Select from './Select.svelte';
+  import { fonts, setFont, type FontChoice } from '$lib/fonts.svelte';
   import { pictureFromBlob, pictureFile, PICTURE_ACCEPT } from '$lib/picture';
-  import { listSyncProfiles, createSyncProfile, addAccountToSyncProfile, setSyncCarrier, forgetSyncProfile, exportSyncProfile, importSyncFile, discoverSyncProfiles, runSettingsSync, type SyncProfile } from '$lib/settingsSync';
+  import { listSyncProfiles, createSyncProfile, addAccountToSyncProfile, setSyncCarrier, setSyncFolder, forgetSyncProfile, exportSyncProfile, importSyncFile, discoverSyncProfiles, runSettingsSync, type SyncProfile } from '$lib/settingsSync';
   import { save as dialogSave, open as dialogOpen } from '@tauri-apps/plugin-dialog';
   import { invoke } from '@tauri-apps/api/core';
 
@@ -252,7 +255,7 @@
     alias: '',
     email: '',
     initials: '',
-    color: '#0078d4',
+    color: DEFAULT_ACCOUNT_COLOUR,
     protocol: 'imap' as 'imap' | 'pop3',
     incomingServer: '',
     incomingPort: 993,
@@ -276,21 +279,12 @@
     avatarUrl: '',
   });
 
-  const AVATAR_PALETTE = [
-    '#e74c3c', '#e91e63', '#9b59b6', '#673ab7', '#3f51b5', '#0078d4',
-    '#2196f3', '#03a9f4', '#00bcd4', '#009688', '#4caf50', '#8bc34a',
-    '#cddc39', '#ffeb3b', '#ffc107', '#ff9800', '#ff5722', '#795548',
-    '#f06292', '#ba68c8', '#7986cb', '#64b5f6', '#4dd0e1', '#4db6ac',
-    '#81c784', '#aed581', '#dce775', '#fff176', '#ffd54f', '#ffb74d',
-    '#a1887f', '#90a4ae', '#78909c', '#607d8b', '#455a64', '#263238',
-  ];
   let colorPickerOpen = $state<'add' | 'edit' | 'accent' | null>(null);
   let colorPickerPos = $state({ top: 0, left: 0 });
 
   /** Position a swatch popup, left-aligned to the right edge of its trigger.
    *
-   *  `cols` sizes the grid — the avatar palette is 6x6, the accent palette 3x3,
-   *  and both are square. `prefer` is which side of the trigger to try first,
+   *  `cols` sizes the grid — both palettes are the nine accent presets, 3x3. `prefer` is which side of the trigger to try first,
    *  and it flips when there is no room: the avatar swatches sit low in a
    *  scrolling form so they open upward, while the accent swatch sits mid-panel
    *  with the theme cards above it, so it opens downward. */
@@ -688,7 +682,7 @@
       alias: account?.alias ?? '',
       email,
       initials: account?.initials ?? '',
-      color: account?.color ?? '#0078d4',
+      color: account?.color ?? DEFAULT_ACCOUNT_COLOUR,
       protocol: ss?.protocol ?? 'imap',
       incomingServer: ss?.incomingServer ?? '',
       incomingPort: ss?.incomingPort ?? (ss?.protocol === 'pop3' ? 995 : 993),
@@ -1005,7 +999,7 @@
     input.value = '';
   }
 
-  /** A picture pasted or dropped onto the account's circle. */
+  /** A picture pasted onto the account's circle. */
   function handleAccountPictureTransfer(e: Event, data: DataTransfer | null) {
     const file = pictureFile(data);
     if (!file) return;
@@ -1528,9 +1522,17 @@
   let offlineDownloadEnabled = $derived(
     selectedAccountId ? (offlineDownloadByAccount[selectedAccountId] ?? false) : false
   );
-  let offlineDownloadDisabled = $derived(
-    offlineDownloadBusy || !storageInfo || storageInfo.quotaBytes == null
-  );
+  // How far back to download: "1 year" until set, '' for everything.
+  let offlineSince = $state('1 year');
+  $effect(() => {
+    const id = selectedAccountId;
+    offlineSince = '1 year';
+    if (id) loadSetting(`offline_download_since_${id}`).then((v) => { if (id === selectedAccountId) offlineSince = v ?? '1 year'; });
+  });
+  function setOfflineSince(v: string) {
+    offlineSince = v;
+    if (selectedAccountId) fireSetSetting(`offline_download_since_${selectedAccountId}`, v);
+  }
 
   async function toggleOfflineDownload(accountId: string, next: boolean) {
     offlineDownloadBusy = true;
@@ -1963,9 +1965,27 @@
     return [{ value: '', label: t('settingsSync.carrierOff') }, ...accounts.filter((a) => ids.includes(a.id)).map((a) => ({ value: a.id, label: t('settingsSync.carrierVia', { account: a.email }) }))];
   }
 
+  /** The select's value for a profile carried by a file in a folder. */
+  const SYNC_FOLDER = 'folder:';
+  function syncProfileOptions(p: SyncProfile) {
+    return [...syncCarrierOptions(p.accountIds), { value: SYNC_FOLDER, label: p.folder ? t('settingsSync.carrierFolder', { folder: p.folder }) : t('settingsSync.carrierFolderPick') }];
+  }
+
+  function chooseSyncCarrier(p: SyncProfile, v: string) {
+    void syncAction(async () => {
+      if (v !== SYNC_FOLDER) return setSyncCarrier(p.id, v);
+      const folder = await dialogOpen({ directory: true, multiple: false });
+      // No folder chosen: the select goes back to what is set.
+      if (typeof folder !== 'string') { syncSelectReset++; return; }
+      await setSyncFolder(p.id, folder);
+      if (await runSettingsSync()) location.reload();
+    });
+  }
+  let syncSelectReset = $state(0);
+
   function syncStatus(p: SyncProfile): string {
     if (p.lastError) return t('settingsSync.failed', { error: p.lastError.split('\n')[0] });
-    if (!p.carrierAccountId) return t('settingsSync.autoOff');
+    if (!p.carrierAccountId && !p.folder) return t('settingsSync.autoOff');
     if (!p.lastSync) return t('settingsSync.neverSynced');
     const at = new Date(p.lastSync.replace(' ', 'T') + 'Z');
     return t('settingsSync.lastSync', { time: `${formatShortDate(at)} ${formatTime(at)}` });
@@ -2495,19 +2515,19 @@
           </section>
         {/snippet}
 
-        {#snippet sinceRow(kind: SinceKind, label: string)}
-          {@const since = parseSince(shownSince[kind])}
+        {#snippet sinceRow(value: string, set: (v: string) => void, label: string)}
+          {@const since = parseSince(value)}
           <div class="form-row">
             <span class="form-label">{label}</span>
             <div class="regional-row">
               {#if since}
                 <input autocomplete="off" class="form-input port-input" type="number" min="1" value={since.count} aria-label={label}
-                  onchange={(e) => setShownSince(kind, `${Math.max(1, Math.floor(Number(e.currentTarget.value)) || 1)} ${since.unit}`)} />
+                  onchange={(e) => set(`${Math.max(1, Math.floor(Number(e.currentTarget.value)) || 1)} ${since.unit}`)} />
               {/if}
               <div class="form-select">
                 <Select value={since?.unit ?? ''} ariaLabel={label}
                   options={[{ value: '', label: t('settings.sinceAll') }, ...SINCE_UNITS.map((u) => ({ value: u, label: t(`settings.since${u[0].toUpperCase()}${u.slice(1)}`) }))]}
-                  onchange={(v) => setShownSince(kind, v ? `${since?.count ?? 1} ${v}` : '')} />
+                  onchange={(v) => set(v ? `${since?.count ?? 1} ${v}` : '')} />
               </div>
             </div>
           </div>
@@ -2616,6 +2636,21 @@
                 </div>
               {/if}
             </div>
+            <div class="form-row">
+              <span class="form-label">{t('settings.font')}</span>
+              <div class="form-select">
+                <Select
+                  value={fonts.choice}
+                  options={[
+                    { value: 'system', label: t('settings.fontSystem') },
+                    { value: 'geist', label: 'Geist' },
+                    { value: 'syne', label: t('settings.fontSyne') },
+                  ]}
+                  ariaLabel={t('settings.font')}
+                  onchange={(v) => setFont(v as FontChoice)}
+                />
+              </div>
+            </div>
           </section>
 
           <section class="settings-section">
@@ -2651,7 +2686,7 @@
           <section class="settings-section">
             <h4 class="section-title">{t('settings.mail')}</h4>
             <div class="detail-form">
-              {@render sinceRow('mail', t('settings.mailSince'))}
+              {@render sinceRow(shownSince.mail, (v) => setShownSince('mail', v), t('settings.mailSince'))}
               <div class="form-row toggle-row">
                 <button
                   type="button"
@@ -2848,7 +2883,7 @@
             <div class="detail-form">
               {@render regionalRow('firstDay', t('settings.firstDayOfWeek'))}
               {@render regionalRow('firstWeek', t('settings.firstWeekOfYear'))}
-              {@render sinceRow('calendar', t('settings.calendarSince'))}
+              {@render sinceRow(shownSince.calendar, (v) => setShownSince('calendar', v), t('settings.calendarSince'))}
               <div class="form-row toggle-row">
                 <button
                   type="button"
@@ -3020,7 +3055,9 @@
                   <label class="form-row">
                     <span class="form-label">{t('settingsSync.carrier')}</span>
                     <div class="form-select">
-                      <Select value={p.carrierAccountId} options={syncCarrierOptions(p.accountIds)} onchange={(v) => syncAction(() => setSyncCarrier(p.id, String(v)))} />
+                      {#key syncSelectReset}
+                        <Select value={p.folder ? SYNC_FOLDER : p.carrierAccountId} options={syncProfileOptions(p)} onchange={(v) => chooseSyncCarrier(p, String(v))} />
+                      {/key}
                     </div>
                   </label>
                   {#if syncFree.length > 0}
@@ -3033,7 +3070,7 @@
                   {/if}
                 </div>
               {/each}
-              {#if syncProfiles.some((p) => p.carrierAccountId)}
+              {#if syncProfiles.some((p) => p.carrierAccountId || p.folder)}
                 <div><button class="btn btn-secondary btn-sm" disabled={syncBusy} onclick={handleSyncNow}>{t('settingsSync.syncNow')}</button></div>
               {/if}
             </div>
@@ -3416,8 +3453,7 @@
             <div class="detail-form">
               <!-- Avatar picker -->
               <input autocomplete="off" type="file" accept={PICTURE_ACCEPT} class="acct-photo-file-input" bind:this={editPhotoInput} onchange={handleEditPhotoChange} />
-              <div class="acct-photo-picker" role="group" ondragover={(e) => e.preventDefault()}
-                ondrop={(e) => handleAccountPictureTransfer(e, e.dataTransfer)} onpaste={(e) => handleAccountPictureTransfer(e, e.clipboardData)}>
+              <div class="acct-photo-picker" role="group" onpaste={(e) => handleAccountPictureTransfer(e, e.clipboardData)}>
                 <button type="button" class="acct-photo-avatar"
                   onclick={() => accountForm.avatarUrl ? accountForm.avatarUrl = '' : editPhotoInput?.click()}
                   data-tooltip-position="right"
@@ -3472,11 +3508,11 @@
                     class="color-swatch-btn"
                     style="background:{accountForm.color}"
                     aria-label="{t('settings.color')}"
-                    onclick={(e) => openColorPicker('edit', e)}
+                    onclick={(e) => openColorPicker('edit', e, 3)}
                   ></button>
                   {#if colorPickerOpen === 'edit'}
                     <div class="color-picker-popup" style="top:{colorPickerPos.top}px;left:{colorPickerPos.left}px">
-                      {#each AVATAR_PALETTE as hex}
+                      {#each ACCOUNT_COLOURS as hex}
                         <button
                           type="button"
                           aria-label="{t('settings.color')} {hex}"
@@ -3551,7 +3587,7 @@
             </section>
           {/if}
 
-          <!-- Offline download toggle (per-account; requires app-wide storage quota) -->
+          <!-- Offline download toggle and range (per account) -->
           <section class="settings-section">
             <h4 class="section-title">{t('settings.offlineDownload')}</h4>
             <p class="dav-description">{t('settings.offlineDownloadDesc')}</p>
@@ -3561,7 +3597,7 @@
                   type="button"
                   class="toggle-switch"
                   class:on={offlineDownloadEnabled}
-                  disabled={offlineDownloadDisabled || !selectedAccount}
+                  disabled={offlineDownloadBusy || !selectedAccount}
                   aria-pressed={offlineDownloadEnabled}
                   aria-label={t('settings.offlineDownload')}
                   onclick={() => selectedAccountId && toggleOfflineDownload(selectedAccountId, !offlineDownloadEnabled)}
@@ -3570,9 +3606,7 @@
                 </button>
                 <span class="form-label toggle-label">{t('settings.offlineDownload')}</span>
               </div>
-              {#if !storageInfo || storageInfo.quotaBytes == null}
-                <div class="autodiscover-note">{t('settings.offlineDownloadRequiresQuota')}</div>
-              {/if}
+              {@render sinceRow(offlineSince, setOfflineSince, t('settings.offlineDownloadSince'))}
             </div>
           </section>
 

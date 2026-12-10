@@ -54,6 +54,8 @@ export interface FullContact extends Contact {
   /** ISO-ish timestamp from vCard REV (e.g. 20140301T221110Z). */
   rev?: string;
   isReadOnly?: boolean;
+  /** The address book holding the contact; '' for one kept only on this computer. */
+  book?: string;
 }
 
 export interface Attachment {
@@ -87,6 +89,8 @@ export interface Email {
   date: Date;
   isRead: boolean;
   isStarred: boolean;
+  /** The flag is marked complete; `isStarred` is the flag itself. */
+  isCompleted?: boolean;
   isPinned: boolean;
   hasAttachment: boolean;
   attachments?: Attachment[];
@@ -102,6 +106,8 @@ export interface Email {
   messageId?: string;
   /** `<id>` of the message this one answers. */
   inReplyTo?: string;
+  /** Reactions received on this message; the reaction mails are not listed. */
+  reactions?: { emoji: string; name: string; email: string }[];
   /** References header: space-separated `<id>` tokens, oldest first. */
   references?: string;
   /** Microsoft Thread-Index header (base64); its first 22 bytes name the conversation. */
@@ -181,6 +187,8 @@ export interface CalendarEvent {
   uid?: string;
   /** The organiser's IANA time zone, which the times of a recurring meeting follow. */
   sourceTzid?: string;
+  /** Occurrences of the series changed on the server: shown at their changed time, not on `date`. Never saved. */
+  changed?: { date: string; start: Date; end: Date; title: string; location?: string }[];
 }
 
 /**
@@ -228,8 +236,18 @@ export interface CalendarCategory {
   group: 'my' | 'other';
   /** The server's default calendar, where meeting requests are filed at sync. */
   isDefault?: boolean;
+  /** The server refuses new or changed events. */
+  readOnly?: boolean;
   /** The account that owns the calendar, set where several accounts are shown together. */
   accountId?: string;
+}
+
+/** An account's address books in the Contacts view, under its header where there are several accounts. */
+export interface BookGroup {
+  group: AccountGroup | null;
+  accountId: string;
+  /** `url` is '' for contacts kept only on this computer. */
+  books: { url: string; name: string; visible: boolean }[];
 }
 
 /** An account's header above its lists where several accounts are shown together. */

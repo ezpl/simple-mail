@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import type { FullContact, ContactList, ContactListMember } from '$lib/types';
+  import type { FullContact, ContactList, ContactListMember, BookGroup } from '$lib/types';
+  import AccountHead from './AccountHead.svelte';
   import { contactColour } from '$lib/contactColour';
   import { initialsOf } from '$lib/initials';
   import { pictureFromBlob, pictureFile, PICTURE_ACCEPT } from '$lib/picture';
@@ -39,9 +40,26 @@
     mutedAddresses: Set<string>;
     /** Toggle an address's muted state. Parent persists and updates the set. */
     onToggleMute: (email: string) => void | Promise<void>;
+    /** Address books per account; each can be switched off. */
+    bookGroups?: BookGroup[];
+    onToggleBook?: (accountId: string, url: string) => void;
+    /** The account holding a contact. */
+    contactAccount?: (contactId: string) => string | undefined;
+    /** Saves the form into the chosen account and address book; a saved contact whose book changed moves there. */
+    onSaveContactTo?: (contact: FullContact, accountId: string, book: string) => void;
+    /** A copy of a saved contact, as the form shows it, in the chosen address book. */
+    onCopyContact?: (contact: FullContact, accountId: string, book: string) => void;
   }
 
-  let { contacts, onSaveContact, onDeleteContact, onEmailContact, requestNewContact, requestNewContactList, requestEditContact, requestDeleteContact, onResetContactTriggers, onSelectedContactChange, contactLists = [], onSaveContactList, onDeleteContactList, onListModeChange, onToggleFavorite, onMeetContact, onCallContact, onFocusPaneChange, requestFocusPane = null, searchQuery = '', selectedContactId: selectedContactIdProp = '', onSelectedContactIdChange, selectedListId: selectedListIdProp = '', onSelectedListIdChange, filteredContactsList = $bindable([]), mutedAddresses, onToggleMute }: Props = $props();
+  let { contacts, onSaveContact, onDeleteContact, onEmailContact, requestNewContact, requestNewContactList, requestEditContact, requestDeleteContact, onResetContactTriggers, onSelectedContactChange, contactLists = [], onSaveContactList, onDeleteContactList, onListModeChange, onToggleFavorite, onMeetContact, onCallContact, onFocusPaneChange, requestFocusPane = null, searchQuery = '', selectedContactId: selectedContactIdProp = '', onSelectedContactIdChange, selectedListId: selectedListIdProp = '', onSelectedListIdChange, filteredContactsList = $bindable([]), mutedAddresses, onToggleMute, bookGroups = [], onToggleBook, contactAccount, onSaveContactTo, onCopyContact }: Props = $props();
+
+  // The address book chosen in the form, as "account|book URL"; '' after the bar keeps it on this computer.
+  let ctBookKey = $state('');
+  const bookOptions = $derived(bookGroups.flatMap((g) => g.books.map((b) => ({
+    value: `${g.accountId}|${b.url}`,
+    label: bookGroups.length > 1 && g.group ? `${b.name} (${g.group.label})` : b.name,
+  }))));
+  const ctTarget = () => ({ accountId: ctBookKey.slice(0, ctBookKey.indexOf('|')), book: ctBookKey.slice(ctBookKey.indexOf('|') + 1) });
 
   let selectedCategory = $state<'all' | 'lists'>('all');
   let selectedContactId = $state<string>(untrack(() => selectedContactIdProp));
@@ -318,11 +336,13 @@
     ctEmails = [{ email: '', label: 'work', isDefault: true }];
     ctPhones = [];
     ctAddresses = [];
+    ctBookKey = bookOptions[0]?.value ?? '';
     showContactModal = true;
   }
 
   function openEditContact(contact: FullContact) {
     editingContactId = contact.id;
+    ctBookKey = `${contactAccount?.(contact.id) ?? ''}|${contact.book ?? ''}`;
     ctFirstName = contact.firstName ?? '';
     ctLastName = contact.lastName ?? '';
     ctMiddleName = contact.middleName ?? '';
@@ -390,14 +410,7 @@
     void takePicture(file);
   }
 
-  function handlePhotoDrop(e: DragEvent) {
-    const file = pictureFile(e.dataTransfer);
-    if (!file) return;
-    e.preventDefault();
-    void takePicture(file);
-  }
-
-  // The contact page's own picture: set from a file or a drop and saved at once.
+  // The contact page's own picture: set from a file and saved at once.
   let heroPhotoInput = $state<HTMLInputElement>(undefined!);
   async function setHeroPicture(file: File | null | undefined) {
     const contact = selectedContact;
@@ -419,7 +432,7 @@
     );
   }
 
-  function saveContact() {
+  function saveContact(copy = false) {
     const fullName = buildFullName();
     const cleanedEmails = ctEmails
       .map(e => ({ email: e.email.trim(), label: e.label || 'work', isDefault: false }))
@@ -474,8 +487,11 @@
       isFavorite: ctIsFavorite,
       photoUrl: ctPhotoUrl || undefined,
     };
-    onSaveContact?.(ct);
-    selectedContactId = ct.id;
+    const target = ctTarget();
+    if (copy) onCopyContact?.(ct, target.accountId, target.book);
+    else if (onSaveContactTo && target.accountId) onSaveContactTo(ct, target.accountId, target.book);
+    else onSaveContact?.(ct);
+    if (!copy) selectedContactId = ct.id;
     showContactModal = false;
   }
 
@@ -764,6 +780,16 @@
       {t('contacts.yourContactLists')}
       {#if contactLists.length > 0}<span class="nav-count">{contactLists.length}</span>{/if}
     </button>
+    {#each bookGroups as g (g.accountId)}
+      {#if g.group}<AccountHead group={g.group} />{/if}
+      {#each g.books as book (book.url)}
+        <div class="contacts-nav-book sidebar-row">
+          <button type="button" class="toggle-switch" class:on={book.visible} aria-pressed={book.visible}
+            aria-label={t('calendar.toggle', { name: book.name })} onclick={() => onToggleBook?.(g.accountId, book.url)}><span class="toggle-knob"></span></button>
+          <span class="contacts-nav-book-name" class:hidden-book={!book.visible}>{book.name}</span>
+        </div>
+      {/each}
+    {/each}
   </nav>
 
   <!-- 2nd Level Nav — Contact/List List -->
@@ -940,9 +966,7 @@
           <button type="button" class="contact-hero-photo" disabled={selectedContact.isReadOnly}
             data-tooltip={selectedContact.photoUrl ? t('contacts.changePhoto') : t('contacts.addPhoto')}
             aria-label={selectedContact.photoUrl ? t('contacts.changePhoto') : t('contacts.addPhoto')}
-            onclick={() => heroPhotoInput?.click()}
-            ondragover={(e) => e.preventDefault()}
-            ondrop={(e) => { const file = pictureFile(e.dataTransfer); if (file) { e.preventDefault(); void setHeroPicture(file); } }}>
+            onclick={() => heroPhotoInput?.click()}>
           {#if selectedContact.photoUrl}
             <img class="contact-hero-avatar contact-hero-avatar-img" src={selectedContact.photoUrl} alt={selectedContact.name} />
           {:else}
@@ -1105,7 +1129,7 @@
       <div class="ct-modal-body" tabindex="-1" onpaste={handlePhotoPaste}>
         <!-- Photo picker -->
         <input autocomplete="off" type="file" accept={PICTURE_ACCEPT} class="ct-photo-file-input" bind:this={photoFileInput} onchange={handlePhotoFileChange} />
-        <div class="ct-photo-picker" role="group" ondragover={(e) => e.preventDefault()} ondrop={handlePhotoDrop}>
+        <div class="ct-photo-picker" role="group">
           <button type="button" class="ct-photo-avatar" onclick={triggerPhotoPicker} aria-label="Photo" data-tooltip={t('contacts.choosePhoto')}>
             {#if ctPhotoUrl}
               <img class="ct-photo-img" src={ctPhotoUrl} alt={t('contacts.contactAvatar')} />
@@ -1303,15 +1327,25 @@
           {/each}
         </div>
 
+        {#if bookOptions.length > 1}
+          <div class="ct-field">
+            <label class="ct-label" for="ct-book">{t('contacts.addressBook')}</label>
+            <Select id="ct-book" bind:value={ctBookKey} options={bookOptions} />
+          </div>
+        {/if}
+
         <div class="ct-field">
           <label class="ct-label" for="ct-notes">{t('contacts.notesLabel')}</label>
           <textarea autocomplete="off" id="ct-notes" class="ct-input ct-textarea" bind:value={ctNotes} placeholder={t('contacts.notes')} rows="3"></textarea>
         </div>
       </div>
       <div class="ct-modal-footer">
+        {#if editingContactId && onCopyContact}
+          <button class="btn btn-secondary" data-tooltip={t('contacts.duplicateHint')} onclick={() => saveContact(true)} disabled={!ctCanSave}>{t('contacts.duplicate')}</button>
+        {/if}
         <div class="ct-footer-spacer"></div>
         <button class="btn btn-secondary" onclick={closeContactModal}>{t('common.cancel')}</button>
-        <button class="btn btn-primary" onclick={saveContact} disabled={!ctCanSave}>{t('common.save')}</button>
+        <button class="btn btn-primary" onclick={() => saveContact()} disabled={!ctCanSave}>{t('common.save')}</button>
       </div>
     </div>
   </div>
@@ -1424,6 +1458,36 @@
     border-radius: 4px;
     gap: 2px;
   }
+
+  .contacts-nav-book-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .contacts-nav-book-name.hidden-book { color: var(--text-tertiary); }
+  /* The same switch as the calendar and task list filters. */
+  .toggle-switch {
+    position: relative;
+    width: 32px;
+    height: 18px;
+    border-radius: 9px;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+    background: var(--border);
+    flex-shrink: 0;
+    transition: background 0.15s;
+    outline: none;
+  }
+  .toggle-switch.on { background: var(--accent); }
+  .toggle-knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: white;
+    transition: transform 0.15s;
+    pointer-events: none;
+  }
+  .toggle-switch.on .toggle-knob { transform: translateX(14px); }
 
   .contacts-nav-title {
     font-size: 16px;

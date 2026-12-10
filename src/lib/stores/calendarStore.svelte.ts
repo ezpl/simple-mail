@@ -141,10 +141,11 @@ export interface SaveCalendarEventArgs {
   dtstamp?: string | null;
 }
 
-export function fireSaveCalendarEvent(args: SaveCalendarEventArgs): void {
+/** Resolves true once the backend has stored the event, false when it refused. */
+export function fireSaveCalendarEvent(args: SaveCalendarEventArgs): Promise<boolean> {
   const k = seqKey('event', args.eventId);
   incOp(k, { kind: 'caldav', accountId: args.accountId });
-  invoke('save_calendar_event', {
+  return invoke('save_calendar_event', {
     accountId: args.accountId,
     eventId: args.eventId,
     title: args.title,
@@ -166,9 +167,10 @@ export function fireSaveCalendarEvent(args: SaveCalendarEventArgs): void {
     sourceTzid: args.sourceTzid ?? null,
     dtstamp: args.dtstamp ?? null,
     texts: invitationTexts({ start: new Date(args.start), end: new Date(args.end), isAllDay: args.isAllDay, recurrence: args.recurrence as CalendarEvent['recurrence'] }),
-  }).catch((err) => {
+  }).then(() => true, (err) => {
     console.error('save_calendar_event rejected:', err);
     decOp(k);
+    return false;
   });
 }
 

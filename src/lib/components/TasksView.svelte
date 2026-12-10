@@ -171,7 +171,7 @@
         {@const group = accountGroups.find((g) => g.id === list.accountId)}
         {#if group}<AccountHead {group} />{/if}
       {/if}
-      <div class="tasks-nav-list" class:selected={currentList === list.url}>
+      <div class="tasks-nav-list sidebar-row" class:selected={currentList === list.url}>
         <button type="button" class="toggle-switch" class:on={list.visible} style="--toggle-color: {list.color}" aria-pressed={list.visible}
           aria-label={t('calendar.toggle', { name: list.name })} onclick={() => onToggleList(list)}><span class="toggle-knob"></span></button>
         <button class="tasks-nav-item" class:hidden-list={!list.visible} tabindex="-1" onclick={() => selectList(list.url)}>{list.name}</button>
@@ -309,17 +309,12 @@
     white-space: nowrap;
   }
   .tasks-nav-item:hover { background: var(--bg-hover); border-left-color: var(--border-hover); }
-  .tasks-nav-item.selected, .tasks-nav-list.selected .tasks-nav-item {
+  .tasks-nav-item.selected {
     color: var(--text-primary);
     background: var(--bg-selected);
     font-weight: 600;
   }
-  .tasks-nav-list {
-    display: flex;
-    align-items: center;
-    padding-left: 12px;
-  }
-  .tasks-nav-list .tasks-nav-item { flex: 1; min-width: 0; }
+  .tasks-nav-list .tasks-nav-item { flex: 1; min-width: 0; padding: 0; border: 0; background: none; font: inherit; color: inherit; }
   .tasks-nav-list .tasks-nav-item.hidden-list { color: var(--text-tertiary); }
   /* The same switch as the calendar filter in CalendarView, in the list's colour. */
   .toggle-switch {

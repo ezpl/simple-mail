@@ -25,6 +25,8 @@ pub struct CalendarInfo {
     pub ctag: String,
     /// supported-calendar-component-set, such as VEVENT and VTODO; empty when the server does not say.
     pub components: Vec<String>,
+    /// The server grants privileges on it, but not both writing and adding.
+    pub read_only: bool,
 }
 
 impl CalendarInfo {
@@ -62,6 +64,8 @@ pub struct ParsedEvent {
     pub dtstamp: Option<String>,
     pub resource_url: String,
     pub etag: String,
+    /// On a series: the occurrences the file changes (RECURRENCE-ID), as JSON for the calendar to show.
+    pub changed: Option<String>,
 }
 
 // ── HTTP helpers ────────────────────────────────────────
@@ -91,43 +95,70 @@ pub(crate) fn build_client() -> Result<Client> {
 
 // ── Calendar discovery ──────────────────────────────────
 
-/// Deduplicate calendars that share the same display name.
+/// Deduplicate calendars that are one calendar reached through two paths.
 ///
-/// Some providers expose each calendar via multiple URL paths (e.g. a native
-/// store and a CalDAV proxy).  When two or more collections share a display
-/// name we keep the one that appears most active, determined by:
-///   1. Prefer a non-empty ctag that doesn't end with "-0" (indicates changes).
-///   2. Fall back to the first one encountered.
-fn dedup_calendars_by_name(cals: Vec<CalendarInfo>) -> Vec<CalendarInfo> {
-    let mut seen: std::collections::HashMap<String, CalendarInfo> = std::collections::HashMap::new();
-    let mut order: Vec<String> = Vec::new();
-
+/// Some providers (Open-Xchange) expose each calendar through a native store and a CalDAV proxy, under
+/// one display name. Two same-named collections are one calendar only when they hold the same event
+/// UIDs; then the one that looks most active is kept. Same-named calendars with other content, or
+/// whose content could not be read, are all kept.
+async fn dedup_calendars_by_name(cals: Vec<CalendarInfo>, username: &str, password: &str) -> Vec<CalendarInfo> {
+    let mut kept: Vec<CalendarInfo> = Vec::new();
+    let mut uids: std::collections::HashMap<String, Option<std::collections::BTreeSet<String>>> = std::collections::HashMap::new();
     for cal in cals {
-        let key = cal.display_name.to_lowercase();
-        if let Some(existing) = seen.get(&key) {
-            // Decide which one to keep — prefer the one with real activity
-            let new_score = ctag_activity_score(&cal.ctag);
-            let old_score = ctag_activity_score(&existing.ctag);
-            if new_score > old_score {
-                log::info!(
-                    "CalDAV: dedup \"{}\" — replacing {} (ctag={}) with {} (ctag={})",
-                    cal.display_name, existing.url, existing.ctag, cal.url, cal.ctag
-                );
-                seen.insert(key, cal);
-            } else {
-                log::info!(
-                    "CalDAV: dedup \"{}\" — keeping {} (ctag={}), skipping {} (ctag={})",
-                    cal.display_name, existing.url, existing.ctag, cal.url, cal.ctag
-                );
+        let mut same = None;
+        for (i, k) in kept.iter().enumerate() {
+            if k.display_name.to_lowercase() != cal.display_name.to_lowercase() {
+                continue;
             }
-        } else {
-            order.push(key.clone());
-            seen.insert(key, cal);
+            for url in [&k.url, &cal.url] {
+                if !uids.contains_key(url) {
+                    uids.insert(url.clone(), collection_uids(url, username, password).await.ok());
+                }
+            }
+            if matches!((&uids[&k.url], &uids[&cal.url]), (Some(x), Some(y)) if x == y) {
+                same = Some(i);
+                break;
+            }
+        }
+        match same {
+            Some(i) if ctag_activity_score(&cal.ctag) > ctag_activity_score(&kept[i].ctag) => {
+                log::info!("CalDAV: \"{}\" at {} and {} hold the same events; keeping the second", cal.display_name, kept[i].url, cal.url);
+                kept[i] = cal;
+            }
+            Some(i) => log::info!("CalDAV: \"{}\" at {} and {} hold the same events; keeping the first", cal.display_name, kept[i].url, cal.url),
+            None => kept.push(cal),
         }
     }
+    kept
+}
 
-    // Preserve original ordering
-    order.into_iter().filter_map(|k| seen.remove(&k)).collect()
+/// The UIDs of every event in a collection, asking the server for the UID property only.
+async fn collection_uids(collection_url: &str, username: &str, password: &str) -> Result<std::collections::BTreeSet<String>> {
+    let client = build_client()?;
+    let auth = crate::google_oauth::dav_authorisation(collection_url, username, password).await?;
+    let body = r#"<?xml version="1.0" encoding="utf-8"?>
+<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:prop>
+    <c:calendar-data><c:comp name="VCALENDAR"><c:comp name="VEVENT"><c:prop name="UID"/></c:comp></c:comp></c:calendar-data>
+  </d:prop>
+  <c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"/></c:comp-filter></c:filter>
+</c:calendar-query>"#;
+    let response = client
+        .request(reqwest::Method::from_bytes(b"REPORT").unwrap(), collection_url)
+        .header("Authorization", &auth)
+        .header("Depth", "1")
+        .header("Content-Type", "application/xml; charset=utf-8")
+        .body(body)
+        .send()
+        .await
+        .context("CalDAV REPORT failed")?;
+    if !response.status().is_success() {
+        bail!("CalDAV REPORT returned status {}", response.status());
+    }
+    Ok(parse_multiget_raw(&response.text().await?, collection_url)?
+        .iter()
+        .flat_map(|(_, _, data)| data.lines().filter_map(|l| l.trim_end().strip_prefix("UID:").map(str::to_string)).collect::<Vec<_>>())
+        .collect())
 }
 
 /// Score a ctag to estimate collection activity.  Higher = more likely to be
@@ -175,7 +206,7 @@ pub async fn discover_calendars(
     // native path and a CalDAV proxy, resulting in two collections with
     // identical display names.  We keep the one that looks most active.
     let raw_count = raw_cals.len();
-    let cals = dedup_calendars_by_name(raw_cals);
+    let cals = dedup_calendars_by_name(raw_cals, username, password).await;
     if cals.len() != raw_count {
         log::info!("CalDAV: after dedup: {} calendar(s)", cals.len());
     }
@@ -288,6 +319,7 @@ pub async fn list_calendar_collections(home_url: &str, username: &str, password:
     <cs:getctag/>
     <ic:calendar-color/>
     <c:supported-calendar-component-set/>
+    <d:current-user-privilege-set/>
   </d:prop>
 </d:propfind>"#;
 
@@ -357,6 +389,7 @@ fn parse_calendar_propfind(xml: &str, base_url: &str) -> Result<Vec<CalendarInfo
     let mut current_color = String::new();
     let mut current_components: Vec<String> = Vec::new();
     let mut is_calendar = false;
+    let (mut has_privileges, mut can_write, mut can_bind) = (false, false, false);
     let mut current_tag = String::new();
     let mut buf = Vec::new();
 
@@ -375,7 +408,12 @@ fn parse_calendar_propfind(xml: &str, base_url: &str) -> Result<Vec<CalendarInfo
                         current_color.clear();
                         current_components.clear();
                         is_calendar = false;
+                        (has_privileges, can_write, can_bind) = (false, false, false);
                     }
+                    "privilege" => has_privileges = true,
+                    "all" | "write" if has_privileges => (can_write, can_bind) = (true, true),
+                    "write-content" if has_privileges => can_write = true,
+                    "bind" if has_privileges => can_bind = true,
                     "prop" => in_prop = true,
                     "calendar" if in_prop => is_calendar = true,
                     "comp" if in_prop => {
@@ -409,6 +447,7 @@ fn parse_calendar_propfind(xml: &str, base_url: &str) -> Result<Vec<CalendarInfo
                                 color,
                                 ctag: current_ctag.clone(),
                                 components: current_components.clone(),
+                                read_only: has_privileges && !(can_write && can_bind),
                             });
                         }
                         in_response = false;
@@ -588,11 +627,37 @@ async fn fetch_events_multiget(
 // ── iCalendar parsing ───────────────────────────────────
 
 /// Parse iCalendar data (VCALENDAR/VEVENT) into our event model: the first
-/// event that is not a change to one occurrence, else the first event.
+/// event that is not a change to one occurrence, carrying the changes, else the first event.
 fn parse_ical_event(ical_data: &str, resource_url: &str, etag: &str) -> Option<ParsedEvent> {
     let mut all = parse_ical_events(ical_data, resource_url, etag);
     let at = all.iter().position(|e| e.recurrence_id.is_none()).unwrap_or(0);
-    if all.is_empty() { None } else { Some(all.swap_remove(at)) }
+    if all.is_empty() {
+        return None;
+    }
+    let mut event = all.swap_remove(at);
+    if event.recurrence_id.is_none() {
+        event.changed = changed_occurrences(&all, &event.uid);
+    }
+    Some(event)
+}
+
+/// The occurrences of series `uid` that other VEVENTs change: the original local date, and the changed
+/// start, end, title and place, as JSON.
+fn changed_occurrences(events: &[ParsedEvent], uid: &str) -> Option<String> {
+    let list: Vec<serde_json::Value> = events
+        .iter()
+        .filter(|e| e.uid == uid)
+        .filter_map(|e| {
+            let rid = e.recurrence_id.as_deref()?;
+            let date = if rid.ends_with('Z') {
+                chrono::NaiveDateTime::parse_from_str(rid, "%Y-%m-%dT%H:%M:%SZ").ok()?.and_utc().with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()
+            } else {
+                rid.get(..10)?.to_string()
+            };
+            Some(serde_json::json!({ "date": date, "start": e.dtstart, "end": e.dtend, "title": e.summary, "location": e.location }))
+        })
+        .collect();
+    (!list.is_empty()).then(|| serde_json::Value::from(list).to_string())
 }
 
 /// Every VEVENT with a UID in the data, in file order. Unknown properties are
@@ -686,8 +751,14 @@ pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec
                     }
                     "EXDATE" => {
                         if let Some(ref val) = prop.value {
+                            let tzid = tzid_param(prop);
                             for part in val.split(',') {
-                                match normalize_ical_date(part.trim()) {
+                                // Compared with the occurrence's local date, so a UTC or zoned value is read in local time.
+                                match normalize_ical_datetime(part.trim(), tzid.as_deref(), &zones) {
+                                    Some(d) if d.ends_with('Z') => match chrono::NaiveDateTime::parse_from_str(&d, "%Y-%m-%dT%H:%M:%SZ") {
+                                        Ok(t) => exdates.push(t.and_utc().with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()),
+                                        Err(_) => malformed = Some(part.to_string()),
+                                    },
                                     Some(d) if d.len() >= 10 => exdates.push(d[..10].to_string()),
                                     Some(_) => {}
                                     None => malformed = Some(part.to_string()),
@@ -757,6 +828,7 @@ pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec
                     alert_minutes,
                     source_tzid,
                     recurrence_id,
+                    changed: None,
                     sequence,
                     dtstamp,
                     resource_url: resource_url.to_string(),
@@ -1187,7 +1259,40 @@ pub async fn put_event(
     } else {
         event.resource_url.clone()
     };
-    put_ical(&resource_url, username, password, build_ical_event(event)).await
+    let mut ical = build_ical_event(event);
+    // Changed single occurrences (RECURRENCE-ID) are shown, not stored as events; rewriting the series keeps them on the server.
+    if event.rrule.is_some() && !event.resource_url.is_empty() {
+        if let Ok(found) = multiget_raw(calendar_url, username, password, &[resource_url.clone()]).await {
+            if let Some((_, _, old)) = found.first() {
+                ical = keep_overrides(&ical, old);
+            }
+        }
+    }
+    put_ical(&resource_url, username, password, ical).await
+}
+
+/// `new` with the occurrence overrides of `old` added, and any VTIMEZONE they need that `new` lacks.
+fn keep_overrides(new: &str, old: &str) -> String {
+    let mut extra = String::new();
+    let mut block: Vec<&str> = Vec::new();
+    for line in old.lines() {
+        if line == "BEGIN:VEVENT" || line == "BEGIN:VTIMEZONE" {
+            block.clear();
+        }
+        block.push(line);
+        let keep = match line {
+            "END:VEVENT" => block.iter().any(|l| l.starts_with("RECURRENCE-ID")),
+            "END:VTIMEZONE" => block.iter().any(|l| l.starts_with("TZID:") && !new.contains(&format!("\r\n{l}\r\n"))),
+            _ => false,
+        };
+        if keep {
+            extra.extend(block.iter().map(|l| format!("{l}\r\n")));
+        }
+    }
+    match (extra.is_empty(), new.rfind("END:VCALENDAR")) {
+        (false, Some(at)) => format!("{}{}{}", &new[..at], extra, &new[at..]),
+        _ => new.to_string(),
+    }
 }
 
 /// PUT one iCalendar resource; returns the server's new etag.
@@ -1678,7 +1783,7 @@ mod tests {
             uid: "u".into(), summary: "s".into(), location: None, description: None, organizer: None,
             dtstart: "2026-12-03T23:00:00.000Z".into(), dtend: "2026-12-04T22:59:00.000Z".into(), is_all_day: true,
             attendees: vec![], rrule: None, exdates: None, alert_minutes: None, source_tzid: Some("Europe/Oslo".into()), dtstamp: None,
-            recurrence_id: None, sequence: 0, resource_url: String::new(), etag: String::new(),
+            recurrence_id: None, changed: None, sequence: 0, resource_url: String::new(), etag: String::new(),
         };
         assert!(build_imip(&e, "REQUEST").contains("DTSTART;VALUE=DATE:20261204\r\nDTEND;VALUE=DATE:20261205\r\n"));
         e.is_all_day = false;
@@ -1697,5 +1802,26 @@ mod tests {
             END:VCALENDAR\r\n";
         let uids: Vec<_> = parse_ical_events(ics, "", "").into_iter().map(|e| e.uid).collect();
         assert_eq!(uids, vec!["good"]);
+    }
+
+    #[test]
+    fn a_rewritten_series_keeps_its_changed_occurrences() {
+        let new = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:s\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let old = "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Oslo\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:s\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:s\r\nRECURRENCE-ID;TZID=Europe/Oslo:20261210T090000\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let kept = keep_overrides(new, old);
+        assert_eq!(parse_ical_events(&kept, "", "").len(), 2);
+        assert!(kept.contains("TZID:Europe/Oslo\r\n") && kept.contains("RRULE:FREQ=WEEKLY") && !kept.contains("FREQ=DAILY"));
+    }
+
+    /// A series read from a server carries its changed occurrence: the original date and the changed time and title.
+    #[test]
+    fn a_series_carries_its_changed_occurrences() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:s\r\nDTSTART;VALUE=DATE:20261201\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Daily\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:s\r\nRECURRENCE-ID;VALUE=DATE:20261210\r\nDTSTART;VALUE=DATE:20261211\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let e = parse_ical_event(ics, "", "").unwrap();
+        let changed: serde_json::Value = serde_json::from_str(e.changed.as_deref().unwrap()).unwrap();
+        assert_eq!((e.summary.as_str(), changed[0]["date"].as_str(), changed[0]["title"].as_str()), ("Daily", Some("2026-12-10"), Some("Moved")));
+        assert!(changed[0]["start"].as_str().unwrap().starts_with("2026-12-11"));
     }
 }

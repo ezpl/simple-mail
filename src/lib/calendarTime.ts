@@ -109,7 +109,7 @@ export function matchesByDay(byDay: string, date: Date): boolean {
 }
 
 /** Start of a recurring event's occurrence on `day`, or null when the series does not land on that day. */
-export function occurrenceOn(event: Pick<CalendarEvent, 'start' | 'isAllDay' | 'sourceTzid' | 'recurrence'>, day: Date): Date | null {
+export function occurrenceOn(event: Pick<CalendarEvent, 'start' | 'isAllDay' | 'sourceTzid' | 'recurrence' | 'changed'>, day: Date): Date | null {
   const { recurrence } = event;
   if (!recurrence) return null;
 
@@ -131,9 +131,14 @@ export function occurrenceOn(event: Pick<CalendarEvent, 'start' | 'isAllDay' | '
     case 'daily':
       occurs = diffDays % recurrence.interval === 0;
       break;
-    case 'weekly':
-      occurs = diffDays % (recurrence.interval * 7) === 0;
+    case 'weekly': {
+      // A day list ("MO,WE,FR") repeats in weeks counted from the Monday of the first week; the start always counts.
+      const days = (recurrence.byDay ?? '').split(',').map((t) => WDAY_ABBR.indexOf(t.trim().slice(-2) as typeof WDAY_ABBR[number])).filter((d) => d >= 0);
+      if (!days.length) { occurs = diffDays % (recurrence.interval * 7) === 0; break; }
+      const week = Math.floor((diffDays + (baseDate.getDay() + 6) % 7) / 7);
+      occurs = diffDays === 0 || (week % recurrence.interval === 0 && days.includes(targetDate.getDay()));
       break;
+    }
     case 'monthly': {
       const monthDiff =
         (targetDate.getFullYear() - baseDate.getFullYear()) * 12 +
@@ -156,11 +161,9 @@ export function occurrenceOn(event: Pick<CalendarEvent, 'start' | 'isAllDay' | '
 
   if (!occurs) return null;
 
-  // Exception dates are single occurrences deleted from the series.
-  if (recurrence.exdates?.length) {
-    const targetStr = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}-${String(targetDate.getDate()).padStart(2, '0')}`;
-    if (recurrence.exdates.includes(targetStr)) return null;
-  }
+  // Exception dates are single occurrences deleted from the series; a changed one shows at its changed time instead.
+  const targetStr = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}-${String(targetDate.getDate()).padStart(2, '0')}`;
+  if (recurrence.exdates?.includes(targetStr) || event.changed?.some((c) => c.date === targetStr)) return null;
 
   const local = new Date(targetDate);
   local.setHours(base.getHours(), base.getMinutes(), base.getSeconds(), 0);

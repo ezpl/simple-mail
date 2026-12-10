@@ -56,7 +56,7 @@ function loadHljs(): Promise<HLJSApi> {
     ]);
     LANGUAGES.forEach((l, i) => hljs.registerLanguage(l.id, langs[i].default));
     return hljs;
-  })();
+  })().catch((e) => { hljsLoad = null; throw e; }); // a failed load is tried again next time
   return hljsLoad;
 }
 
@@ -115,7 +115,7 @@ function loadPrettier() {
       import('prettier/plugins/markdown'), import('prettier/plugins/yaml'),
     ]);
     return { format: prettier.format, plugins: plugins.map((p) => p.default ?? p) };
-  })();
+  })().catch((e) => { prettierLoad = null; throw e; });
   return prettierLoad;
 }
 

@@ -375,10 +375,12 @@
   // frame is navigated to a fresh blank document instead, and rewriteIfReset
   // writes the new html when it loads. The element and its height stay, so the
   // card neither collapses nor moves the scroll position.
+  // The document already shown is not written again: a sync or a download hands in an equal message.
   $effect(() => {
     if (iframeEl && html) {
-      onHoverLink?.(null);
       const doc = iframeEl.contentDocument;
+      if (html === writtenHtml && doc === writtenDoc) return;
+      untrack(() => onHoverLink?.(null));
       if (writtenDoc && doc === writtenDoc && iframeEl.contentWindow) {
         teardownIframe?.();
         writtenHtml = html;
@@ -388,8 +390,8 @@
         untrack(() => writeIframeContent(iframeEl!, html));
       }
     }
-    return () => teardownIframe?.();
   });
+  $effect(() => () => teardownIframe?.());
 </script>
 
 <!-- allow-scripts is required for the app's own listeners (link
