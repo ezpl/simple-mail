@@ -7654,12 +7654,29 @@ fn install_webview_cache_model<R: tauri::Runtime>(app: &tauri::App<R>) {
 #[cfg(not(target_os = "linux"))]
 fn install_webview_cache_model<R: tauri::Runtime>(_app: &tauri::App<R>) {}
 
+/// SIMPLE_MAIL_DATA_DIR runs a separate instance, such as a demo, beside the real one: its own data folder, no
+/// single-instance hand-over, no saved window position and no automatic update.
+fn separate_data_dir() -> Option<PathBuf> {
+    std::env::var_os("SIMPLE_MAIL_DATA_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+#[tauri::command]
+fn is_separate_instance() -> bool {
+    separate_data_dir().is_some()
+}
+
 fn resolve_storage_dir<R: tauri::Runtime>(app: &tauri::App<R>) -> PathBuf {
+    if let Some(dir) = separate_data_dir() {
+        return dir;
+    }
     let home_dir = app.path().home_dir().expect("failed to get user home directory");
     home_dir.join(".cortexist").join("mail")
 }
 
 fn migrate_legacy_database<R: tauri::Runtime>(app: &tauri::App<R>, storage_dir: &PathBuf) {
+    if separate_data_dir().is_some() {
+        return;
+    }
     let legacy_dir = app.path().app_data_dir().expect("failed to get legacy app data dir");
     if legacy_dir == *storage_dir {
         return;
@@ -7869,8 +7886,21 @@ fn list_dav_users(state: tauri::State<'_, AppState>) -> Result<Vec<(String, Stri
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+    let separate = separate_data_dir();
+    if let Some(dir) = &separate {
+        // WebView2 keeps its storage beside the program unless told otherwise.
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", dir.join("webview"));
+    }
+    let log = match &separate {
+        Some(dir) => tauri_plugin_log::Builder::new().clear_targets().targets([
+            tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
+            tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Folder { path: dir.join("logs"), file_name: None }),
+        ]),
+        None => tauri_plugin_log::Builder::new(),
+    };
+    let mut builder = tauri::Builder::default();
+    if separate.is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // Focus the existing window when a second instance is launched
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_focus();
@@ -7881,7 +7911,6 @@ pub fn run() {
             }
             mail_window::open_mail_arg(app, args);
         }))
-        .manage(mail_window::MailWindowRequests::default())
         // Size, position and maximised state only: the window draws its own title bar, so decorations stay off.
         .plugin(
             tauri_plugin_window_state::Builder::new()
@@ -7893,11 +7922,14 @@ pub fn run() {
                 .with_filter(|label| label == "main")
                 .build(),
         )
-        .plugin(tauri_plugin_log::Builder::new().level(LevelFilter::Info).build())
+        .plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    builder
+        .manage(mail_window::MailWindowRequests::default())
+        .plugin(log.level(LevelFilter::Info).build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
             // Leftovers from a run that ended without a clean exit.
@@ -7951,6 +7983,7 @@ pub fn run() {
             bench::bench_sample,
             bench::bench_append,
             get_all_accounts,
+            is_separate_instance,
             mail_window::open_mail_window,
             mail_window::take_mail_window_request,
             mail_window::launch_mail_arg,
@@ -8104,7 +8137,10 @@ pub fn run() {
 
 /// Attachments opened from mail are written here so the desktop can open them.
 fn opened_attachments_dir() -> std::path::PathBuf {
-    std::env::temp_dir().join("mail_attachments")
+    match separate_data_dir() {
+        Some(dir) => dir.join("opened-attachments"),
+        None => std::env::temp_dir().join("mail_attachments"),
+    }
 }
 
 /// Deletes opened attachments file by file, so one still held open by another

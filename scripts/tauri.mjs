@@ -26,7 +26,7 @@ if (result.error) {
   console.error(result.error);
   process.exit(1);
 }
-if (result.status === 0 && process.argv[2] === "build") {
+if (result.status === 0 && process.argv[2] === "build" && !process.argv.includes("--no-bundle")) {
   collectInstallers(join("src-tauri", "target", "release", "bundle"));
 }
 process.exit(result.status ?? 1);

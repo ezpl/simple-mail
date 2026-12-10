@@ -2997,8 +2997,9 @@
   let lastMailOp: Promise<unknown> = Promise.resolve();
 
   function deleteMany(targets: Email[], forever = false) {
-    // Mail already in Deleted only ever goes for good, and that is asked first.
-    if (forever || targets.some((e) => e.folder === 'deleted')) {
+    // Mail already in Deleted, or on an account without a Deleted folder, only ever goes for good, and that is asked first.
+    const hasTrash = !activeAccount?.folders.length || activeAccount.folders.some((f) => f.id === 'deleted');
+    if (forever || !hasTrash || targets.some((e) => e.folder === 'deleted')) {
       folderModal = { kind: 'deleteForever', ids: targets.map((e) => e.id) };
       return;
     }
@@ -3010,7 +3011,8 @@
     }));
     lastMailOp = deleteEmails(accountId, targets.map((e) => e.id), false, false).then(() => forgetReminders(targets.map(reminderKey))).catch((err) => {
       targets.forEach((e) => patchEmail(e.id, { folder: e.folder }));
-      syncErrors = [t('messageList.changeFailed', { error: String(err) })];
+      const error = String(err).includes('needs confirmation') ? t('messageList.confirmationNeeded') : String(err);
+      syncErrors = [t('messageList.changeFailed', { error })];
     });
     pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, t('toast.deleted', { count: targets.length }));
     clearBatchSelection();

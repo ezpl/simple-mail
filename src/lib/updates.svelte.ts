@@ -77,9 +77,11 @@ async function backgroundCheck(): Promise<void> {
 /** Checks 30 s after start and then once a day while checking is on. */
 export function installUpdateChecks(): () => void {
   if (!inTauri()) return () => {};
-  let timer = setTimeout(function tick() {
+  // A separate instance (SIMPLE_MAIL_DATA_DIR) never updates the program.
+  const separate = import('@tauri-apps/api/core').then(({ invoke }) => invoke<boolean>('is_separate_instance')).catch(() => false);
+  let timer = setTimeout(async function tick() {
     timer = setTimeout(tick, INTERVAL_MS);
-    if (updates.check) void backgroundCheck();
+    if (updates.check && !(await separate)) void backgroundCheck();
   }, FIRST_CHECK_MS);
   return () => clearTimeout(timer);
 }

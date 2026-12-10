@@ -749,6 +749,9 @@ async fn run_profile(db: &Arc<Mutex<Connection>>, profile: &str) -> Result<bool,
     let unchanged = status.as_ref().is_some_and(|m| m.uid_next == Some(uid_next) && m.uid_validity == Some(uid_validity));
     if unchanged && !local_changed {
         let _ = session.logout().await;
+        // Nothing to merge is still a completed sync.
+        let conn = db.lock().map_err(s)?;
+        conn.execute("UPDATE sync_profiles SET last_sync = datetime('now'), last_error = NULL WHERE id = ?1", [profile]).map_err(s)?;
         return Ok(false);
     }
 
