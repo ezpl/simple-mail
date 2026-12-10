@@ -91,43 +91,70 @@ pub(crate) fn build_client() -> Result<Client> {
 
 // ── Calendar discovery ──────────────────────────────────
 
-/// Deduplicate calendars that share the same display name.
+/// Deduplicate calendars that are one calendar reached through two paths.
 ///
-/// Some providers expose each calendar via multiple URL paths (e.g. a native
-/// store and a CalDAV proxy).  When two or more collections share a display
-/// name we keep the one that appears most active, determined by:
-///   1. Prefer a non-empty ctag that doesn't end with "-0" (indicates changes).
-///   2. Fall back to the first one encountered.
-fn dedup_calendars_by_name(cals: Vec<CalendarInfo>) -> Vec<CalendarInfo> {
-    let mut seen: std::collections::HashMap<String, CalendarInfo> = std::collections::HashMap::new();
-    let mut order: Vec<String> = Vec::new();
-
+/// Some providers (Open-Xchange) expose each calendar through a native store and a CalDAV proxy, under
+/// one display name. Two same-named collections are one calendar only when they hold the same event
+/// UIDs; then the one that looks most active is kept. Same-named calendars with other content, or
+/// whose content could not be read, are all kept.
+async fn dedup_calendars_by_name(cals: Vec<CalendarInfo>, username: &str, password: &str) -> Vec<CalendarInfo> {
+    let mut kept: Vec<CalendarInfo> = Vec::new();
+    let mut uids: std::collections::HashMap<String, Option<std::collections::BTreeSet<String>>> = std::collections::HashMap::new();
     for cal in cals {
-        let key = cal.display_name.to_lowercase();
-        if let Some(existing) = seen.get(&key) {
-            // Decide which one to keep — prefer the one with real activity
-            let new_score = ctag_activity_score(&cal.ctag);
-            let old_score = ctag_activity_score(&existing.ctag);
-            if new_score > old_score {
-                log::info!(
-                    "CalDAV: dedup \"{}\" — replacing {} (ctag={}) with {} (ctag={})",
-                    cal.display_name, existing.url, existing.ctag, cal.url, cal.ctag
-                );
-                seen.insert(key, cal);
-            } else {
-                log::info!(
-                    "CalDAV: dedup \"{}\" — keeping {} (ctag={}), skipping {} (ctag={})",
-                    cal.display_name, existing.url, existing.ctag, cal.url, cal.ctag
-                );
+        let mut same = None;
+        for (i, k) in kept.iter().enumerate() {
+            if k.display_name.to_lowercase() != cal.display_name.to_lowercase() {
+                continue;
             }
-        } else {
-            order.push(key.clone());
-            seen.insert(key, cal);
+            for url in [&k.url, &cal.url] {
+                if !uids.contains_key(url) {
+                    uids.insert(url.clone(), collection_uids(url, username, password).await.ok());
+                }
+            }
+            if matches!((&uids[&k.url], &uids[&cal.url]), (Some(x), Some(y)) if x == y) {
+                same = Some(i);
+                break;
+            }
+        }
+        match same {
+            Some(i) if ctag_activity_score(&cal.ctag) > ctag_activity_score(&kept[i].ctag) => {
+                log::info!("CalDAV: \"{}\" at {} and {} hold the same events; keeping the second", cal.display_name, kept[i].url, cal.url);
+                kept[i] = cal;
+            }
+            Some(i) => log::info!("CalDAV: \"{}\" at {} and {} hold the same events; keeping the first", cal.display_name, kept[i].url, cal.url),
+            None => kept.push(cal),
         }
     }
+    kept
+}
 
-    // Preserve original ordering
-    order.into_iter().filter_map(|k| seen.remove(&k)).collect()
+/// The UIDs of every event in a collection, asking the server for the UID property only.
+async fn collection_uids(collection_url: &str, username: &str, password: &str) -> Result<std::collections::BTreeSet<String>> {
+    let client = build_client()?;
+    let auth = crate::google_oauth::dav_authorisation(collection_url, username, password).await?;
+    let body = r#"<?xml version="1.0" encoding="utf-8"?>
+<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:prop>
+    <c:calendar-data><c:comp name="VCALENDAR"><c:comp name="VEVENT"><c:prop name="UID"/></c:comp></c:comp></c:calendar-data>
+  </d:prop>
+  <c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"/></c:comp-filter></c:filter>
+</c:calendar-query>"#;
+    let response = client
+        .request(reqwest::Method::from_bytes(b"REPORT").unwrap(), collection_url)
+        .header("Authorization", &auth)
+        .header("Depth", "1")
+        .header("Content-Type", "application/xml; charset=utf-8")
+        .body(body)
+        .send()
+        .await
+        .context("CalDAV REPORT failed")?;
+    if !response.status().is_success() {
+        bail!("CalDAV REPORT returned status {}", response.status());
+    }
+    Ok(parse_multiget_raw(&response.text().await?, collection_url)?
+        .iter()
+        .flat_map(|(_, _, data)| data.lines().filter_map(|l| l.trim_end().strip_prefix("UID:").map(str::to_string)).collect::<Vec<_>>())
+        .collect())
 }
 
 /// Score a ctag to estimate collection activity.  Higher = more likely to be
@@ -175,7 +202,7 @@ pub async fn discover_calendars(
     // native path and a CalDAV proxy, resulting in two collections with
     // identical display names.  We keep the one that looks most active.
     let raw_count = raw_cals.len();
-    let cals = dedup_calendars_by_name(raw_cals);
+    let cals = dedup_calendars_by_name(raw_cals, username, password).await;
     if cals.len() != raw_count {
         log::info!("CalDAV: after dedup: {} calendar(s)", cals.len());
     }
