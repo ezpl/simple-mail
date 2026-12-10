@@ -843,6 +843,7 @@
     "cancelledNote": "주최자가 이 모임을 취소했습니다.",
     "notInCalendar": "주최자가 이 모임을 취소했습니다. 일정에 없습니다.",
     "cancelNotMatching": "이 취소는 일정에 있는 모임의 주최자가 보낸 것이 아니거나 다른 회차를 가리키므로 모임을 그대로 둡니다.",
+    "showInCalendar": "일정에서 보기",
     "removeFromCalendar": "일정에서 제거",
     "replySent.accepted": "수락했습니다. 응답을 {organizer}에게 보냈습니다.",
     "replySent.tentative": "미정으로 응답했습니다. 응답을 {organizer}에게 보냈습니다.",

@@ -274,6 +274,12 @@
     }
   }
 
+  /** Go to an event and open its card. */
+  export function showEvent(event: CalendarEvent, on: Date = event.start) {
+    selectMiniCalDay(on);
+    selectedEvent = event;
+  }
+
   export function goToToday() {
     const now = new Date();
     currentDate = now;

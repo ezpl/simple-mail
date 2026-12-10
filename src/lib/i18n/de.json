@@ -843,6 +843,7 @@
     "cancelledNote": "Der Organisator hat diese Besprechung abgesagt.",
     "notInCalendar": "Der Organisator hat diese Besprechung abgesagt. Sie ist nicht im Kalender.",
     "cancelNotMatching": "Diese Absage stammt nicht vom Organisator der Besprechung im Kalender oder betrifft einen anderen Termin, daher bleibt die Besprechung unverändert.",
+    "showInCalendar": "Im Kalender anzeigen",
     "removeFromCalendar": "Aus dem Kalender entfernen",
     "replySent.accepted": "Zugesagt. Die Antwort wurde an {organizer} gesendet.",
     "replySent.tentative": "Mit Vorbehalt zugesagt. Die Antwort wurde an {organizer} gesendet.",

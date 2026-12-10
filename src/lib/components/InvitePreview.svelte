@@ -33,12 +33,14 @@
     answeredAt?: Date;
     /** Take a cancelled meeting out of the calendar. */
     onRemove: () => void;
+    /** Open the calendar on the stored meeting; absent when it is not there. */
+    onShow?: () => void;
     onSaveAs: () => void;
     /** A reply is in flight — the buttons stay disabled until it lands. */
     sending?: boolean;
   }
 
-  let { invite, categories, accountGroups = [], currentCalendarId, answeredAt, savedStatus, inCalendar = false, canRemove = false, onRespond, onRemove, onSaveAs, sending = false }: Props = $props();
+  let { invite, categories, accountGroups = [], currentCalendarId, answeredAt, savedStatus, inCalendar = false, canRemove = false, onRespond, onRemove, onShow, onSaveAs, sending = false }: Props = $props();
 
   // An RSVP needs a meeting request and someone to send the answer to.
   let canRespond = $derived(invite.method === 'REQUEST' && !!invite.organizer);
@@ -67,12 +69,6 @@
   // Once answered, the answer is stated and only a small control changes it.
   let answered = $derived(['ACCEPTED', 'TENTATIVE', 'DECLINED'].includes(savedStatus ?? '') ? savedStatus!.toLowerCase() : '');
   let calendarName = $derived(categories.find((c) => c.id === currentCalendarId)?.name ?? '');
-  let answerOptions = $derived([
-    { value: 'accepted', label: t('invite.accept') },
-    { value: 'tentative', label: t('invite.tentative') },
-    { value: 'declined', label: t('invite.decline') },
-  ]);
-
   let datesValid = $derived(!isNaN(new Date(invite.start).getTime()) && !isNaN(new Date(invite.end).getTime()));
   let whenLabel = $derived(inviteWhen(invite));
   let repeatLabel = $derived(inviteRepeats(invite));
@@ -91,6 +87,10 @@
     return t(`invite.status.${status || 'NEEDS-ACTION'}`);
   }
 </script>
+
+{#snippet showButton()}
+  {#if onShow}<button class="invite-btn" onclick={onShow}>{t('invite.showInCalendar')}</button>{/if}
+{/snippet}
 
 {#snippet commentField()}
   <textarea class="invite-comment" rows="2" bind:value={comment} disabled={sending} placeholder={t('invite.comment')} aria-label={t('invite.comment')}></textarea>
@@ -151,6 +151,7 @@
     <p class="invite-note">{!inCalendar ? t('invite.notInCalendar') : canRemove ? t('invite.cancelledNote') : t('invite.cancelNotMatching')}</p>
     <div class="invite-actions">
       <button class="invite-btn" onclick={onSaveAs}>{t('readingPane.attachSaveAs')}</button>
+      {@render showButton()}
       {#if inCalendar && canRemove}
         <button class="invite-btn invite-btn-primary" onclick={onRemove}>{t('invite.removeFromCalendar')}</button>
       {/if}
@@ -159,16 +160,17 @@
     <p class="invite-note">
       <strong>{answeredAt ? t(`invite.answeredOn.${answered}`, { when: formatFullDate(answeredAt) }) : t(`invite.answered.${answered}`)}</strong>
       {#if calendarName}<span class="invite-sub">{t('calendar.calendarLabel')}: {calendarName}</span>{/if}
+      {#if !inCalendar}<span class="invite-sub">{t('invite.notInCalendar')}</span>{/if}
     </p>
     {@render commentField()}
     <div class="invite-actions">
-      <div class="invite-change">
-        {#key sending}
-          <Select value={answered} options={answerOptions} disabled={sending} ariaLabel={t('invite.changeAnswer')}
-            onchange={(v) => respond(v as 'accepted' | 'declined' | 'tentative')} />
-        {/key}
-      </div>
       <button class="invite-btn" onclick={onSaveAs}>{t('readingPane.attachSaveAs')}</button>
+      {@render showButton()}
+      <div class="invite-buttons" role="group" aria-label={t('invite.changeAnswer')}>
+        <button class="invite-btn" aria-pressed={answered === 'declined'} onclick={() => respond('declined')} disabled={sending || answered === 'declined'}>{t('invite.decline')}</button>
+        <button class="invite-btn" aria-pressed={answered === 'tentative'} onclick={() => respond('tentative')} disabled={sending || !datesValid || answered === 'tentative'}>{t('invite.tentative')}</button>
+        <button class="invite-btn" aria-pressed={answered === 'accepted'} onclick={() => respond('accepted')} disabled={sending || !datesValid || answered === 'accepted'}>{t('invite.accept')}</button>
+      </div>
     </div>
   {:else if canRespond}
     <p class="invite-note">{t('invite.rsvpNote', { organizer: invite.organizer?.email ?? '' })}</p>
@@ -186,6 +188,7 @@
       </label>
       <div class="invite-buttons">
         <button class="invite-btn" onclick={onSaveAs}>{t('readingPane.attachSaveAs')}</button>
+        {@render showButton()}
         <button class="invite-btn" aria-pressed={savedStatus === 'DECLINED'} onclick={() => respond('declined')} disabled={sending}>{t('invite.decline')}</button>
         <button class="invite-btn" aria-pressed={savedStatus === 'TENTATIVE'} onclick={() => respond('tentative')} disabled={sending || !datesValid}>{t('invite.tentative')}</button>
         <button class="invite-btn invite-btn-primary" aria-pressed={savedStatus === 'ACCEPTED'} onclick={() => respond('accepted')} disabled={sending || !datesValid}>
@@ -196,12 +199,12 @@
   {:else}
     <div class="invite-actions">
       <button class="invite-btn" onclick={onSaveAs}>{t('readingPane.attachSaveAs')}</button>
+      {@render showButton()}
     </div>
   {/if}
 </section>
 
 <style>
-  .invite-change { width: 160px; }
   .invite-comment {
     display: block;
     box-sizing: border-box;
@@ -349,6 +352,7 @@
   .invite-btn-primary:hover { background: var(--accent-hover); }
 
   .invite-btn:disabled { opacity: 0.5; cursor: default; }
+  .invite-btn[aria-pressed='true']:disabled { opacity: 1; }
 
   .invite-btn:focus-visible {
     outline: 2px solid var(--accent);

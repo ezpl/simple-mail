@@ -852,6 +852,7 @@
     "cancelledNote": "The organiser has cancelled this meeting.",
     "notInCalendar": "The organiser has cancelled this meeting. It is not in the calendar.",
     "cancelNotMatching": "This cancellation does not come from the organiser of the meeting in the calendar, or names another occurrence, so the meeting is left as it is.",
+    "showInCalendar": "Show in calendar",
     "removeFromCalendar": "Remove from calendar",
     "replySent.accepted": "Accepted. The reply was sent to {organizer}.",
     "replySent.tentative": "Tentatively accepted. The reply was sent to {organizer}.",

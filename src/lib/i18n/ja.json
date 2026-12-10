@@ -843,6 +843,7 @@
     "cancelledNote": "主催者がこの会議を取り消しました。",
     "notInCalendar": "主催者がこの会議を取り消しました。カレンダーにはありません。",
     "cancelNotMatching": "この取り消しはカレンダー内の会議の主催者からのものではないか、別の回を指しているため、会議はそのままにします。",
+    "showInCalendar": "カレンダーで表示",
     "removeFromCalendar": "カレンダーから削除",
     "replySent.accepted": "承諾しました。返信を {organizer} に送信しました。",
     "replySent.tentative": "仮承諾しました。返信を {organizer} に送信しました。",

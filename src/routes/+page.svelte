@@ -190,7 +190,7 @@
   import { getStorageInfo, getDavServerStatus, listDavUsers, getAccountOfflineDownload, googleSignIn, GOOGLE_TOKEN_PREFIX } from '$lib/data/dataService';
   import type { StorageInfo } from '$lib/data/dataService';
   import { mailRuleSuggestion, dismissMailRuleSuggestion, type MailRule, type MailRuleSuggestion } from '$lib/data/dataService';
-  import { onMount, onDestroy, untrack } from 'svelte';
+  import { onMount, onDestroy, untrack, tick } from 'svelte';
   import { requestNotificationPermission, rebuildAlertQueue, clearAlertQueue } from '$lib/eventAlerts';
   import { networkActivity, installActivityConsole } from '$lib/networkActivity.svelte';
   import type { Email, Folder, Contact, NavItem, CalendarViewMode, ComposeMode, Theme, Account, CalendarEvent, EventAttendee, FullContact, ComposeDraft, ContactList } from '$lib/types';
@@ -3045,6 +3045,13 @@
     }
   }
 
+  async function showInCalendar(event: CalendarEvent, on: Date) {
+    activeNav = 'calendar';
+    await tick();
+    // A series opens on the invitation's date, a single event on its own.
+    calendarViewRef?.showEvent(event, event.recurrence && !isNaN(on.getTime()) ? on : event.start);
+  }
+
   function handleRemoveCancelled() {
     const card = inlineInvite;
     const existing = card && eventWithUid(card.invite.uid);
@@ -4873,7 +4880,7 @@
   let contactsFocusedPane = $state<'nav' | 'list' | 'detail' | null>('list');
   let contactsRequestFocusPane = $state<'nav' | 'list' | 'detail' | 'none' | null>(null);
   let contactsViewRef = $state<{ navigateArrow: (key: string) => void; emailSelected: () => void; meetSelected: () => void; callSelected: () => void; toggleSelectedFavorite: () => void; toggleShowMuted: () => void } | null>(null);
-  let calendarViewRef = $state<{ navigateCalList: (key: string) => 'at-top' | 'at-bottom' | 'moved'; navigateMiniCal: (key: string) => void; navigateMainCal: (key: string, shift?: boolean) => void; clearSelection: () => boolean; goToToday: () => void; focusSearchResults: () => void; navigateSearchResults: (key: string) => boolean; toggleFocusedCalListItem: () => boolean; editSearchSelectedEvent: () => void; deleteSearchSelectedEvent: () => void; joinMeeting: () => boolean; hasDetailModal: () => boolean } | null>(null);
+  let calendarViewRef = $state<{ navigateCalList: (key: string) => 'at-top' | 'at-bottom' | 'moved'; navigateMiniCal: (key: string) => void; navigateMainCal: (key: string, shift?: boolean) => void; clearSelection: () => boolean; goToToday: () => void; focusSearchResults: () => void; navigateSearchResults: (key: string) => boolean; toggleFocusedCalListItem: () => boolean; editSearchSelectedEvent: () => void; deleteSearchSelectedEvent: () => void; joinMeeting: () => boolean; hasDetailModal: () => boolean; showEvent: (event: CalendarEvent, on?: Date) => void } | null>(null);
   let messageListRef = $state<{ cycleInboxTab: () => boolean; neighbour: (down: boolean) => Email | null; extend: (down: boolean) => Email | null; selectAll: () => void } | null>(null);
   type FolderPaneApi = { neighbour: (down: boolean) => string | null; startCreate: (parent: string) => void; handleKey: (ev: KeyboardEvent, id: string) => boolean; folderRenamed: (oldId: string, newId: string) => void };
   let folderPanes = $state<Record<string, FolderPaneApi>>({});
@@ -5503,6 +5510,7 @@
       savedStatus={status}
       onRespond={handleRespondInvite}
       onRemove={handleRemoveCancelled}
+      onShow={existing ? () => showInCalendar(existing, new Date(card.invite.recurrenceId ?? card.invite.start)) : undefined}
       onSaveAs={() => handleSaveAttachment(card.attachmentIndex, card.invite.filename)}
       sending={sendingRsvp}
     />

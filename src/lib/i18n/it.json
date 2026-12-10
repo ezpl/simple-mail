@@ -843,6 +843,7 @@
     "cancelledNote": "L'organizzatore ha annullato questa riunione.",
     "notInCalendar": "L'organizzatore ha annullato questa riunione. Non è nel calendario.",
     "cancelNotMatching": "Questo annullamento non proviene dall’organizzatore della riunione nel calendario o riguarda un’altra occorrenza, quindi la riunione resta com’è.",
+    "showInCalendar": "Mostra nel calendario",
     "removeFromCalendar": "Rimuovi dal calendario",
     "replySent.accepted": "Accettato. La risposta è stata inviata a {organizer}.",
     "replySent.tentative": "Accettato con riserva. La risposta è stata inviata a {organizer}.",

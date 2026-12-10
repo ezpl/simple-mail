@@ -843,6 +843,7 @@
     "cancelledNote": "组织者已取消此会议。",
     "notInCalendar": "组织者已取消此会议。该会议不在日历中。",
     "cancelNotMatching": "此取消通知并非来自日历中该会议的组织者，或指向另一次重复，因此会议保持不变。",
+    "showInCalendar": "在日历中显示",
     "removeFromCalendar": "从日历中删除",
     "replySent.accepted": "已接受。答复已发送给 {organizer}。",
     "replySent.tentative": "已暂定接受。答复已发送给 {organizer}。",
