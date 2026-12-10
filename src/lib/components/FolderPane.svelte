@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import FlagIcon from './FlagIcon.svelte';
   import type { Folder } from '$lib/types';
   import { t } from '$lib/i18n/index.svelte';
   import { flattenFolders } from '$lib/folderTree';
@@ -524,9 +525,7 @@
     <button class="folder-item" class:selected={selectedFolder === 'starred'} onclick={() => onSelectFolder('starred')}>
       <span class="folder-chevron-space"></span>
       <span class="folder-icon">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
-          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-        </svg>
+        <FlagIcon flag="none" size={16} />
       </span>
       <span class="folder-name">{t('folders.starred')}</span>
       {#if dueCount > 0}<span class="unread-badge">{dueCount}</span>{/if}
