@@ -858,6 +858,13 @@ export async function calendarSuggestion(emailId: string): Promise<CalendarSugge
   return (await inv('calendar_suggestion', { emailId })) as CalendarSuggestion | null;
 }
 
+/** One event from the selected messages and their PDF text, by the AI service. Rejects with why not. */
+export async function calendarFromMessages(messages: { accountId: string; emailId: string }[]): Promise<CalendarSuggestion> {
+  const inv = isTauri() ? await getInvoke() : null;
+  if (!inv) throw new Error('Not available');
+  return (await inv('calendar_from_messages', { messages })) as CalendarSuggestion;
+}
+
 /** Link a mail and its tickets to an event; resolves to the title with the mail's references appended. */
 export async function linkMailToEvent(eventId: string, accountId: string, emailId: string, title: string): Promise<string> {
   const inv = isTauri() ? await getInvoke() : null;

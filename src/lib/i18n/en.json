@@ -1200,7 +1200,7 @@
     "calendar": "Calendar",
     "chooseCalendar": "Choose a calendar",
     "needsCalendar": "Suggestions start once a calendar is chosen.",
-    "aiStatement": "The sender, subject, date and the start of the text of each opened message addressed to one of the accounts' own addresses are sent to the AI service, once per message, to find an event with its time, place and labelled references. Attachments are not sent.",
+    "aiStatement": "The sender, subject, date and the start of the text of each opened message addressed to one of the accounts' own addresses are sent to the AI service, once per message, to find an event with its time, place and labelled references. For a booking or ticket confirmation whose time is only in its PDF attachments, the text of those PDFs (up to 5 MB each) is sent too.",
     "found": "{title}, {when}",
     "addToCalendar": "Add to calendar",
     "belongs": "Belongs to {event}",
@@ -1208,6 +1208,10 @@
     "addToEvent": "Add to event",
     "newEvent": "New event",
     "added": "Added to {title}",
+    "reading": "AI is reading…",
+    "command": "Make calendar event",
+    "commandStatement": "Sends the text of the selected messages and their PDF attachments to the AI service. Nothing is added until the event is saved.",
+    "alreadyThere": "An event with this reference or time is already in the calendar: {title}",
     "linkedMail": "Mail and tickets"
   }
 }

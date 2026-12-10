@@ -75,6 +75,9 @@ pub struct Reading {
     pub place: String,
     #[serde(default)]
     pub references: Vec<LabelledRef>,
+    /// A booking or ticket confirmation whose time the text leaves to its attached documents.
+    #[serde(default)]
+    pub in_attachment: bool,
 }
 
 // ── Pure rules ──────────────────────────────────────────────
@@ -254,17 +257,25 @@ with an outbound and a return leg is one event from the first departure to the l
 from check-in to check-out. Use the email's date to complete a date given without a year. List as references \
 only booking, reservation, confirmation or order numbers the email labels, each with its label and value \
 copied exactly as written. Leave out anything the email does not state: use \"\" or []. Set event false for \
-newsletters, offers, receipts without a date and anything else. Set certain false when unsure. Respond with \
+newsletters, offers, receipts without a date and anything else. Set certain false when unsure. Set \
+in_attachment true only when the email is clearly a booking, reservation or ticket confirmation and the date \
+and time are not in its text but said to be in an attached document. Respond with \
 ONLY a JSON object: {\"event\":true,\"certain\":true,\"kind\":\"trip\",\"title\":\"\",\"start\":\"\",\"end\":\"\",\
-\"all_day\":false,\"place\":\"\",\"references\":[{\"label\":\"\",\"value\":\"\"}]}";
+\"all_day\":false,\"place\":\"\",\"references\":[{\"label\":\"\",\"value\":\"\"}],\"in_attachment\":false}";
 
-async fn read(client: &HttpLlmClient, model: &str, date: &str, from: &str, subject: &str, text: &str) -> Option<Reading> {
-    let body: String = text.chars().take(TEXT_CHARS).collect();
+async fn read(client: &HttpLlmClient, model: &str, date: &str, from: &str, subject: &str, text: &str, limit: usize) -> Result<Reading, String> {
+    let body: String = text.chars().take(limit).collect();
     let user = format!("Date: {date}\nFrom: {from}\nSubject: {subject}\n\n{body}");
     let opts = ChatOptions { model: model.to_string(), max_tokens: 400, temperature: 0.0, json: true };
-    let raw = client.complete(&[ChatMessage::system(SYSTEM), ChatMessage::user(user)], &opts).await.ok()?;
+    let raw = client.complete(&[ChatMessage::system(SYSTEM), ChatMessage::user(user)], &opts).await.map_err(|e| format!("The AI service did not answer: {e}"))?;
     let s = raw.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
-    serde_json::from_str(s).ok()
+    serde_json::from_str(s).map_err(|_| "The AI service's answer could not be read.".to_string())
+}
+
+/// A body as plain text with its letter case, which booking references need.
+fn plain_text(body: &str) -> String {
+    let text = crate::imap_client::decode_entities(&crate::smtp_client::html_to_text(body));
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Messages being read now, so a message opened twice is sent once.
@@ -311,7 +322,7 @@ fn eligible(conn: &Connection, email_id: &str) -> Result<Option<(String, Message
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     ).optional().map_err(|e| e.to_string())?;
     let Some((date, from, subject, body)) = row else { return Ok(None) };
-    let text = crate::search_text::build(&body);
+    let text = plain_text(&body);
     if text.trim().is_empty() {
         return Ok(None);
     }
@@ -334,7 +345,11 @@ fn events(conn: &Connection) -> Vec<EventRow> {
 }
 
 /// The suggestion for an opened message, reading it with the AI service the first time.
-pub async fn suggestion(db: &Arc<Mutex<Connection>>, email_id: &str) -> Result<Option<Suggestion>, String> {
+/// `documents` fetches the text of the message's PDFs; it is called only for a confirmation that needs them.
+pub async fn suggestion<F>(db: &Arc<Mutex<Connection>>, email_id: &str, documents: impl FnOnce() -> F) -> Result<Option<Suggestion>, String>
+where
+    F: std::future::Future<Output = Vec<(String, String)>>,
+{
     let (target, msg, known, cfg) = {
         let conn = db.lock().map_err(|e| e.to_string())?;
         let Some((target, msg)) = eligible(&conn, email_id)? else { return Ok(None) };
@@ -347,17 +362,29 @@ pub async fn suggestion(db: &Arc<Mutex<Connection>>, email_id: &str) -> Result<O
                 return Ok(None);
             }
             let client = HttpLlmClient::new(&cfg.base_url, &cfg.api_key);
+            let mut full = format!("{}\n{}", msg.subject, msg.text);
             let got = match client {
-                Ok(c) => read(&c, &cfg.classify_model, &msg.date, &msg.from, &msg.subject, &msg.text).await,
-                Err(_) => None,
+                Ok(c) => match read(&c, &cfg.classify_model, &msg.date, &msg.from, &msg.subject, &msg.text, TEXT_CHARS).await {
+                    Ok(first) if first.in_attachment && parse_start(&first.start).is_none() => {
+                        let mut text: String = msg.text.chars().take(PART_CHARS).collect();
+                        let found = documents().await;
+                        for (name, content) in &found {
+                            text.push_str(&document_part(name, content));
+                        }
+                        if found.is_empty() {
+                            Ok(first)
+                        } else {
+                            full = format!("{}\n{}", msg.subject, text);
+                            read(&c, &cfg.classify_model, &msg.date, &msg.from, &msg.subject, &text, ALL_CHARS).await
+                        }
+                    }
+                    other => other,
+                },
+                Err(e) => Err(e),
             };
             in_flight().lock().map_err(|e| e.to_string())?.remove(email_id);
             // A failed request is not kept, so the message is tried again when next opened.
-            let Some(mut r) = got else {
-                log::info!("calendar suggestion: no answer for {}", email_id);
-                return Ok(None);
-            };
-            let full = format!("{}\n{}", msg.subject, msg.text);
+            let mut r = got.inspect_err(|_| log::info!("calendar suggestion: no answer for {}", email_id))?;
             let refs = verified_references(&r.references, &full);
             r.references.retain(|x| refs.contains(&x.value.trim().to_string()));
             // A ticket unsure of its time is kept by its verified references alone: it can only join an event.
@@ -398,6 +425,77 @@ pub async fn suggestion(db: &Arc<Mutex<Connection>>, email_id: &str) -> Result<O
         match_kind: match_kind.to_string(),
         event_id,
     }))
+}
+
+/// Text characters per message and per PDF, and in all, for the manual command.
+const PART_CHARS: usize = 3000;
+const ALL_CHARS: usize = 16000;
+
+fn document_part(name: &str, content: &str) -> String {
+    let content: String = content.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(PART_CHARS).collect();
+    format!("\n--- Attachment {name} ---\n{content}\n")
+}
+
+/// One selected message as the manual command reads it: its fields and the text of its PDFs.
+pub struct Source {
+    pub date: String,
+    pub from: String,
+    pub subject: String,
+    pub body: String,
+    pub documents: Vec<(String, String)>,
+}
+
+/// One event from the selected messages, asked for by hand: no recipient rule, nothing cached and
+/// nothing created. The error says why there is none.
+pub async fn from_messages(db: &Arc<Mutex<Connection>>, sources: &[Source]) -> Result<Suggestion, String> {
+    let (target, cfg) = {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        let target: String = conn.query_row("SELECT value FROM settings WHERE key = ?1", [SETTING], |r| r.get(0)).optional().map_err(|e| e.to_string())?.unwrap_or_default();
+        (target, ai_config::load_ai_config(&conn).map_err(|e| e.to_string())?)
+    };
+    if !cfg.enabled || !cfg.has_language_model() {
+        return Err("Set up a language model under Settings, AI, first.".to_string());
+    }
+    let Some(first) = sources.first() else { return Err("No message is selected.".to_string()) };
+    let mut text = String::new();
+    for (i, s) in sources.iter().enumerate() {
+        let body: String = plain_text(&s.body).chars().take(PART_CHARS).collect();
+        text.push_str(&format!("--- Message {} ---\nDate: {}\nFrom: {}\nSubject: {}\n{}\n", i + 1, s.date, s.from, s.subject, body));
+        for (name, content) in &s.documents {
+            text.push_str(&document_part(name, content));
+        }
+    }
+    let text: String = text.chars().take(ALL_CHARS).collect();
+    let client = HttpLlmClient::new(&cfg.base_url, &cfg.api_key)?;
+    let subject = format!("{} (several messages and documents may follow; combine them into one event)", first.subject);
+    let mut r = read(&client, &cfg.classify_model, &first.date, &first.from, &subject, &text, ALL_CHARS).await?;
+    let start = parse_start(&r.start);
+    if !r.event {
+        return Err("The AI service found no event in the selection.".to_string());
+    }
+    if start.is_none() || r.title.trim().is_empty() {
+        return Err("The AI service found no date or no name for an event in the selection.".to_string());
+    }
+    let references = verified_references(&r.references, &text);
+    r.references.clear();
+    let probe = Probe { references: references.clone(), start, title: r.title.clone(), place: r.place.clone() };
+    let (match_kind, event_id) = match match_event(&probe, &events(&*db.lock().map_err(|e| e.to_string())?)) {
+        Match::Sure(id) => ("sure", id),
+        Match::Uncertain(id) => ("uncertain", id),
+        Match::None => ("none", String::new()),
+    };
+    Ok(Suggestion {
+        kind: r.kind,
+        title: title_with_references(r.title.trim(), &references),
+        start: r.start,
+        end: r.end,
+        all_day: start.map(|s| s.1).unwrap_or(false) || r.all_day,
+        place: r.place,
+        references,
+        calendar_key: target,
+        match_kind: match_kind.to_string(),
+        event_id,
+    })
 }
 
 /// Link the mail and its tickets to an event. Returns the event's title with the message's references

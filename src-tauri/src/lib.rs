@@ -1923,7 +1923,73 @@ fn dismiss_mail_rule_suggestion(state: tauri::State<'_, AppState>, account_id: S
 /// An event the AI service finds in an opened message, read once per message (calendar_suggest.rs).
 #[tauri::command]
 async fn calendar_suggestion(state: tauri::State<'_, AppState>, email_id: String) -> Result<Option<calendar_suggest::Suggestion>, String> {
-    calendar_suggest::suggestion(&state.db, &email_id).await
+    let account_id: String = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.query_row("SELECT account_id FROM emails WHERE id = ?1", [&email_id], |r| r.get(0)).unwrap_or_default()
+    };
+    calendar_suggest::suggestion(&state.db, &email_id, || async {
+        pdf_texts(&state, &account_id, &email_id).await.unwrap_or_else(|e| {
+            log::warn!("calendar suggestion: PDFs of {} not read: {}", email_id, e);
+            Vec::new()
+        })
+    })
+    .await
+}
+
+/// PDFs larger than this are not read.
+const MAX_PDF_BYTES: i64 = 5 * 1024 * 1024;
+
+/// The text of a message's PDF attachments as (file name, text), fetched on demand.
+async fn pdf_texts(state: &tauri::State<'_, AppState>, account_id: &str, email_id: &str) -> Result<Vec<(String, String)>, String> {
+    let pdfs: Vec<(i64, String)> = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT idx, filename FROM email_attachments WHERE email_id = ?1 AND (lower(filename) LIKE '%.pdf' OR mime_type = 'application/pdf') AND size <= ?2 LIMIT 5")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(rusqlite::params![email_id, MAX_PDF_BYTES], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
+    let mut documents = Vec::new();
+    for (idx, name) in pdfs {
+        let (_, bytes) = load_attachment_bytes(state, account_id, email_id, idx.max(0) as usize).await?;
+        // Untrusted files: a parser failure or panic only loses that document.
+        match tauri::async_runtime::spawn_blocking(move || pdf_extract::extract_text_from_mem(&bytes).ok()).await.ok().flatten() {
+            Some(text) => documents.push((name, text)),
+            None => log::warn!("calendar: a PDF of {} could not be read", email_id),
+        }
+    }
+    Ok(documents)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MessageRef {
+    account_id: String,
+    email_id: String,
+}
+
+/// One event from the selected messages and their PDFs, by the AI service, on the user's command.
+/// Bodies and attachments not stored yet are fetched. Nothing is saved.
+#[tauri::command]
+async fn calendar_from_messages(app: tauri::AppHandle, messages: Vec<MessageRef>) -> Result<calendar_suggest::Suggestion, String> {
+    const MAX_MESSAGES: usize = 10;
+    if messages.len() > MAX_MESSAGES {
+        return Err(format!("Select at most {MAX_MESSAGES} messages."));
+    }
+    let state = app.state::<AppState>();
+    let mut sources = Vec::new();
+    for m in &messages {
+        let fetched = fetch_email_body(app.clone(), app.state::<AppState>(), m.account_id.clone(), m.email_id.clone()).await?;
+        let body = fetched.get("body").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        let (date, from, subject): (String, String, String) = {
+            let conn = state.db.lock().map_err(|e| e.to_string())?;
+            conn.query_row("SELECT date, from_email, subject FROM emails WHERE id = ?1", [&m.email_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .map_err(|e| e.to_string())?
+        };
+        let documents = pdf_texts(&state, &m.account_id, &m.email_id).await?;
+        sources.push(calendar_suggest::Source { date, from, subject, body, documents });
+    }
+    calendar_suggest::from_messages(&state.db, &sources).await
 }
 
 /// Link a mail and its tickets to an event; returns the title with the mail's references appended.
@@ -8680,6 +8746,7 @@ pub fn run() {
             mail_rule_suggestion,
             dismiss_mail_rule_suggestion,
             calendar_suggestion,
+            calendar_from_messages,
             link_mail_to_event,
             event_linked_mail,
             ai_overview,
