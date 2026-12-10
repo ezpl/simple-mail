@@ -1406,21 +1406,32 @@
   /** The name, with the address where another account has the same name. */
   const accountLabel = (a: Account) =>
     accounts.some((b) => b.id !== a.id && accountName(b) === accountName(a)) ? `${accountName(a)} (${a.email})` : accountName(a);
-  // Accounts collapsed in the mail sidebar; kept by account id on this PC.
+  // Accounts collapsed in each sidebar, kept on this PC: the mail sidebar by account id, the
+  // Calendar, Contacts and Tasks sidebars by `<sidebar>:<account id>`, each on its own.
+  const SIDEBARS = ['', 'calendar:', 'contacts:', 'tasks:'];
   let collapsedAccounts = $state<Record<string, boolean>>({});
-  const collapsedKey = (id: string) => `account.collapsed:${id}`;
+  const collapsedKey = (key: string) => `account.collapsed:${key}`;
   const collapsedLoaded = new Set<string>();
   $effect(() => {
     for (const { id } of accounts) {
       if (collapsedLoaded.has(id)) continue;
       collapsedLoaded.add(id);
-      loadSetting(collapsedKey(id)).then((v) => { if (v === 'true') collapsedAccounts[id] = true; }).catch(() => {});
+      for (const sidebar of SIDEBARS) {
+        const key = sidebar + id;
+        loadSetting(collapsedKey(key)).then((v) => { if (v === 'true') collapsedAccounts[key] = true; }).catch(() => {});
+      }
     }
   });
-  function toggleAccountCollapsed(id: string) {
-    collapsedAccounts[id] = !collapsedAccounts[id];
-    fireSetSetting(collapsedKey(id), String(collapsedAccounts[id]));
+  function toggleAccountCollapsed(key: string) {
+    collapsedAccounts[key] = !collapsedAccounts[key];
+    fireSetSetting(collapsedKey(key), String(collapsedAccounts[key]));
   }
+  /** What the Calendar, Contacts and Tasks sidebars take to collapse and manage an account. */
+  const accountHeadFor = (sidebar: 'calendar' | 'contacts' | 'tasks') => ({
+    collapsed: (id: string) => !!collapsedAccounts[`${sidebar}:${id}`],
+    onToggle: (id: string) => toggleAccountCollapsed(`${sidebar}:${id}`),
+    onManage: (id: string) => manageAccount(id),
+  });
 
   // The account Settings opens on, set by "Manage account".
   let settingsAccountId = $state<string | null>(null);
@@ -5247,6 +5258,7 @@
             bind:this={calendarViewRef}
             events={[...accounts.flatMap((a) => a.calendarEvents), ...taskEvents]}
             {accountGroups}
+            accountHead={accountHeadFor('calendar')}
             categories={calendarCategories}
             viewMode={calendarViewMode}
             contacts={allContacts}
@@ -5288,6 +5300,7 @@
             bind:this={contactsViewRef}
             contacts={visibleContacts}
             {bookGroups}
+            accountHead={accountHeadFor('contacts')}
             onToggleBook={toggleBook}
             {mutedAddresses}
             onToggleMute={toggleMuteAddress}
@@ -5338,6 +5351,7 @@
             onDelete={handleDeleteTask}
             onToggleList={handleToggleTaskList}
             {accountGroups}
+            accountHead={accountHeadFor('tasks')}
           />
         {/if}
         </svelte:boundary>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { AccountGroup } from '$lib/types';
+  import type { AccountGroup, AccountHeadActions } from '$lib/types';
   import { t } from '$lib/i18n/index.svelte';
 
   interface Props {
@@ -8,11 +8,16 @@
     collapsed?: boolean;
     onToggle?: () => void;
     onManage?: () => void;
+    /** Collapse and Manage account from a sidebar's shared actions, in place of the three above. */
+    actions?: AccountHeadActions;
     /** Unread count shown while collapsed. */
     unread?: number;
   }
 
-  let { group, collapsed = false, onToggle, onManage, unread = 0 }: Props = $props();
+  let { group, collapsed: collapsedProp = false, onToggle: toggleProp, onManage: manageProp, actions, unread = 0 }: Props = $props();
+  let collapsed = $derived(actions ? actions.collapsed(group.id) : collapsedProp);
+  let onToggle = $derived(actions ? () => actions.onToggle(group.id) : toggleProp);
+  let onManage = $derived(actions ? () => actions.onManage(group.id) : manageProp);
 
   // One line when the account has no name of its own.
   let name = $derived(group.name && group.name !== group.email ? group.name : '');

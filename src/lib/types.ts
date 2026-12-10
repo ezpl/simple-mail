@@ -266,6 +266,13 @@ export interface AccountGroup {
   avatarUrl?: string;
 }
 
+/** What a sidebar's account headers do: collapse the account's lists, and open Settings on it. */
+export interface AccountHeadActions {
+  collapsed(id: string): boolean;
+  onToggle(id: string): void;
+  onManage(id: string): void;
+}
+
 export interface MailServerSettings {
   protocol: 'imap' | 'pop3';
   incomingServer: string;

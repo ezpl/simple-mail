@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { AccountGroup, CalendarEvent, CalendarCategory, CalendarViewMode, EventAttendee, FullContact } from '$lib/types';
+  import type { AccountGroup, AccountHeadActions, CalendarEvent, CalendarCategory, CalendarViewMode, EventAttendee, FullContact } from '$lib/types';
   import AccountHead from './AccountHead.svelte';
   import { shownSince, sinceDate } from '$lib/shownSince.svelte';
   import { contactColour } from '$lib/contactColour';
@@ -56,12 +56,13 @@
     ownAddresses?: string[];
     /** One header per account above its calendars; empty with a single account. */
     accountGroups?: AccountGroup[];
+    accountHead?: AccountHeadActions;
     /** The mail and tickets linked to an event, shown in its details. */
     loadLinkedMail?: (eventId: string) => Promise<LinkedMail[]>;
     onOpenLinkedAttachment?: (mail: LinkedMail, index: number) => void;
   }
 
-  let { events, categories, viewMode, contacts = [], onSaveEvent, onDuplicateEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest, onRespondEvent, onVisibilityChange, ownAddresses = [], accountGroups = [], loadLinkedMail, onOpenLinkedAttachment }: Props = $props();
+  let { events, categories, viewMode, contacts = [], onSaveEvent, onDuplicateEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest, onRespondEvent, onVisibilityChange, ownAddresses = [], accountGroups = [], accountHead, loadLinkedMail, onOpenLinkedAttachment }: Props = $props();
 
   /** Another person's missing answer to someone else's meeting is unknown, not "no answer yet". */
   function statusKnown(a: { email: string; status?: string }): boolean {
@@ -1365,7 +1366,8 @@
     <div class="cal-list-wrapper">
       {#each accountGroups.length ? accountGroups : [null] as group (group?.id ?? '')}
       {@const mine = group ? categories.filter((c) => c.accountId === group.id) : categories}
-      {#if group}<AccountHead {group} />{/if}
+      {#if group}<AccountHead {group} actions={accountHead} />{/if}
+      {#if !group || !accountHead?.collapsed(group.id)}
       <div class="calendar-list" onmousedown={() => onFocusPaneRequest?.('cal-list-inner')}>
         {#each mine.filter(c => c.group !== 'other') as cat}
           {@const idx = categories.indexOf(cat)}
@@ -1401,6 +1403,7 @@
           </label>
         {/each}
       </div>
+      {/if}
       {/if}
       {/each}
     </div>

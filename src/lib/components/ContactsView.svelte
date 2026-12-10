@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import type { FullContact, ContactList, ContactListMember, BookGroup } from '$lib/types';
+  import type { FullContact, ContactList, ContactListMember, BookGroup, AccountHeadActions } from '$lib/types';
   import AccountHead from './AccountHead.svelte';
   import { contactColour } from '$lib/contactColour';
   import { initialsOf } from '$lib/initials';
@@ -43,6 +43,7 @@
     onToggleMute: (email: string) => void | Promise<void>;
     /** Address books per account; each can be switched off. */
     bookGroups?: BookGroup[];
+    accountHead?: AccountHeadActions;
     onToggleBook?: (accountId: string, url: string) => void;
     /** The account holding a contact. */
     contactAccount?: (contactId: string) => string | undefined;
@@ -52,7 +53,7 @@
     onCopyContact?: (contact: FullContact, accountId: string, book: string) => void;
   }
 
-  let { contacts, onSaveContact, onDeleteContact, onEmailContact, requestNewContact, requestNewContactList, requestEditContact, requestDeleteContact, onResetContactTriggers, onSelectedContactChange, contactLists = [], onSaveContactList, onDeleteContactList, onListModeChange, onToggleFavorite, onMeetContact, onCallContact, onFocusPaneChange, requestFocusPane = null, searchQuery = '', selectedContactId: selectedContactIdProp = '', onSelectedContactIdChange, selectedListId: selectedListIdProp = '', onSelectedListIdChange, filteredContactsList = $bindable([]), mutedAddresses, onToggleMute, bookGroups = [], onToggleBook, contactAccount, onSaveContactTo, onCopyContact }: Props = $props();
+  let { contacts, onSaveContact, onDeleteContact, onEmailContact, requestNewContact, requestNewContactList, requestEditContact, requestDeleteContact, onResetContactTriggers, onSelectedContactChange, contactLists = [], onSaveContactList, onDeleteContactList, onListModeChange, onToggleFavorite, onMeetContact, onCallContact, onFocusPaneChange, requestFocusPane = null, searchQuery = '', selectedContactId: selectedContactIdProp = '', onSelectedContactIdChange, selectedListId: selectedListIdProp = '', onSelectedListIdChange, filteredContactsList = $bindable([]), mutedAddresses, onToggleMute, bookGroups = [], accountHead, onToggleBook, contactAccount, onSaveContactTo, onCopyContact }: Props = $props();
 
   // The address book chosen in the form, as "account|book URL"; '' after the bar keeps it on this computer.
   let ctBookKey = $state('');
@@ -855,7 +856,8 @@
       {#if contactLists.length > 0}<span class="nav-count">{contactLists.length}</span>{/if}
     </button>
     {#each bookGroups as g (g.accountId)}
-      {#if g.group}<AccountHead group={g.group} />{/if}
+      {#if g.group}<AccountHead group={g.group} actions={accountHead} />{/if}
+      {#if !g.group || !accountHead?.collapsed(g.accountId)}
       {#each g.books as book (book.url)}
         <div class="contacts-nav-book sidebar-row">
           <button type="button" class="toggle-switch" class:on={book.visible} aria-pressed={book.visible}
@@ -863,6 +865,7 @@
           <span class="contacts-nav-book-name" class:hidden-book={!book.visible}>{book.name}</span>
         </div>
       {/each}
+      {/if}
     {/each}
   </nav>
 

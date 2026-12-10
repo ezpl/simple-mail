@@ -6,7 +6,7 @@
   import DatePicker from './DatePicker.svelte';
   import Select from './Select.svelte';
   import AccountHead from './AccountHead.svelte';
-  import type { AccountGroup } from '$lib/types';
+  import type { AccountGroup, AccountHeadActions } from '$lib/types';
   import { loadSetting, saveSetting } from '$lib/data/dataService';
 
   interface Props {
@@ -20,9 +20,10 @@
     onToggleList: (list: TaskList) => void;
     /** One header per account above its lists; empty with a single account. */
     accountGroups?: AccountGroup[];
+    accountHead?: AccountHeadActions;
   }
 
-  let { lists, tasks, error = '', requestNewTask = 0, onSave, onDelete, onToggleList, accountGroups = [] }: Props = $props();
+  let { lists, tasks, error = '', requestNewTask = 0, onSave, onDelete, onToggleList, accountGroups = [], accountHead }: Props = $props();
 
   /** '' shows every visible list. */
   let selectedList = $state('');
@@ -169,13 +170,15 @@
     {#each lists as list, i (list.accountId + list.url)}
       {#if accountGroups.length && list.accountId !== lists[i - 1]?.accountId}
         {@const group = accountGroups.find((g) => g.id === list.accountId)}
-        {#if group}<AccountHead {group} />{/if}
+        {#if group}<AccountHead {group} actions={accountHead} />{/if}
       {/if}
+      {#if !accountGroups.length || !accountHead?.collapsed(list.accountId ?? '')}
       <div class="tasks-nav-list sidebar-row" class:selected={currentList === list.url}>
         <button type="button" class="toggle-switch" class:on={list.visible} style="--toggle-color: {list.color}" aria-pressed={list.visible}
           aria-label={t('calendar.toggle', { name: list.name })} onclick={() => onToggleList(list)}><span class="toggle-knob"></span></button>
         <button class="tasks-nav-item" class:hidden-list={!list.visible} tabindex="-1" onclick={() => selectList(list.url)}>{list.name}</button>
       </div>
+      {/if}
     {/each}
     {#if lists.length === 0}
       <p class="tasks-note">{t('tasks.noLists')}</p>
