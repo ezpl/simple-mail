@@ -567,16 +567,15 @@
                   </svg>
                 </button>
                 {#if isInbox}
-                  <button class="hover-btn" tabindex="-1" aria-label="Focus" data-tooltip={[sortingLine(email), (email.isFocused ?? true) ? t('messageList.moveToRegular') : t('messageList.moveToPriority')].filter(Boolean).join(' — ')} data-tooltip-position="bottom" onclick={(e) => handleAction(e, () => onToggleFocused?.(email))}>
-                    {#if email.isFocused ?? true}
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                        <circle cx="12" cy="12" r="10"/><line x1="8" y1="12" x2="16" y2="12"/>
-                      </svg>
-                    {:else}
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                        <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/>
-                      </svg>
-                    {/if}
+                  <button class="hover-btn" tabindex="-1" aria-label={(email.isFocused ?? true) ? t('messageList.moveToRegular') : t('messageList.moveToPriority')} data-tooltip={[(email.isFocused ?? true) ? t('messageList.moveToRegular') : t('messageList.moveToPriority'), sortingLine(email)].filter(Boolean).join(' — ')} data-tooltip-position="bottom" onclick={(e) => handleAction(e, () => onToggleFocused?.(email))}>
+                    <!-- Arrow to a line: up to Priority, down to Regular. -->
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      {#if email.isFocused ?? true}
+                        <path d="M5 20h14" /><path d="M12 4v12" /><path d="m7 11l5 5l5-5" />
+                      {:else}
+                        <path d="M5 4h14" /><path d="M12 20V8" /><path d="m7 13l5-5l5 5" />
+                      {/if}
+                    </svg>
                   </button>
                 {/if}
                 <button class="hover-btn delete-btn" tabindex="-1" aria-label="Delete" data-tooltip={t('common.delete')} data-tooltip-position="bottom" onclick={(e) => handleAction(e, () => onDeleteEmail?.(email))}>
