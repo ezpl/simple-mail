@@ -8011,7 +8011,7 @@ fn install_webview_cache_model<R: tauri::Runtime>(_app: &tauri::App<R>) {}
 
 /// SIMPLE_MAIL_DATA_DIR runs a separate instance, such as a demo, beside the real one: its own data folder, no
 /// single-instance hand-over, no saved window position and no automatic update.
-fn separate_data_dir() -> Option<PathBuf> {
+pub(crate) fn separate_data_dir() -> Option<PathBuf> {
     std::env::var_os("SIMPLE_MAIL_DATA_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
