@@ -18,6 +18,8 @@
   import type { Account, MailServerSettings, CalDavSettings, CardDavSettings, Theme, AiConfigInput, AccountAiFeatures } from '$lib/types';
   import { standardFolderChoices, setStandardFolder, type StandardFolderChoices } from '$lib/data/dataService';
   import { getAiOverview, listSenderRules, removeSenderRule, type AiOverview, type SenderRule } from '$lib/data/dataService';
+  import { listMailRules, saveMailRule, removeMailRule, reorderMailRules, setMailRuleEnabled, previewMailRule, runMailRule, type MailRule } from '$lib/data/dataService';
+  import { folderDisplayName } from '$lib/folderName';
   import { discoverMailSettings, testImapConnection, testSmtpConnection, listCalDavCalendars, discoverDavServices, setCalDavCalendarChoice, type ServerCalendar, googleSignInAvailable, googleSignIn, GOOGLE_TOKEN_PREFIX, userDisplayName } from '$lib/data/dataService';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { mailView, setThreaded, setConversationOrder, type ConversationOrder } from '$lib/mailView.svelte';
@@ -105,7 +107,9 @@
     accounts: Account[];
     locale: string;
     languageNames: Record<string, string>;
-    initialTab?: 'general' | 'accounts';
+    initialTab?: 'general' | 'accounts' | 'rules';
+    /** Open the rule form with these values: "Create rule" from a message. */
+    ruleDraft?: Partial<MailRule> | null;
     requireAccount?: boolean;
     /** Open on this account's settings. */
     initialAccountId?: string | null;
@@ -140,6 +144,7 @@
     locale,
     languageNames,
     initialTab = 'general',
+    ruleDraft = null,
     requireAccount = false,
     initialAccountId = null,
     storageInfo,
@@ -219,7 +224,7 @@
     onReorderAccounts?.(reordered.map(a => a.id));
   }
 
-  let selectedTab = $state<'general' | 'mail' | 'calendar' | 'localisation' | 'accounts' | 'sync-server' | 'ai' | 'settings-sync'>('general');
+  let selectedTab = $state<'general' | 'mail' | 'calendar' | 'localisation' | 'accounts' | 'sync-server' | 'rules' | 'ai' | 'settings-sync'>('general');
   let didInitTab = false;
 
   // ── Account selection & form ──
@@ -1364,7 +1369,7 @@
   let settingsPanelEl = $state<HTMLDivElement | null>(null);
 
   type NavItem =
-    | { kind: 'tab'; tab: 'general' | 'mail' | 'calendar' | 'localisation' | 'sync-server' | 'ai' }
+    | { kind: 'tab'; tab: 'general' | 'mail' | 'calendar' | 'localisation' | 'sync-server' | 'rules' | 'ai' }
     | { kind: 'account'; accountId: string }
     | { kind: 'add-account' };
 
@@ -1373,7 +1378,7 @@
     if (!requireAccount) items.push({ kind: 'tab', tab: 'general' }, { kind: 'tab', tab: 'mail' }, { kind: 'tab', tab: 'calendar' }, { kind: 'tab', tab: 'localisation' });
     for (const a of accounts) items.push({ kind: 'account', accountId: a.id });
     items.push({ kind: 'add-account' });
-    if (!requireAccount) items.push({ kind: 'tab', tab: 'ai' });
+    if (!requireAccount) items.push({ kind: 'tab', tab: 'rules' }, { kind: 'tab', tab: 'ai' });
     if (!requireAccount) items.push({ kind: 'tab', tab: 'sync-server' });
     return items;
   });
@@ -1381,7 +1386,7 @@
   function navIndexOfCurrent(): number {
     if (selectedTab === 'general' || selectedTab === 'mail' || selectedTab === 'calendar' || selectedTab === 'localisation') return navOrder.findIndex(i => i.kind === 'tab' && i.tab === selectedTab);
     if (selectedTab === 'sync-server') return navOrder.findIndex(i => i.kind === 'tab' && i.tab === 'sync-server');
-    if (selectedTab === 'ai') return navOrder.findIndex(i => i.kind === 'tab' && i.tab === 'ai');
+    if (selectedTab === 'ai' || selectedTab === 'rules') return navOrder.findIndex(i => i.kind === 'tab' && i.tab === selectedTab);
     if (showAddForm) return navOrder.findIndex(i => i.kind === 'add-account');
     if (selectedAccountId) return navOrder.findIndex(i => i.kind === 'account' && i.accountId === selectedAccountId);
     return -1;
@@ -1660,14 +1665,115 @@
   let aiFeaturesByAccount = $state<Record<string, AccountAiFeatures>>({});
   let aiFeatureBusy = $state<string | null>(null);
 
-  // ── Sorting overview and sender rules, read afresh each time the AI page opens ──
+  // ── Sorting overview, read afresh each time the AI page opens; rules each time the Rules page opens ──
   let aiOverview = $state<AiOverview>({ status: null, recent: [] });
   let senderRules = $state<SenderRule[]>([]);
   $effect(() => {
     if (selectedTab !== 'ai') return;
     getAiOverview().then((o) => { aiOverview = o; }).catch(() => {});
-    listSenderRules().then((r) => { senderRules = r; }).catch(() => {});
   });
+  $effect(() => {
+    if (selectedTab !== 'rules') return;
+    listSenderRules().then((r) => { senderRules = r; }).catch(() => {});
+    void loadMailRules();
+  });
+
+  // ── Mail rules ──
+  let mailRules = $state<MailRule[]>([]);
+  let rulesAiAvailable = $state(false);
+  let ruleForm = $state<MailRule | null>(null);
+  let ruleError = $state('');
+  let ruleNote = $state('');
+  const RESERVED_FOLDERS = ['inbox', 'deleted', 'junk', 'drafts', 'sent', 'outbox'];
+  function blankRule(): MailRule {
+    return { id: '', position: 0, enabled: true, accountId: '', name: '', fromContains: '', toContains: '', subjectContains: '', aiCriterion: '', action: 'move', targetFolder: '', markRead: false };
+  }
+  async function loadMailRules() {
+    try {
+      const r = await listMailRules();
+      mailRules = r.rules;
+      rulesAiAvailable = r.aiAvailable;
+    } catch (e) {
+      ruleError = String(e);
+    }
+  }
+  function editRule(r: MailRule | null) {
+    ruleError = '';
+    ruleNote = '';
+    ruleForm = r ? { ...r } : blankRule();
+  }
+  // "Create rule" from a message opens the form once, filled in.
+  let draftUsed = false;
+  $effect(() => {
+    if (draftUsed || !ruleDraft || selectedTab !== 'rules') return;
+    draftUsed = true;
+    ruleForm = { ...blankRule(), ...ruleDraft };
+  });
+  let ruleFolderOptions = $derived.by(() => {
+    const acct = accounts.find((a) => a.id === ruleForm?.accountId);
+    return (acct?.folders ?? [])
+      .filter((f) => f.selectable !== false && !RESERVED_FOLDERS.includes(f.id))
+      .map((f) => ({ value: f.id, label: folderDisplayName(f) }));
+  });
+  function accountName(id: string): string {
+    const a = accounts.find((x) => x.id === id);
+    return a ? (a.alias || a.email) : t('rules.allAccounts');
+  }
+  function ruleSummary(r: MailRule): string {
+    const when = [
+      r.fromContains && t('rules.summaryFrom', { text: r.fromContains }),
+      r.toContains && t('rules.summaryTo', { text: r.toContains }),
+      r.subjectContains && t('rules.summarySubject', { text: r.subjectContains }),
+      r.aiCriterion && `“${r.aiCriterion}”`,
+    ].filter(Boolean).join(' · ');
+    const folder = accounts.find((a) => a.id === r.accountId)?.folders.find((f) => f.id === r.targetFolder);
+    const action = r.action === 'move' ? t('rules.summaryMove', { folder: folder ? folderDisplayName(folder) : r.targetFolder })
+      : r.action === 'delete' ? t('rules.actionDelete') : t('rules.actionJunk');
+    return `${when} → ${action}${r.markRead ? ' · ' + t('rules.markRead') : ''}`;
+  }
+  async function submitRule() {
+    if (!ruleForm) return;
+    ruleError = '';
+    const r = ruleForm;
+    const hasCriterion = [r.fromContains, r.toContains, r.subjectContains, rulesAiAvailable ? r.aiCriterion : ''].some((c) => c.trim());
+    if (!hasCriterion) { ruleError = t('rules.needCriterion'); return; }
+    if (r.action === 'move' && !r.accountId) { ruleError = t('rules.moveNeedsAccount'); return; }
+    if (r.action === 'move' && !r.targetFolder) { ruleError = t('rules.moveNeedsFolder'); return; }
+    try {
+      await saveMailRule({ ...r, aiCriterion: rulesAiAvailable ? r.aiCriterion.trim() : '' });
+      ruleForm = null;
+      await loadMailRules();
+    } catch (e) {
+      ruleError = String(e);
+    }
+  }
+  async function dropMailRule(r: MailRule) {
+    if (!(await ask(t('rules.removeConfirm')))) return;
+    try { await removeMailRule(r.id); await loadMailRules(); } catch (e) { ruleError = String(e); }
+  }
+  async function moveRule(index: number, delta: number) {
+    const ids = mailRules.map((r) => r.id);
+    const j = index + delta;
+    if (j < 0 || j >= ids.length) return;
+    [ids[index], ids[j]] = [ids[j], ids[index]];
+    try { await reorderMailRules(ids); await loadMailRules(); } catch (e) { ruleError = String(e); }
+  }
+  async function toggleRule(r: MailRule) {
+    try { await setMailRuleEnabled(r.id, !r.enabled); await loadMailRules(); } catch (e) { ruleError = String(e); }
+  }
+  /** Count first, move only after a yes. */
+  async function runRuleNow(r: MailRule) {
+    ruleError = '';
+    ruleNote = '';
+    try {
+      const count = await previewMailRule(r.id);
+      if (count === 0) { ruleNote = t('rules.runNone'); return; }
+      if (!(await ask(t('rules.runConfirm', { count })))) return;
+      ruleNote = t('rules.runDone', { count: await runMailRule(r.id) });
+    } catch (e) {
+      ruleError = String(e);
+    }
+  }
   async function dropSenderRule(id: string) {
     try {
       await removeSenderRule(id);
@@ -2201,6 +2307,19 @@
       {#if !requireAccount}
         <button
           class="settings-nav-item"
+          class:selected={selectedTab === 'rules'}
+          tabindex="-1"
+          onclick={() => { selectedTab = 'rules'; }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 6h10M4 12h7M4 18h4M15 15l3 3 3-3M18 6v12" />
+          </svg>
+          {t('rules.title')}
+        </button>
+      {/if}
+      {#if !requireAccount}
+        <button
+          class="settings-nav-item"
           class:selected={selectedTab === 'ai'}
           tabindex="-1"
           onclick={() => { selectedTab = 'ai'; }}
@@ -2259,6 +2378,8 @@
             {t('settings.localisation')}
           {:else if selectedTab === 'sync-server'}
             {t('settings.localSyncServer')}
+          {:else if selectedTab === 'rules'}
+            {t('rules.title')}
           {:else if selectedTab === 'ai'}
             {t('settings.ai')}
           {:else if selectedTab === 'settings-sync'}
@@ -3172,6 +3293,114 @@
           {#if syncBusy}<div class="autodiscover-note">{t('settingsSync.working')}</div>{/if}
           {/if}
 
+        {:else if selectedTab === 'rules'}
+          <!-- ── Rules: the owner's mail rules, then the sender rules learned from moves ── -->
+          <section class="settings-section">
+            <h4 class="section-title">{t('rules.mailRules')}</h4>
+            <p class="dav-description">{t('rules.description')}</p>
+            {#if ruleError}<div class="autodiscover-note error">{ruleError}</div>{/if}
+            {#if ruleNote}<div class="autodiscover-note">{ruleNote}</div>{/if}
+            {#if ruleForm}
+              {@const f = ruleForm}
+              <div class="detail-form rule-form">
+                <label class="form-row">
+                  <span class="form-label">{t('rules.name')}</span>
+                  <input autocomplete="off" class="form-input" type="text" bind:value={f.name} />
+                </label>
+                <div class="form-row">
+                  <span class="form-label">{t('rules.account')}</span>
+                  <Select bind:value={f.accountId} ariaLabel={t('rules.account')}
+                    options={[{ value: '', label: t('rules.allAccounts') }, ...accounts.map((a) => ({ value: a.id, label: a.alias || a.email }))]}
+                    onchange={() => { f.targetFolder = ''; }} />
+                </div>
+                <label class="form-row">
+                  <span class="form-label">{t('rules.fromContains')}</span>
+                  <input autocomplete="off" class="form-input" type="text" bind:value={f.fromContains} />
+                </label>
+                <label class="form-row">
+                  <span class="form-label">{t('rules.toContains')}</span>
+                  <input autocomplete="off" class="form-input" type="text" bind:value={f.toContains} />
+                </label>
+                <label class="form-row">
+                  <span class="form-label">{t('rules.subjectContains')}</span>
+                  <input autocomplete="off" class="form-input" type="text" bind:value={f.subjectContains} />
+                </label>
+                {#if rulesAiAvailable}
+                  <label class="form-row">
+                    <span class="form-label"><span class="ai-mark">AI</span> {t('rules.plainWords')}</span>
+                    <input autocomplete="off" class="form-input" type="text" bind:value={f.aiCriterion} placeholder={t('rules.plainWordsPlaceholder')} />
+                  </label>
+                  {#if f.aiCriterion.trim()}
+                    <p class="dav-description"><strong>{t('settings.aiPrivacyLabel')}</strong> {t('rules.aiStatement')}</p>
+                  {/if}
+                {/if}
+                <div class="form-row">
+                  <span class="form-label">{t('rules.action')}</span>
+                  <Select bind:value={f.action} ariaLabel={t('rules.action')}
+                    options={[{ value: 'move', label: t('rules.actionMove') }, { value: 'delete', label: t('rules.actionDelete') }, { value: 'junk', label: t('rules.actionJunk') }]} />
+                </div>
+                {#if f.action === 'move'}
+                  <div class="form-row">
+                    <span class="form-label">{t('rules.folder')}</span>
+                    {#if f.accountId}
+                      <Select bind:value={f.targetFolder} ariaLabel={t('rules.folder')} placeholder={t('rules.chooseFolder')} options={ruleFolderOptions} />
+                    {:else}
+                      <p class="dav-description">{t('rules.moveNeedsAccount')}</p>
+                    {/if}
+                  </div>
+                {/if}
+                <label class="form-row toggle-row">
+                  <input type="checkbox" bind:checked={f.markRead} />
+                  <span class="form-label toggle-label">{t('rules.markRead')}</span>
+                </label>
+                <div class="form-actions">
+                  <button class="btn btn-secondary btn-sm" onclick={() => { ruleForm = null; ruleError = ''; }}>{t('common.cancel')}</button>
+                  <button class="btn btn-primary btn-sm" onclick={submitRule}>{t('common.save')}</button>
+                </div>
+              </div>
+            {:else}
+              <div class="form-actions" style="justify-content:flex-start">
+                <button class="btn btn-secondary btn-sm" onclick={() => editRule(null)}>{t('rules.newRule')}</button>
+              </div>
+            {/if}
+            {#if mailRules.length === 0}
+              <p class="dav-description">{t('rules.none')}</p>
+            {:else}
+              {#each mailRules as r, i (r.id)}
+                <div class="ai-recent-row rule-row" class:rule-off={!r.enabled}>
+                  <button type="button" class="toggle-switch" class:on={r.enabled} aria-pressed={r.enabled} aria-label={t('rules.enabled')} onclick={() => toggleRule(r)}>
+                    <span class="toggle-knob"></span>
+                  </button>
+                  <span class="ai-recent-sender">{#if r.aiCriterion}<span class="ai-mark" data-tooltip={t('rules.aiMarkTooltip')}>AI</span> {/if}{r.name || ruleSummary(r)}</span>
+                  <span class="ai-recent-subject">{r.name ? ruleSummary(r) : ''}</span>
+                  <span class="ai-recent-source">{accountName(r.accountId)}</span>
+                  <button class="account-reorder-btn" disabled={i === 0} onclick={() => moveRule(i, -1)} aria-label={t('settings.moveUp')} data-tooltip={t('settings.moveUp')}>↑</button>
+                  <button class="account-reorder-btn" disabled={i === mailRules.length - 1} onclick={() => moveRule(i, 1)} aria-label={t('settings.moveDown')} data-tooltip={t('settings.moveDown')}>↓</button>
+                  <button class="btn btn-secondary btn-sm" disabled={!!r.aiCriterion} data-tooltip={r.aiCriterion ? t('rules.runNowAi') : t('rules.runNowTooltip')} onclick={() => runRuleNow(r)}>{t('rules.runNow')}</button>
+                  <button class="btn btn-secondary btn-sm" onclick={() => editRule(r)}>{t('rules.edit')}</button>
+                  <button class="btn btn-secondary btn-sm" onclick={() => dropMailRule(r)}>{t('common.remove')}</button>
+                </div>
+              {/each}
+            {/if}
+          </section>
+
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.senderRules')}</h4>
+            <p class="dav-description">{t('rules.senderRulesDesc')}</p>
+            {#if senderRules.length === 0}
+              <p class="dav-description">{t('settings.senderRulesNone')}</p>
+            {:else}
+              {#each senderRules as r (r.id)}
+                <div class="ai-recent-row">
+                  <span class="ai-recent-sender">{r.sender}</span>
+                  <span class="ai-recent-subject">{ruleText(r)}</span>
+                  <span class="ai-recent-source">{r.accountEmail}</span>
+                  <button class="btn btn-secondary btn-sm" onclick={() => dropSenderRule(r.id)}>{t('common.remove')}</button>
+                </div>
+              {/each}
+            {/if}
+          </section>
+
         {:else if selectedTab === 'ai'}
           <!-- ── AI / Agent ── -->
           <section class="settings-section">
@@ -3369,22 +3598,6 @@
                   </div>
                 {/each}
               </div>
-            {/if}
-          </section>
-
-          <section class="settings-section">
-            <h4 class="section-title">{t('settings.senderRules')}</h4>
-            {#if senderRules.length === 0}
-              <p class="dav-description">{t('settings.senderRulesNone')}</p>
-            {:else}
-              {#each senderRules as r (r.id)}
-                <div class="ai-recent-row">
-                  <span class="ai-recent-sender">{r.sender}</span>
-                  <span class="ai-recent-subject">{ruleText(r)}</span>
-                  <span class="ai-recent-source">{r.accountEmail}</span>
-                  <button class="btn btn-secondary btn-sm" onclick={() => dropSenderRule(r.id)}>{t('common.remove')}</button>
-                </div>
-              {/each}
             {/if}
           </section>
 
@@ -4976,6 +5189,18 @@
   .ai-recent {
     max-height: 320px;
     overflow-y: auto;
+  }
+  .rule-form { margin-bottom: 12px; }
+  .rule-row.rule-off { opacity: 0.6; }
+  .ai-mark {
+    display: inline-block;
+    padding: 0 4px;
+    border-radius: 3px;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 14px;
+    color: var(--accent-text);
+    border: 1px solid currentColor;
   }
   .ai-recent-row {
     display: flex;

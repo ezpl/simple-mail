@@ -496,6 +496,7 @@
         <span class="cell-l2 email-preview">{email.preview}</span>
         <span class="cell-r2">
           {#if email.folder !== currentFolder}<span class="folder-chip">{folderLabel(email.folder)}</span>{/if}
+          {#if email.autoMoved?.startsWith('ai')}<span class="ai-mark" data-tooltip={t(email.autoMoved === 'ai_code' ? 'codeExpiry.movedTooltip' : 'rules.movedByAiRule')}>AI</span>{:else if email.autoMoved === 'rule'}<span class="rule-mark" data-tooltip={t('rules.movedByRule')} aria-label={t('rules.movedByRule')}>↳</span>{/if}
           <span class="email-date">{formatDate(email.date, clockNow())}</span>
         </span>
       </div>
@@ -631,6 +632,7 @@
               {#if unreadInThread > 0}<span class="thread-unread" data-tooltip={t('messageList.unreadInConversation', { count: unreadInThread })}>{unreadInThread}</span>{/if}
             {/if}
             {#if accts.length}<span class="account-name">{accts.map((a) => a.name).join(', ')}</span>{/if}
+            {#if email.autoMoved?.startsWith('ai')}<span class="ai-mark" data-tooltip={t(email.autoMoved === 'ai_code' ? 'codeExpiry.movedTooltip' : 'rules.movedByAiRule')}>AI</span>{:else if email.autoMoved === 'rule'}<span class="rule-mark" data-tooltip={t('rules.movedByRule')} aria-label={t('rules.movedByRule')}>↳</span>{/if}
             <span class="email-date">{formatDate(email.date, clockNow())}</span>
             </span>
             {#if !isThread}<span class="cell-l3 email-preview">{email.preview}</span>{/if}
@@ -652,6 +654,18 @@
 </section>
 
 <style>
+  .ai-mark {
+    display: inline-block;
+    margin-right: 4px;
+    padding: 0 3px;
+    border-radius: 3px;
+    font-size: 9px;
+    font-weight: 600;
+    line-height: 12px;
+    color: var(--accent-text);
+    border: 1px solid currentColor;
+  }
+  .rule-mark { margin-right: 4px; color: var(--text-tertiary); font-size: 11px; }
   .message-list {
     width: 30%;
     height: 100%;

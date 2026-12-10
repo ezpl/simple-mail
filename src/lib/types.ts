@@ -128,6 +128,8 @@ export interface Email {
   aiVerdict?: AiVerdict;
   /** The sender's rule, when one exists: priority 'priority' | 'regular' | '', junk 'junk' | 'not_junk' | ''. */
   senderRule?: { priority: string; junk: string };
+  /** Moved here automatically: 'rule', 'ai_rule' (a rule in plain words) or 'ai_code' (an expired one-time code). */
+  autoMoved?: string;
   /** True while the email is being sent in the background (hidden from the drafts list). */
   isSending?: boolean;
   /** User-visible labels (currently Gmail X-GM-LABELS sans internal markers). */

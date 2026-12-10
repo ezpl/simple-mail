@@ -39,6 +39,7 @@ mod settings_sync_local;
 mod tasks;
 mod star_reminders;
 mod sorting;
+mod mail_rules;
 
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -263,6 +264,9 @@ pub struct Email {
     /// The sender's rule, if one exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_rule: Option<sorting::RuleValues>,
+    /// Moved here automatically: 'rule', 'ai_rule' (a rule in plain words) or 'ai_code' (an expired one-time code).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub auto_moved: String,
     /// Reactions received on this message; the reaction mails themselves are not listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reactions: Vec<Reaction>,
@@ -1835,6 +1839,84 @@ fn remove_sender_rule(state: tauri::State<'_, AppState>, id: String) -> Result<(
     sorting::remove_rule(&conn, &id).map_err(|e| e.to_string())
 }
 
+// ── Mail rules ──────────────────────────────────────────
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MailRulesView {
+    rules: Vec<mail_rules::MailRule>,
+    /// AI is configured and on: rules in plain words and suggestions are offered.
+    ai_available: bool,
+}
+
+#[tauri::command]
+fn list_mail_rules(state: tauri::State<'_, AppState>) -> Result<MailRulesView, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let cfg = ai_config::load_ai_config(&conn).map_err(|e| e.to_string())?;
+    Ok(MailRulesView { rules: mail_rules::list(&conn).map_err(|e| e.to_string())?, ai_available: mail_rules::ai_available(&cfg) })
+}
+
+#[tauri::command]
+fn save_mail_rule(state: tauri::State<'_, AppState>, rule: mail_rules::MailRule) -> Result<String, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    mail_rules::save(&conn, &rule)
+}
+
+#[tauri::command]
+fn remove_mail_rule(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    mail_rules::remove(&conn, &id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn reorder_mail_rules(state: tauri::State<'_, AppState>, ids: Vec<String>) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    mail_rules::reorder(&conn, &ids).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_mail_rule_enabled(state: tauri::State<'_, AppState>, id: String, enabled: bool) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    mail_rules::set_enabled(&conn, &id, enabled).map_err(|e| e.to_string())
+}
+
+fn all_account_ids(conn: &Connection) -> Result<Vec<String>, String> {
+    let mut stmt = conn.prepare("SELECT id FROM accounts").map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
+}
+
+/// How many Inbox messages a saved rule would move now. Nothing moves.
+#[tauri::command]
+fn preview_mail_rule(state: tauri::State<'_, AppState>, id: String) -> Result<usize, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let rule = mail_rules::list(&conn).map_err(|e| e.to_string())?.into_iter().find(|r| r.id == id).ok_or("rule not found")?;
+    Ok(mail_rules::preview(&conn, &rule, &all_account_ids(&conn)?)?.len())
+}
+
+/// Run a saved rule on the Inbox now. Returns how many messages moved.
+#[tauri::command]
+async fn run_mail_rule(app: tauri::AppHandle, state: tauri::State<'_, AppState>, id: String) -> Result<usize, String> {
+    let accounts = all_account_ids(&*state.db.lock().map_err(|e| e.to_string())?)?;
+    mail_rules::run_now(&state.db, &app, &id, &accounts).await
+}
+
+/// A rule to suggest after repeated hand moves, when AI is configured.
+#[tauri::command]
+fn mail_rule_suggestion(state: tauri::State<'_, AppState>, account_id: String) -> Result<Option<mail_rules::Suggestion>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    if !mail_rules::ai_available(&ai_config::load_ai_config(&conn).map_err(|e| e.to_string())?) {
+        return Ok(None);
+    }
+    mail_rules::suggestion(&conn, &account_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn dismiss_mail_rule_suggestion(state: tauri::State<'_, AppState>, account_id: String, sender: String, folder: String) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    mail_rules::dismiss(&conn, &account_id, &sender, &folder).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn ai_overview(state: tauri::State<'_, AppState>) -> Result<sorting::AiOverview, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
@@ -2494,6 +2576,12 @@ async fn sync_mail(
         let app_for_ai = app.clone();
         let acct = event_account_id.clone();
         tauri::async_runtime::spawn(async move {
+            // The owner's mail rules first; what they move is out of the Inbox before AI sorting looks.
+            match mail_rules::run_on_new_mail(&db, &app_for_ai, &acct).await {
+                Ok(n) if n > 0 => log::info!("mail rules [{}]: moved {} message(s)", acct, n),
+                Ok(_) => {}
+                Err(e) => log::error!("mail rules [{}] failed: {}", acct, e),
+            }
             match ai_service::classify_new_mail(&db, &app_for_ai, &acct).await {
                 Ok(n) if n > 0 => log::info!("ai classify [{}]: applied {} verdict(s)", acct, n),
                 Ok(_) => {}
@@ -2996,6 +3084,8 @@ fn delete_draft(
 /// Move many messages to a folder in one IMAP command per source folder. An error means the server refused.
 #[tauri::command]
 async fn move_emails(state: tauri::State<'_, AppState>, account_id: String, email_ids: Vec<String>, target_folder: String) -> Result<(), String> {
+    // A hand move: counted towards a rule suggestion.
+    mail_rules::record_hand_moves(&*state.db.lock().map_err(|e| e.to_string())?, &account_id, &email_ids, &target_folder);
     mail_service::move_emails(&state.db, &account_id, &email_ids, &target_folder).await
 }
 
@@ -7101,6 +7191,7 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
     let reply_verdicts = query_reply_verdicts_for(conn, &in_view, params.as_slice());
     let mut sorting_by_email = query_sorting_for(conn, &in_view, params.as_slice());
     let sender_rules = sorting::rules_for_login(conn, login_id).unwrap_or_default();
+    let mut auto_moved = mail_rules::moved_marks(conn, &in_view, params.as_slice());
 
     // `body` is read to derive `search_text` and is not sent. The frontend only
     // ever used it at load time as the raw material for exactly this text, and
@@ -7139,6 +7230,7 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
         let search_text = search_text::build(&body);
         let mentions = mentions::mentioned(&body);
         let (focus_source, ai_verdict) = sorting_by_email.remove(&id).unwrap_or_default();
+        let auto_moved = auto_moved.remove(&id).unwrap_or_default();
         let sender_rule = sender_rules.get(&fe.to_lowercase()).cloned();
         let no_reply = reply_verdicts
             .get(&id)
@@ -7179,6 +7271,7 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
             focus_source,
             ai_verdict,
             sender_rule,
+            auto_moved,
             reactions: Vec::new(),
         }
     })
@@ -8396,6 +8489,7 @@ pub fn run() {
             settings_sync_local::init_tables(&conn).expect("failed to initialize settings sync tables");
             tasks::init_tables(&conn).expect("failed to initialize task tables");
             star_reminders::init_tables(&conn).expect("failed to initialize star reminder table");
+            mail_rules::init_tables(&conn).expect("failed to initialize mail rule tables");
 
             // Only seed mock data in debug builds (tauri dev).
             // Release builds (tauri build) start with an empty database.
@@ -8465,6 +8559,15 @@ pub fn run() {
             undo_sender_choice,
             list_sender_rules,
             remove_sender_rule,
+            list_mail_rules,
+            save_mail_rule,
+            remove_mail_rule,
+            reorder_mail_rules,
+            set_mail_rule_enabled,
+            preview_mail_rule,
+            run_mail_rule,
+            mail_rule_suggestion,
+            dismiss_mail_rule_suggestion,
             ai_overview,
             delete_email,
             empty_folder,

@@ -183,6 +183,7 @@
   } from '$lib/stores/settingsStore.svelte';
   import { getStorageInfo, getDavServerStatus, listDavUsers, getAccountOfflineDownload, googleSignIn, GOOGLE_TOKEN_PREFIX } from '$lib/data/dataService';
   import type { StorageInfo } from '$lib/data/dataService';
+  import { mailRuleSuggestion, dismissMailRuleSuggestion, type MailRule, type MailRuleSuggestion } from '$lib/data/dataService';
   import { onMount, onDestroy, untrack } from 'svelte';
   import { requestNotificationPermission, rebuildAlertQueue, clearAlertQueue } from '$lib/eventAlerts';
   import { networkActivity, installActivityConsole } from '$lib/networkActivity.svelte';
@@ -1255,6 +1256,7 @@
         // filters stale echoes; we apply the new values to the relevant emails array.
         subscribeFlagEvents(applyFlagEcho).then((unlisten) => { unlistenFlagEvents = unlisten; });
         subscribeFolderEvents(applyFolderEcho).then((unlisten) => { unlistenFolderEvents = unlisten; });
+        listen<{ emailId: string; by: string }>('mail:email-auto-moved', (ev) => applyAutoMovedEcho(ev.payload));
         subscribeRemovedEvents(applyRemovedEcho).then((unlisten) => { unlistenRemovedEvents = unlisten; });
         subscribeBodyFetched(applyBodyEcho).then((unlisten) => { unlistenBodyFetched = unlisten; });
         subscribePreviewsFetched(applyPreviewsEcho).then((unlisten) => { unlistenPreviewsFetched = unlisten; });
@@ -1411,6 +1413,28 @@
 
   // The account Settings opens on, set by "Manage account".
   let settingsAccountId = $state<string | null>(null);
+  // "Create rule" opens Settings on Rules with the form filled in.
+  let settingsTab = $state<'general' | 'rules'>('general');
+  let settingsRuleDraft = $state<Partial<MailRule> | null>(null);
+  function openCreateRule(draft: Partial<MailRule>) {
+    settingsRuleDraft = draft;
+    settingsTab = 'rules';
+    showSettings = true;
+  }
+  /** After repeated hand moves of one sender to one folder, with AI configured: offer a rule, never make one. */
+  let ruleSuggestion = $state<MailRuleSuggestion | null>(null);
+  async function checkRuleSuggestion(accountId: string) {
+    try { ruleSuggestion = await mailRuleSuggestion(accountId); } catch { /* a suggestion is optional */ }
+  }
+  function acceptRuleSuggestion(s: MailRuleSuggestion) {
+    ruleSuggestion = null;
+    void dismissMailRuleSuggestion(s).catch(() => {});
+    openCreateRule({ accountId: s.accountId, fromContains: s.sender, action: 'move', targetFolder: s.folder });
+  }
+  function dismissRuleSuggestion(s: MailRuleSuggestion) {
+    ruleSuggestion = null;
+    void dismissMailRuleSuggestion(s).catch(() => {});
+  }
   function manageAccount(id: string) {
     settingsAccountId = id;
     showSettings = true;
@@ -3317,7 +3341,7 @@
       [...new Set(list.map(folderFor))].map((folder) => ({ accountId, folder, list: list.filter((e) => folderFor(e) === folder) })));
     targets.forEach((e) => patchEmail(e.id, { folder: folderFor(e) }));
     lastMailOp = Promise.all(moves.map(({ accountId, folder, list }) =>
-      moveEmails(accountId, list.map((e) => e.id), folder).catch((err) => {
+      moveEmails(accountId, list.map((e) => e.id), folder).then(() => checkRuleSuggestion(accountId)).catch((err) => {
         list.forEach((e) => patchEmail(e.id, { folder: e.folder }));
         syncErrors = [t('messageList.changeFailed', { error: String(err) })];
       })));
@@ -3501,6 +3525,11 @@
       }
     };
     patchEmailEverywhere(ev.emailId, patch);
+  }
+
+  /** A rule or the AI moved a message: the row carries the mark. */
+  function applyAutoMovedEcho(ev: { emailId: string; by: string }) {
+    patchEmailEverywhere(ev.emailId, (e) => ({ ...e, autoMoved: ev.by }));
   }
 
   function applyFolderEcho(ev: EmailFolderChangedEvent) {
@@ -4265,6 +4294,8 @@
 
     showSettings = false;
     settingsAccountId = null;
+    settingsTab = 'general';
+    settingsRuleDraft = null;
   }
 
   function handleChangeTheme(newTheme: Theme) {
@@ -4903,6 +4934,13 @@
               </button>
             {/if}
           {/if}
+          {#if selectedEmail && !['drafts', 'outbox', 'sent'].includes(selectedEmail.folder)}
+            {@const target = selectedEmail}
+            <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = false)}
+              onclick={() => { rowMenu = null; openCreateRule({ accountId: ownerOf(target.id) || activeAccountId, fromContains: target.from.email, action: 'move' }); }}>
+              <span>{t('rules.createRule')}…</span>
+            </button>
+          {/if}
           <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = true)} onclick={() => rowMenu && (rowMenu.open = true)}>
             <span>{t('folders.moveTo')}</span><span class="row-menu-shortcut">Ctrl+Shift+M ›</span>
           </button>
@@ -5194,7 +5232,8 @@
     {accounts}
     locale={locale()}
     languageNames={LANGUAGE_NAMES}
-    initialTab={requireAccountSetup ? 'accounts' : 'general'}
+    initialTab={requireAccountSetup ? 'accounts' : settingsTab}
+    ruleDraft={settingsRuleDraft}
     requireAccount={requireAccountSetup}
     initialAccountId={settingsAccountId}
     {storageInfo}
@@ -5282,6 +5321,14 @@
 
 <!-- Under the message list: what is being fetched or sent, quietly, and an error that needs action. -->
 {#snippet listFooter()}
+  {#if ruleSuggestion && ruleSuggestion.accountId === activeAccountId}
+    {@const s = ruleSuggestion}
+    <div class="rule-suggestion" role="status">
+      <span><span class="ai-mark">AI</span> {t('rules.suggestion', { sender: s.sender, folder: folderTitle(activeFolders, s.folder) })}</span>
+      <button class="sync-error-dismiss" onclick={() => acceptRuleSuggestion(s)}>{t('rules.createRule')}</button>
+      <button class="sync-error-dismiss" onclick={() => dismissRuleSuggestion(s)}>{t('rules.suggestionDismiss')}</button>
+    </div>
+  {/if}
   {#if listActivity.length > 0}
     <div class="list-activity" role="status" aria-live="polite">
       {#each listActivity as line (line)}<div class="list-activity-line">{line}</div>{/each}
@@ -5678,6 +5725,27 @@
     background: var(--bg-hover);
   }
 
+  .rule-suggestion {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-top: 1px solid var(--border-light);
+    font-size: 12px;
+  }
+  .rule-suggestion .sync-error-dismiss { margin-left: 0; border-color: var(--border); color: var(--text-primary); }
+  .ai-mark {
+    display: inline-block;
+    padding: 0 4px;
+    border-radius: 3px;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 14px;
+    color: var(--accent-text);
+    border: 1px solid currentColor;
+  }
   .list-activity {
     flex: none;
     padding: 4px 12px;

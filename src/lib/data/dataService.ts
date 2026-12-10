@@ -903,3 +903,46 @@ export async function setReadMany(accountId: string, emailIds: string[], read: b
   if (!isTauri() || !inv) return;
   await inv('set_read_many', { accountId, emailIds, read });
 }
+
+// ── Mail rules ──────────────────────────────────────────
+
+export interface MailRule {
+  id: string;
+  position: number;
+  enabled: boolean;
+  /** An account id; '' for every account. */
+  accountId: string;
+  name: string;
+  fromContains: string;
+  toContains: string;
+  subjectContains: string;
+  /** A criterion in plain words, judged by the AI service; '' for none. */
+  aiCriterion: string;
+  action: 'move' | 'delete' | 'junk';
+  targetFolder: string;
+  markRead: boolean;
+}
+
+export interface MailRuleSuggestion { accountId: string; sender: string; folder: string }
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const inv = await getInvoke();
+  return (await inv(cmd, args)) as T;
+}
+
+export async function listMailRules(): Promise<{ rules: MailRule[]; aiAvailable: boolean }> {
+  if (!isTauri()) return { rules: [], aiAvailable: false };
+  return call('list_mail_rules');
+}
+export const saveMailRule = (rule: MailRule) => call<string>('save_mail_rule', { rule });
+export const removeMailRule = (id: string) => call<void>('remove_mail_rule', { id });
+export const reorderMailRules = (ids: string[]) => call<void>('reorder_mail_rules', { ids });
+export const setMailRuleEnabled = (id: string, enabled: boolean) => call<void>('set_mail_rule_enabled', { id, enabled });
+/** How many Inbox messages the rule would move now; nothing moves. */
+export const previewMailRule = (id: string) => call<number>('preview_mail_rule', { id });
+export const runMailRule = (id: string) => call<number>('run_mail_rule', { id });
+export async function mailRuleSuggestion(accountId: string): Promise<MailRuleSuggestion | null> {
+  if (!isTauri()) return null;
+  return call('mail_rule_suggestion', { accountId });
+}
+export const dismissMailRuleSuggestion = (s: MailRuleSuggestion) => call<void>('dismiss_mail_rule_suggestion', { ...s });

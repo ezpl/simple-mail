@@ -122,6 +122,22 @@ pub fn emit_email_folder_changed(
     }
 }
 
+/// A rule or the AI moved an email; `by` is 'rule', 'ai_rule' or 'ai_code'. The folder change has its own event.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailAutoMovedEvent {
+    pub account_id: String,
+    pub email_id: String,
+    pub by: String,
+}
+
+pub fn emit_email_auto_moved(app: &AppHandle, account_id: &str, email_id: &str, by: &str) {
+    let payload = EmailAutoMovedEvent { account_id: account_id.to_string(), email_id: email_id.to_string(), by: by.to_string() };
+    if let Err(e) = app.emit("mail:email-auto-moved", payload) {
+        log::error!("Failed to emit mail:email-auto-moved: {}", e);
+    }
+}
+
 /// One or more emails were permanently removed from the local DB (and
 /// IMAP, on success). `empty_folder` and a permanent `delete_email`
 /// both emit this. `email_ids` is empty only if the operation found
