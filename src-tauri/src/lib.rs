@@ -3249,53 +3249,11 @@ async fn fetch_email_body(
     let mut db_wait_ms = 0u128;
     let mut from_server = false;
     let result: Result<serde_json::Value, String> = async {
-    // First check if body is already cached
     {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         db_wait_ms = started.elapsed().as_millis();
-        let cached: Option<String> = conn
-            .query_row(
-                "SELECT body FROM emails WHERE id = ?1 AND body != ''",
-                rusqlite::params![email_id],
-                |row| row.get(0),
-            )
-            .ok();
-        if let Some(body) = cached {
-            if !body.is_empty() {
-                let (preview, auth_results, has_attach): (String, String, bool) = conn
-                    .query_row(
-                        "SELECT preview, COALESCE(auth_results, ''), has_attachment FROM emails WHERE id = ?1",
-                        rusqlite::params![email_id],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i32>(2)? != 0)),
-                    )
-                    .unwrap_or_default();
-                let attachments: Vec<serde_json::Value> = {
-                    let mut stmt = conn.prepare(
-                        "SELECT idx, filename, mime_type, size FROM email_attachments WHERE email_id = ?1 ORDER BY idx"
-                    ).unwrap();
-                    stmt.query_map(rusqlite::params![email_id], |row| {
-                        Ok(serde_json::json!({
-                            "index": row.get::<_, i64>(0)?,
-                            "filename": row.get::<_, String>(1)?,
-                            "mimeType": row.get::<_, String>(2)?,
-                            "size": row.get::<_, i64>(3)?
-                        }))
-                    }).unwrap().filter_map(|r| r.ok()).collect()
-                };
-                // If has_attachment is set but email_attachments was never populated
-                // (email synced before attachment extraction was added), fall through
-                // to the IMAP fetch path so metadata gets extracted and stored.
-                if has_attach && attachments.is_empty() {
-                    // fall through
-                } else {
-                    return Ok(serde_json::json!({
-                        "body": body,
-                        "preview": imap_client::display_preview(preview),
-                        "authResults": auth_results,
-                        "attachments": attachments
-                    }));
-                }
-            }
+        if let Some(stored) = stored_body(&conn, &email_id) {
+            return Ok(stored);
         }
     }
 
@@ -3338,39 +3296,8 @@ async fn fetch_email_body(
             format!("Body fetch failed: {:#}", e)
         })?;
 
-    // Cache body, preview, auth results, attachment flag, and per-attachment metadata
-    {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        conn.execute(
-            "UPDATE emails SET body = ?2, preview = ?3, auth_results = ?4, has_attachment = ?5 WHERE id = ?1",
-            rusqlite::params![email_id, body, preview, auth_results, has_attachment as i32],
-        ).ok();
-        // Replace attachment rows for this email
-        conn.execute("DELETE FROM email_attachments WHERE email_id = ?1", rusqlite::params![email_id]).ok();
-        for (idx, meta) in attachment_meta.iter().enumerate() {
-            conn.execute(
-                "INSERT INTO email_attachments (email_id, idx, filename, mime_type, size) VALUES (?1,?2,?3,?4,?5)",
-                rusqlite::params![email_id, idx as i64, meta.filename, meta.mime_type, meta.size as i64],
-            ).ok();
-        }
-    }
-
-    let attachments: Vec<serde_json::Value> = attachment_meta.iter().enumerate().map(|(idx, m)| {
-        serde_json::json!({
-            "index": idx,
-            "filename": m.filename,
-            "mimeType": m.mime_type,
-            "size": m.size
-        })
-    }).collect();
-
-    Ok(serde_json::json!({
-        "body": body,
-        "preview": preview,
-        "authResults": auth_results,
-        "hasAttachment": has_attachment,
-        "attachments": attachments
-    }))
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    Ok(store_body(&conn, &email_id, body, preview, auth_results, has_attachment, &attachment_meta))
     }.await;
     log::info!(
         "message open: {} ms in total, {} ms waiting for the local store, {}",
@@ -3397,6 +3324,157 @@ async fn fetch_email_body(
         events::emit_email_body_fetched(&app, payload);
     }
     result
+}
+
+/// A body already stored on this PC, shaped as `fetch_email_body` returns it. None when absent, or
+/// when its attachment list was never stored (mail synced before attachments were read).
+fn stored_body(conn: &rusqlite::Connection, email_id: &str) -> Option<serde_json::Value> {
+    let (body, preview, auth_results, has_attach): (String, String, String, bool) = conn
+        .query_row(
+            "SELECT body, preview, COALESCE(auth_results, ''), has_attachment FROM emails WHERE id = ?1 AND body != ''",
+            rusqlite::params![email_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, i32>(3)? != 0)),
+        )
+        .ok()?;
+    let attachments: Vec<serde_json::Value> = conn
+        .prepare("SELECT idx, filename, mime_type, size FROM email_attachments WHERE email_id = ?1 ORDER BY idx")
+        .and_then(|mut stmt| {
+            stmt.query_map(rusqlite::params![email_id], |row| {
+                Ok(serde_json::json!({
+                    "index": row.get::<_, i64>(0)?,
+                    "filename": row.get::<_, String>(1)?,
+                    "mimeType": row.get::<_, String>(2)?,
+                    "size": row.get::<_, i64>(3)?
+                }))
+            })
+            .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        })
+        .unwrap_or_default();
+    if has_attach && attachments.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({
+        "body": body,
+        "preview": imap_client::display_preview(preview),
+        "authResults": auth_results,
+        "attachments": attachments
+    }))
+}
+
+/// Store a body fetched from the server with its preview, authentication results and attachment
+/// list, and return it shaped as `fetch_email_body` returns it.
+fn store_body(
+    conn: &rusqlite::Connection,
+    email_id: &str,
+    body: String,
+    preview: String,
+    auth_results: String,
+    has_attachment: bool,
+    attachment_meta: &[imap_client::AttachmentMeta],
+) -> serde_json::Value {
+    conn.execute(
+        "UPDATE emails SET body = ?2, preview = ?3, auth_results = ?4, has_attachment = ?5 WHERE id = ?1",
+        rusqlite::params![email_id, body, preview, auth_results, has_attachment as i32],
+    ).ok();
+    conn.execute("DELETE FROM email_attachments WHERE email_id = ?1", rusqlite::params![email_id]).ok();
+    for (idx, meta) in attachment_meta.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO email_attachments (email_id, idx, filename, mime_type, size) VALUES (?1,?2,?3,?4,?5)",
+            rusqlite::params![email_id, idx as i64, meta.filename, meta.mime_type, meta.size as i64],
+        ).ok();
+    }
+    let attachments: Vec<serde_json::Value> = attachment_meta.iter().enumerate().map(|(idx, m)| {
+        serde_json::json!({ "index": idx, "filename": m.filename, "mimeType": m.mime_type, "size": m.size })
+    }).collect();
+    serde_json::json!({
+        "body": body,
+        "preview": preview,
+        "authResults": auth_results,
+        "hasAttachment": has_attachment,
+        "attachments": attachments
+    })
+}
+
+/// The bodies of a conversation's messages in one call: those stored on this PC at once, the rest
+/// with one FETCH per folder on one connection each, stored for the next open. Answers with every
+/// body it has, each with its `emailId`; a message that could not be fetched is left out.
+#[tauri::command]
+async fn fetch_email_bodies(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    email_ids: Vec<String>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let started = std::time::Instant::now();
+    let mut found: Vec<serde_json::Value> = Vec::new();
+    // Folder → (uid, email id) still to fetch from the server.
+    let mut missing: std::collections::HashMap<String, Vec<(u32, String)>> = std::collections::HashMap::new();
+    let settings = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let login = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
+        for id in &email_ids {
+            if let Some(mut stored) = stored_body(&conn, id) {
+                stored["emailId"] = serde_json::Value::String(id.clone());
+                found.push(stored);
+                continue;
+            }
+            let row: Option<(u32, String)> = conn
+                .query_row(
+                    "SELECT m.uid, m.folder FROM imap_uid_map m JOIN emails e ON e.id = m.email_id
+                     WHERE m.email_id = ?1 AND m.account_id = ?2
+                     ORDER BY m.folder = e.folder DESC LIMIT 1",
+                    rusqlite::params![id, login.as_str()],
+                    |row| Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?)),
+                )
+                .ok();
+            if let Some((uid, folder)) = row {
+                missing.entry(folder).or_default().push((uid, id.clone()));
+            }
+        }
+        if missing.is_empty() {
+            None
+        } else {
+            sync_state::load_mail_settings(&conn, &login).map_err(|e| e.to_string())?
+        }
+    };
+    let stored_count = found.len();
+
+    if let Some(settings) = settings {
+        let fetches = missing.into_iter().map(|(folder, wanted)| {
+            let settings = settings.clone();
+            async move {
+                let uids: Vec<u32> = wanted.iter().map(|(uid, _)| *uid).collect();
+                let host = settings.incoming_server.clone();
+                let got = warm_imap::run(&settings, &folder, "conversation open", move |s, name| {
+                    let uids = uids.clone();
+                    let host = host.clone();
+                    Box::pin(async move { imap_client::fetch_bodies_full_batch(s, &name, &uids, &host).await })
+                })
+                .await;
+                (folder, wanted, got)
+            }
+        });
+        for (folder, wanted, got) in futures::future::join_all(fetches).await {
+            let rows = match got {
+                Ok(rows) => rows,
+                Err(e) => {
+                    log::error!("Conversation bodies not fetched from {}: {:#}", folder, e);
+                    continue;
+                }
+            };
+            let conn = state.db.lock().map_err(|e| e.to_string())?;
+            for (uid, html, preview, auth, has_attach, meta) in rows {
+                let Some((_, id)) = wanted.iter().find(|(u, _)| *u == uid) else { continue };
+                let mut value = store_body(&conn, id, html, preview, auth, has_attach, &meta);
+                value["emailId"] = serde_json::Value::String(id.clone());
+                found.push(value);
+            }
+        }
+    }
+    log::info!(
+        "conversation open: {} of {} bodies in {} ms, {} stored locally",
+        found.len(), email_ids.len(), started.elapsed().as_millis(), stored_count
+    );
+    Ok(found)
 }
 
 // ── Fetch previews around a viewport anchor ─────────────
@@ -8846,6 +8924,7 @@ pub fn run() {
             unsubscribe,
             unsubscribe_target,
             fetch_email_body,
+            fetch_email_bodies,
             fetch_previews_around,
             open_attachment,
             copy_attachment,

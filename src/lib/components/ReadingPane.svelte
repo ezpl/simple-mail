@@ -5,7 +5,7 @@
   import { untrack } from 'svelte';
   import { authVerdict } from '$lib/authVerdict';
   import { attended, READ_DELAY_MS } from '$lib/readDelay';
-  import { SvelteMap } from 'svelte/reactivity';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import type { Email } from '$lib/types';
   import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -84,8 +84,8 @@
     onMarkRead?: (emails: Email[]) => void;
     /** The user's addresses, lowercased: their messages are the sent ones. */
     ownAddresses?: string[];
-    /** A conversation message without its body came into view. */
-    onNeedBody?: (email: Email) => void;
+    /** Conversation messages without their bodies, asked for together when the conversation opens. */
+    onNeedBodies?: (emails: Email[]) => void;
     /** Send the typed text as a reply to the message. */
     onQuickReply?: (email: Email, text: string, options: QuickReplyOptions) => void;
     /** Continue the reply, typed text and files included, in the full composer. */
@@ -125,7 +125,7 @@
     onAiDraft?: (email: Email) => void;
   }
 
-  let { email, onMailto,loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, invitationFor, calendarLine, conversation = [], threadKey = '', newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored, onSetSenderPicture, onReact, onToggleStar, onStarMenu, onReminderDone, aiDraftEnabled = false, aiDraftBusy = false, onAiDraft }: Props = $props();
+  let { email, onMailto,loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, invitationFor, calendarLine, conversation = [], threadKey = '', newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBodies, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored, onSetSenderPicture, onReact, onToggleStar, onStarMenu, onReminderDone, aiDraftEnabled = false, aiDraftBusy = false, onAiDraft }: Props = $props();
 
   const REACTIONS = ['👍', '❤️', '😆', '😮', '😢', '🎉'];
   // The message whose reaction choices are open.
@@ -226,30 +226,15 @@
     shownParts.set(id, { ...s, [part]: !s[part] });
   }
 
-  // Conversation messages render their bodies once near the viewport; bodies not in memory are asked
-  // for only while visible, which keeps the request count bounded by the screen, not the conversation.
-  let visibleIds = $state(new Set<string>());
-  let cardObserver: IntersectionObserver | null = null;
-  let cardObserverRoot: Element | null = null;
-  // Cards actually on screen, with the time each got there: a narrower test than the render margin above.
+  // Cards actually on screen, with the time each got there.
   const onScreen = new Map<string, number>();
   let screenObserver: IntersectionObserver | null = null;
+  let screenObserverRoot: Element | null = null;
   function watchCard(node: HTMLElement, id: string) {
     node.dataset.cardId = id;
     const root = node.closest('.conversation-scroll');
-    if (!cardObserver || cardObserverRoot !== root) {
-      cardObserver?.disconnect();
-      cardObserverRoot = root;
-      cardObserver = new IntersectionObserver((entries) => {
-        const next = new Set(visibleIds);
-        for (const e of entries) {
-          const cardId = (e.target as HTMLElement).dataset.cardId;
-          if (!cardId) continue;
-          if (e.isIntersecting) next.add(cardId);
-          else next.delete(cardId);
-        }
-        visibleIds = next;
-      }, { root, rootMargin: '600px 0px' });
+    if (!screenObserver || screenObserverRoot !== root) {
+      screenObserverRoot = root;
       screenObserver?.disconnect();
       onScreen.clear();
       screenObserver = new IntersectionObserver((entries) => {
@@ -260,14 +245,12 @@
         }
       }, { root, rootMargin: '-48px 0px' });
     }
-    const observer = cardObserver;
     const screen = screenObserver!;
-    observer.observe(node);
     screen.observe(node);
     cardSizes?.observe(node);
-    return { destroy() { observer.unobserve(node); screen.unobserve(node); onScreen.delete(id); cardSizes?.unobserve(node); } };
+    return { destroy() { screen.unobserve(node); onScreen.delete(id); cardSizes?.unobserve(node); } };
   }
-  $effect(() => () => { cardObserver?.disconnect(); screenObserver?.disconnect(); });
+  $effect(() => () => screenObserver?.disconnect());
 
   // A message already seen as read while the conversation is open, then unread again, was marked
   // unread by hand and is left that way.
@@ -291,11 +274,51 @@
     return () => clearInterval(timer);
   });
 
+  // A conversation's bodies are asked for together when it opens, the newest RETAINED first, so
+  // they arrive in one answer; a message joining it later is asked for on its own.
+  const RETAINED = 40;
+  const askedBodies = new Set<string>();
+  let askedKey = '';
   $effect(() => {
     if (!inConversation) return;
-    for (const m of orderedConversation) {
-      if (!m.body && m.id !== email?.id && m.folder !== 'drafts' && visibleIds.has(m.id)) onNeedBody?.(m);
+    const due = thread.slice(-RETAINED).filter((m) => !m.body && m.folder !== 'drafts' && m.id !== email?.id);
+    untrack(() => {
+      if (conversationKey !== askedKey) { askedKey = conversationKey; askedBodies.clear(); }
+      const fresh = due.filter((m) => !askedBodies.has(m.id));
+      for (const m of fresh) askedBodies.add(m.id);
+      if (fresh.length) onNeedBodies?.(fresh);
+    });
+  });
+
+  // The conversation shows once the messages filling the pane from its newest end have their bodies
+  // laid out, so nothing in view moves while it fills; after REVEAL_LIMIT_MS it shows as it is.
+  // Messages further back are not waited for: the webview loads their images only near the view,
+  // and they grow out of sight while the pane holds its newest end.
+  const REVEAL_LIMIT_MS = 3000;
+  const settledFrames = new SvelteSet<string>();
+  let revealedKey = $state('');
+  let revealTimedOutKey = $state('');
+  let revealed = $derived(revealedKey === conversationKey);
+  $effect(() => {
+    const key = conversationKey;
+    if (!inConversation) return;
+    untrack(() => settledFrames.clear());
+    const timer = setTimeout(() => { revealTimedOutKey = key; }, REVEAL_LIMIT_MS);
+    return () => clearTimeout(timer);
+  });
+  $effect(() => {
+    if (!inConversation || revealed || !scrollEl) return;
+    const ready = (m: Email) => m.folder === 'drafts' || (!!m.body && signatureSettled(m.from.email) && settledFrames.has(m.id));
+    let filled = 0;
+    let waiting = false;
+    for (const m of newestFirst ? orderedConversation : [...orderedConversation].reverse()) {
+      if (!ready(m)) { waiting = true; break; }
+      filled += scrollEl.querySelector<HTMLElement>(`[data-card-id="${CSS.escape(m.id)}"]`)?.offsetHeight ?? 0;
+      if (filled >= scrollEl.clientHeight) break;
     }
+    if (waiting && revealTimedOutKey !== conversationKey) return;
+    const key = conversationKey;
+    requestAnimationFrame(() => { showNewest(); revealedKey = key; });
   });
 
   // A conversation opens, and its order turns, with the newest message in full view beside the reply
@@ -347,11 +370,6 @@
   });
   let replyTarget = $derived(thread.length ? thread[thread.length - 1] : null);
   let replyFrom = $derived(sendAccounts.find((a) => a.id === replyAccountId) ?? sendAccounts[0] ?? null);
-  // The newest message's body is quoted in the reply, so it is fetched even when out of view.
-  $effect(() => {
-    const target = replyTarget;
-    if (inConversation && target && !target.body && target.folder !== 'drafts' && target.id !== email?.id) untrack(() => onNeedBody?.(target));
-  });
   // A sender flagged no-reply is not answered from here, as the command bar's Reply.
   let replyBlocked = $derived(!!replyTarget?.noReply);
   let canQuickReply = $derived(!!replyTarget && !!replyFrom && !replyBlocked && (!!replyText.trim() || (replyFormatted && /<img\b/i.test(replyHtml)))
@@ -1272,7 +1290,7 @@
           </article>
         {/each}
       {/snippet}
-      <div class="conversation-scroll" bind:this={scrollEl} onscroll={trackNewest} tabindex="-1" role="feed" aria-label={t('readingPane.conversation')}>
+      <div class="conversation-scroll" style:visibility={revealed ? null : 'hidden'} bind:this={scrollEl} onscroll={trackNewest} tabindex="-1" role="feed" aria-label={t('readingPane.conversation')}>
         {#if newestFirst}{@render pendingBubbles()}{/if}
         {#each orderedConversation as m (m.id)}
           {@const own = isOwn(m)}
@@ -1324,6 +1342,7 @@
                   onFocus={() => onFocus?.()}
                   onHoverLink={(href) => (hoveredLink = href)}
                   {onMailto}
+                  onSettled={() => settledFrames.add(m.id)}
                 />
               </div>
               {#if open}<div class="print-body">{@html printBody(m.body)}</div>{/if}

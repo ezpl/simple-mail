@@ -104,6 +104,7 @@
     fireSaveDraft,
     fireDeleteDraft,
     fireFetchEmailBody,
+    fetchEmailBodies,
     fireFetchPreviewsAround,
     subscribeFlagEvents,
     subscribeFolderEvents,
@@ -2352,9 +2353,17 @@
    *  the message. Retaining it evicts the least-recently-viewed body, whose
    *  `searchText` stays behind so search coverage is unaffected. */
   function applyBodyEcho(ev: EmailBodyFetchedEvent) {
-    const evicted = new Set(retainBody(ev.emailId));
+    applyBodies(ev.accountId, [ev]);
+  }
+
+  /** Bodies of one account's messages, written in one pass so a conversation updates once. */
+  function applyBodies(accountId: string, evs: Omit<EmailBodyFetchedEvent, 'accountId' | 'seq'>[]) {
+    if (!evs.length) return;
+    const byId = new Map(evs.map((ev) => [ev.emailId, ev]));
+    const evicted = new Set(evs.flatMap((ev) => retainBody(ev.emailId)));
     const patch = (e: Email): Email => {
-      if (e.id === ev.emailId) {
+      const ev = byId.get(e.id);
+      if (ev) {
         return {
           ...e,
           body: ev.body,
@@ -2369,24 +2378,34 @@
       if (e.body && evicted.has(e.id)) return { ...e, body: '' };
       return e;
     };
-    if (ev.accountId === activeAccountId) {
+    if (accountId === activeAccountId) {
       emails = emails.map(patch);
     } else {
       accounts = accounts.map((a) =>
-        a.id === ev.accountId ? { ...a, emails: a.emails.map(patch) } : a);
+        a.id === accountId ? { ...a, emails: a.emails.map(patch) } : a);
     }
-    if (fetchingBodyId === ev.emailId) fetchingBodyId = null;
-    conversationBodyFetches.delete(ev.emailId);
+    if (fetchingBodyId && byId.has(fetchingBodyId)) fetchingBodyId = null;
+    for (const id of byId.keys()) conversationBodyFetches.delete(id);
   }
 
-  // Bodies of conversation messages other than the open one, asked for as they come into view.
+  // Bodies of a conversation's messages, asked for together when it opens and written in one pass.
   const conversationBodyFetches = new Set<string>();
-  function handleConversationBody(email: Email) {
-    if (!activeAccountId || conversationBodyFetches.has(email.id) || fetchingBodyId === email.id) return;
-    conversationBodyFetches.add(email.id);
-    void fireFetchEmailBody(ownerOf(email.id), email.id).then((accepted) => {
-      if (!accepted) conversationBodyFetches.delete(email.id);
-    });
+  function handleConversationBodies(list: Email[]) {
+    const wanted = list.filter((m) => !conversationBodyFetches.has(m.id) && fetchingBodyId !== m.id);
+    if (!activeAccountId || !wanted.length) return;
+    const byAccount = new Map<string, string[]>();
+    for (const m of wanted) {
+      conversationBodyFetches.add(m.id);
+      const owner = ownerOf(m.id);
+      byAccount.set(owner, [...(byAccount.get(owner) ?? []), m.id]);
+    }
+    for (const [accountId, ids] of byAccount) {
+      void fetchEmailBodies(accountId, ids).then((evs) => {
+        applyBodies(accountId, evs);
+        // What did not arrive may be asked for again.
+        for (const id of ids) conversationBodyFetches.delete(id);
+      });
+    }
   }
 
   /** What the reply box sends: the typed text above the sending account's signature and the quoted original. */
@@ -5331,7 +5350,7 @@
                   {/if}
                 </div>
               {/if}
-              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} onMailto={(href) => openMailWindow({ kind: 'compose', accountId: activeAccountId, mode: 'new', mailto: href, signature: activeAccount?.signature ?? '' })} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite ? invitationCard : undefined} invitationFor={inlineInvite?.emailId} calendarLine={calendarReading || calendarError || (calendarSuggest && calendarSuggest.emailId === selectedEmailId) ? calendarLine : undefined} conversation={selectedConversation} threadKey={selectedEmail ? threadKeys.get(selectedEmail.id) ?? '' : ''} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} onSetSenderPicture={setSenderPicture} onReact={sendReaction} onToggleStar={handleToggleStar} onStarMenu={openStarMenu} onReminderDone={(m) => flagTo(m, 'completed')} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} aiDraftEnabled={aiDraftAvailable} aiDraftBusy={aiDraftLoading} onAiDraft={handleReplyBoxAiDraft} /></div>
+              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} onMailto={(href) => openMailWindow({ kind: 'compose', accountId: activeAccountId, mode: 'new', mailto: href, signature: activeAccount?.signature ?? '' })} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite ? invitationCard : undefined} invitationFor={inlineInvite?.emailId} calendarLine={calendarReading || calendarError || (calendarSuggest && calendarSuggest.emailId === selectedEmailId) ? calendarLine : undefined} conversation={selectedConversation} threadKey={selectedEmail ? threadKeys.get(selectedEmail.id) ?? '' : ''} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBodies={handleConversationBodies} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} onSetSenderPicture={setSenderPicture} onReact={sendReaction} onToggleStar={handleToggleStar} onStarMenu={openStarMenu} onReminderDone={(m) => flagTo(m, 'completed')} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} aiDraftEnabled={aiDraftAvailable} aiDraftBusy={aiDraftLoading} onAiDraft={handleReplyBoxAiDraft} /></div>
             </div>
           {/if}
         {:else if activeNav === 'calendar'}

@@ -544,6 +544,20 @@ export function fireFetchEmailBody(accountId: string, emailId: string): Promise<
     });
 }
 
+/** A conversation's bodies in one call: stored ones at once, the rest in one fetch per folder.
+ *  Answers with every body it got; a failure answers with none. */
+export async function fetchEmailBodies(accountId: string, emailIds: string[]): Promise<Omit<EmailBodyFetchedEvent, 'accountId' | 'seq'>[]> {
+  const token = incNetwork({ kind: 'imap-fetch', accountId });
+  try {
+    return await invoke<Omit<EmailBodyFetchedEvent, 'accountId' | 'seq'>[]>('fetch_email_bodies', { accountId, emailIds });
+  } catch (err) {
+    console.error('fetch_email_bodies failed:', err);
+    return [];
+  } finally {
+    decNetwork(token);
+  }
+}
+
 /** Fill previews near a viewport anchor. Completion via `subscribePreviewsFetched`. */
 export function fireFetchPreviewsAround(
   accountId: string,

@@ -16,9 +16,11 @@
     onHoverLink?: (href: string | null) => void;
     /** A mailto link was clicked. */
     onMailto?: (href: string) => void;
+    /** The document has loaded, images included, and the frame has its height. */
+    onSettled?: () => void;
   }
 
-  let { html, darkMode = false, onFocus, onHoverLink, onMailto }: Props = $props();
+  let { html, darkMode = false, onFocus, onHoverLink, onMailto, onSettled }: Props = $props();
 
   let iframeEl: HTMLIFrameElement | undefined = $state();
 
@@ -237,6 +239,23 @@
         const ro = new ResizeObserver(schedule);
         ro.observe(doc.body);
 
+        // Settled once every image has loaded or failed, the frame then sized in the next frame: a
+        // written document can read as complete before its images have their size.
+        let settling = false;
+        const settle = () => {
+          if (settling) return;
+          settling = true;
+          const pending = [...doc.images].filter((img) => !img.complete).map((img) => new Promise((done) => {
+            img.addEventListener('load', done, { once: true });
+            img.addEventListener('error', done, { once: true });
+          }));
+          void Promise.all(pending).then(() => requestAnimationFrame(() => {
+            if (iframe.contentDocument !== doc) return;
+            resizeIframe(iframe);
+            onSettled?.();
+          }));
+        };
+
         // Parsing + subresources done. When the parser finishes async (see
         // resizeIframe's doc comment) this is the moment the content exists —
         // and the img listeners below saw none of it, since the imgs weren't
@@ -245,7 +264,9 @@
           trace.mark('load');
           freezeAnimatedImages(doc);   // images the parser emitted after the first pass
           schedule();
+          settle();
         }, { once: true });
+        if (doc.readyState === 'complete') settle();
 
         // Animated images are frozen to their first frame as they load; see
         // freezeAnimatedImage for why.
