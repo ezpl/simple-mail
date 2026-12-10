@@ -737,9 +737,8 @@ async fn ai_draft_reply(
 
 // ── Storage quota ───────────────────────────────────────
 //
-// App-wide: a single quota governs total body bytes stored in the one SQLite
-// DB. Per-account "offline download" toggles can only be enabled once the
-// quota is set, so this is the gate for the bulk-download feature.
+// App-wide: an optional quota caps total body bytes stored in the one SQLite
+// DB. Without one, offline download runs until the disk floor.
 
 const STORAGE_QUOTA_MIN_BYTES: u64 = 100 * 1024 * 1024; // 100 MB
 const STORAGE_USED_OVERHEAD_NUM: u64 = 12; // pad body-byte sum by 20% to
@@ -794,9 +793,8 @@ fn get_storage_info(state: tauri::State<'_, AppState>) -> Result<serde_json::Val
     }))
 }
 
-/// Set the app-wide storage quota in bytes. Pass 0 to clear the quota — this
-/// also disables every per-account offline-download toggle, since those
-/// require a quota to be set, and cancels any running workers.
+/// Set the app-wide storage quota in bytes. Pass 0 to clear it; offline
+/// downloads then run without a limit.
 ///
 /// Validation (when `bytes > 0`):
 ///   - `bytes >= STORAGE_QUOTA_MIN_BYTES` (100 MB)
@@ -810,40 +808,13 @@ fn set_storage_quota(
     use fs4::available_space;
 
     if bytes == 0 {
-        let disabled_ids: Vec<String> = {
+        {
             let conn = state.db.lock().map_err(|e| e.to_string())?;
-            let mut ids: Vec<String> = conn
-                .prepare("SELECT SUBSTR(key, LENGTH('offline_download_') + 1) FROM settings WHERE key LIKE 'offline_download_%' AND value = '1'")
-                .ok()
-                .and_then(|mut stmt| {
-                    stmt.query_map([], |row| row.get::<_, String>(0))
-                        .ok()
-                        .map(|r| r.flatten().collect::<Vec<_>>())
-                })
-                .unwrap_or_default();
-            ids.sort();
-            ids.dedup();
-            conn.execute(
-                "DELETE FROM settings WHERE key = 'storage_quota_bytes'",
-                [],
-            )
-            .map_err(|e| e.to_string())?;
-            // Clearing the quota disables all per-account offline downloads so
-            // the invariant "offline download ⇒ quota set" holds at rest.
-            conn.execute(
-                "DELETE FROM settings WHERE key LIKE 'offline_download_%'",
-                [],
-            )
-            .map_err(|e| e.to_string())?;
-            ids
-        };
-        stop_all_offline_workers(&state);
+            conn.execute("DELETE FROM settings WHERE key = 'storage_quota_bytes'", [])
+                .map_err(|e| e.to_string())?;
+        }
         let seq = state.next_seq();
         events::emit_settings_storage_quota_changed(&app, None, seq);
-        for acct_id in disabled_ids {
-            let seq = state.next_seq();
-            events::emit_settings_offline_download_changed(&app, &acct_id, false, seq);
-        }
         return Ok(());
     }
 
@@ -910,18 +881,20 @@ fn get_offline_download_status(
         .map(|l| l.as_str().to_string())
         .unwrap_or_else(|_| account_id.clone());
 
+    // Only mail inside the download range counts.
+    let since = offline_download::cutoff(&conn, &login_id).unwrap_or_default();
     let total: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM emails WHERE account_id = ?1",
-            rusqlite::params![login_id],
+            "SELECT COUNT(*) FROM emails WHERE account_id = ?1 AND date >= ?2",
+            rusqlite::params![login_id, since],
             |row| row.get(0),
         )
         .unwrap_or(0);
 
     let pending: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM emails WHERE account_id = ?1 AND body = ''",
-            rusqlite::params![login_id],
+            "SELECT COUNT(*) FROM emails WHERE account_id = ?1 AND body = '' AND date >= ?2",
+            rusqlite::params![login_id, since],
             |row| row.get(0),
         )
         .unwrap_or(0);
@@ -949,8 +922,7 @@ fn get_account_offline_download(
     Ok(matches!(v.as_deref(), Some("1")))
 }
 
-/// Enable or disable offline download for one account. Enabling requires that
-/// an app-wide storage quota has been set — this mirrors the UI rule. The
+/// Enable or disable offline download for one account. The
 /// worker is spawned/cancelled synchronously with the setting change so the
 /// UI can trust the state at rest.
 #[tauri::command]
@@ -962,19 +934,6 @@ fn set_account_offline_download(
 ) -> Result<(), String> {
     {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-
-        if enabled {
-            let has_quota: bool = conn
-                .query_row(
-                    "SELECT 1 FROM settings WHERE key = 'storage_quota_bytes'",
-                    [],
-                    |_| Ok(true),
-                )
-                .unwrap_or(false);
-            if !has_quota {
-                return Err("Set a storage limit before enabling offline download.".to_string());
-            }
-        }
 
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
@@ -1076,13 +1035,6 @@ fn stop_offline_worker(state: &tauri::State<'_, AppState>, account_id: &str) {
     }
 }
 
-fn stop_all_offline_workers(state: &tauri::State<'_, AppState>) {
-    let Ok(mut workers) = state.offline_workers.lock() else { return };
-    for (_, tok) in workers.drain() {
-        tok.cancel();
-    }
-}
-
 /// Respawn workers for every account whose `offline_download_*` setting is
 /// "1". Called after a quota change, since quota increases may revive a
 /// worker that previously paused at the old cap.
@@ -1117,15 +1069,6 @@ fn resume_offline_workers(
     storage_dir: std::path::PathBuf,
 ) {
     let Ok(conn) = db.lock() else { return };
-
-    let has_quota: bool = conn
-        .query_row(
-            "SELECT 1 FROM settings WHERE key = 'storage_quota_bytes'",
-            [],
-            |_| Ok(true),
-        )
-        .unwrap_or(false);
-    if !has_quota { return; }
 
     let ids: Vec<String> = {
         let Ok(mut stmt) = conn.prepare(
@@ -8103,8 +8046,7 @@ pub fn run() {
             });
 
             // Resume offline-download workers for any accounts that had the
-            // toggle enabled in a previous session — provided the app-wide
-            // quota is still set.
+            // toggle enabled in a previous session.
             resume_offline_workers(app.handle().clone(), db.clone(), storage_dir.clone());
             install_webview_cache_model(app);
 

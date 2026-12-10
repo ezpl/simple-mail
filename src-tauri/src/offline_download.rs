@@ -14,9 +14,11 @@
 //!   count from the record header; `LENGTH` counts characters and so reads every
 //!   stored body, under the database lock, on every batch — which held a send
 //!   back for as long as the download ran.
-//! - When quota is hit or disk floor is crossed, the worker *pauses* (sleeps
-//!   and re-checks) rather than exiting, so raising the quota resumes work
-//!   without a restart. It only exits on cancellation.
+//! - The storage limit is optional. When it is hit or the disk floor is
+//!   crossed, the worker *pauses* (sleeps and re-checks) rather than exiting,
+//!   so raising the limit resumes work without a restart.
+//! - Only mail inside the download range is fetched (`cutoff`); bodies already
+//!   stored outside it are kept.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -119,7 +121,7 @@ async fn run_loop(
     loop {
         if cancel.is_cancelled() { return; }
 
-        // 1. Gate: quota set, within quota, disk floor ok.
+        // 1. Gate: still enabled, within any storage limit, disk floor ok.
         let gate = match read_gate(&db, &storage_dir, &account_id) {
             Ok(g) => g,
             Err(e) => {
@@ -129,8 +131,8 @@ async fn run_loop(
             }
         };
         match gate {
-            Gate::NoQuota => {
-                log::info!("offline_worker [{}]: quota cleared; exiting", account_id);
+            Gate::Off => {
+                log::info!("offline_worker [{}]: turned off; exiting", account_id);
                 return;
             }
             Gate::QuotaHit | Gate::DiskFloor => {
@@ -238,7 +240,7 @@ async fn run_loop(
 
 enum Gate {
     Go,
-    NoQuota,
+    Off,
     QuotaHit,
     DiskFloor,
 }
@@ -250,8 +252,6 @@ fn read_gate(
 ) -> Result<Gate, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
 
-    // Quota must still be set; the toggle may also have been flipped off
-    // racing with the worker.
     let quota_bytes: Option<u64> = conn
         .query_row(
             "SELECT value FROM settings WHERE key = 'storage_quota_bytes'",
@@ -260,11 +260,6 @@ fn read_gate(
         )
         .ok()
         .and_then(|s| s.parse::<u64>().ok());
-    let quota = match quota_bytes {
-        Some(q) => q,
-        None => return Ok(Gate::NoQuota),
-    };
-
     // Re-check that the per-account toggle is still enabled. If the user
     // flipped it off between our last batch and now, exit cleanly.
     let key = format!("offline_download_{}", account_id);
@@ -278,7 +273,7 @@ fn read_gate(
         .map(|v| v == "1")
         .unwrap_or(false);
     if !enabled {
-        return Ok(Gate::NoQuota);
+        return Ok(Gate::Off);
     }
 
     // Quota accounting (app-wide; matches get_storage_info).
@@ -294,7 +289,7 @@ fn read_gate(
         / QUOTA_OVERHEAD_DEN;
     drop(conn);
 
-    if used_padded >= quota {
+    if quota_bytes.is_some_and(|q| used_padded >= q) {
         return Ok(Gate::QuotaHit);
     }
 
@@ -320,15 +315,16 @@ fn pick_batch(
 
     // Pick the folder of the newest empty-body message so users see recent
     // email become searchable first.
+    let since = cutoff(&conn, account_id).unwrap_or_default();
     let folder: Option<String> = conn
         .query_row(
             "SELECT e.folder
                FROM emails e
                JOIN imap_uid_map m ON m.email_id = e.id AND m.folder = e.folder
-              WHERE e.account_id = ?1 AND octet_length(e.body) = 0
+              WHERE e.account_id = ?1 AND octet_length(e.body) = 0 AND e.date >= ?2
               ORDER BY e.date DESC
               LIMIT 1",
-            rusqlite::params![account_id],
+            rusqlite::params![account_id, since],
             |row| row.get(0),
         )
         .ok();
@@ -342,14 +338,14 @@ fn pick_batch(
             "SELECT e.id, m.uid
                FROM emails e
                JOIN imap_uid_map m ON m.email_id = e.id AND m.folder = e.folder
-              WHERE e.account_id = ?1 AND e.folder = ?2 AND octet_length(e.body) = 0
+              WHERE e.account_id = ?1 AND e.folder = ?2 AND octet_length(e.body) = 0 AND e.date >= ?4
               ORDER BY e.date DESC
               LIMIT ?3",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(
-            rusqlite::params![account_id, folder, BATCH_SIZE],
+            rusqlite::params![account_id, folder, BATCH_SIZE, since],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?)),
         )
         .map_err(|e| e.to_string())?;
@@ -425,6 +421,36 @@ fn mark_missing(
         );
     }
     let _ = tx.commit();
+}
+
+/// Earliest date to download for a login, as RFC 3339, or None for everything.
+/// Each account keeps its own range (`offline_download_since_<id>`: "1 year"
+/// when unset, '' for everything); the widest range among the login's enabled
+/// accounts applies, since they share one body cache.
+pub fn cutoff(conn: &Connection, login_id: &str) -> Option<String> {
+    use chrono::{Datelike, Days, Local, Months};
+    let mut ids = crate::login::accounts_on(conn, &crate::login::LoginId::new_unchecked(login_id)).unwrap_or_default();
+    if ids.is_empty() {
+        ids.push(login_id.to_string());
+    }
+    let setting = |key: String| conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get::<_, String>(0)).ok();
+    let today = Local::now().date_naive();
+    let mut earliest: Option<chrono::NaiveDate> = None;
+    for id in ids.iter().filter(|id| setting(format!("offline_download_{id}")).as_deref() == Some("1")) {
+        let range = setting(format!("offline_download_since_{id}")).unwrap_or_else(|| "1 year".into());
+        let mut parts = range.split(' ');
+        let n: u32 = parts.next().and_then(|n| n.parse().ok()).filter(|n| *n >= 1)?;
+        let d = match parts.next()? {
+            "day" => today.checked_sub_days(Days::new(n as u64)),
+            "week" => today.checked_sub_days(Days::new(7 * n as u64)),
+            "month" => today.checked_sub_months(Months::new(n)),
+            "year" => today.with_year(today.year() - n as i32).or_else(|| today.pred_opt()?.with_year(today.year() - n as i32)),
+            _ => None,
+        }?;
+        earliest = Some(earliest.map_or(d, |e| e.min(d)));
+    }
+    let d = earliest?.and_hms_opt(0, 0, 0)?.and_local_timezone(Local).earliest()?;
+    Some(d.to_rfc3339())
 }
 
 async fn sleep_or_cancel(cancel: &CancellationToken, dur: Duration) {
