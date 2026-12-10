@@ -72,6 +72,7 @@
     getIgnoredAddresses,
     type OutboundEmail,
   } from '$lib/data/dataService';
+  import { whenSeen } from '$lib/readDelay';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { save as dialogSave, open as dialogOpen } from '@tauri-apps/plugin-dialog';
@@ -588,6 +589,7 @@
       case 'markRead':
       case 'markUnread':
         patchEmail(entry.emailId, { isRead: entry.prevIsRead });
+        if (!entry.prevIsRead) keepUnread([entry.emailId]);
         fireMarkRead(ownerOf(entry.emailId), entry.emailId, entry.prevIsRead);
         break;
       case 'delete':
@@ -2214,6 +2216,26 @@
   // mail:email-body-fetched echo arrives.
   let fetchingBodyId = $state<string | null>(null);
 
+  // The message opened by hand is read once it has stayed selected for a moment; one then marked
+  // unread by hand stays unread while it stays open.
+  let toRead = $state('');
+  let keptUnread = '';
+  function keepUnread(ids: string[]) {
+    if (!ids.includes(selectedEmailId)) return;
+    keptUnread = selectedEmailId;
+    toRead = '';
+  }
+  $effect(() => {
+    const id = toRead;
+    if (!id || selectedEmailId !== id) return;
+    return whenSeen(() => {
+      toRead = '';
+      if (mailPool.find((e) => e.id === id)?.isRead !== false) return;
+      patchEmail(id, { isRead: true });
+      fireMarkRead(ownerOf(id), id, true);
+    });
+  });
+
   function handleSelectEmail(email: Email) {
     // Clicking a row activates only that mail — clear any checked set so the
     // checked/active invariant (0 checked ⇒ 0–1 active, N checked ⇒ N active) holds.
@@ -2230,9 +2252,10 @@
     }
 
     // A conversation shown as a chat is read card by card, so opening it marks nothing.
-    if (!email.isRead && !readingPaneRef?.opensAsChat(email, threadedList ? conversationOf(email) : [], threadKeys.get(email.id) ?? '')) {
-      patchEmail(email.id, { isRead: true });
-      fireMarkRead(ownerOf(email.id), email.id, true);
+    if (email.id !== keptUnread) {
+      keptUnread = '';
+      const chat = readingPaneRef?.opensAsChat(email, threadedList ? conversationOf(email) : [], threadKeys.get(email.id) ?? '');
+      toRead = email.isRead || chat ? '' : email.id;
     }
 
     // The body fetch follows the selection itself — see the effect on
@@ -3099,6 +3122,7 @@
     const entries: MailSingleUndo[] = targets.map((e) => ({
       view: 'mail', action: 'markUnread', emailId: e.id, prevIsRead: e.isRead,
     }));
+    keepUnread(targets.map((e) => e.id));
     targets.forEach((e) => patchEmail(e.id, { isRead: false }));
     sendReadState(targets, false);
     if (entries.length === 1) {

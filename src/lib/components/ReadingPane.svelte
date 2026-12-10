@@ -4,6 +4,7 @@
   import type { Snippet } from 'svelte';
   import { untrack } from 'svelte';
   import { authVerdict } from '$lib/authVerdict';
+  import { attended, READ_DELAY_MS } from '$lib/readDelay';
   import { SvelteMap } from 'svelte/reactivity';
   import type { Email } from '$lib/types';
   import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
@@ -225,6 +226,9 @@
   let visibleIds = $state(new Set<string>());
   let cardObserver: IntersectionObserver | null = null;
   let cardObserverRoot: Element | null = null;
+  // Cards actually on screen, with the time each got there: a narrower test than the render margin above.
+  const onScreen = new Map<string, number>();
+  let screenObserver: IntersectionObserver | null = null;
   function watchCard(node: HTMLElement, id: string) {
     node.dataset.cardId = id;
     const root = node.closest('.conversation-scroll');
@@ -241,13 +245,46 @@
         }
         visibleIds = next;
       }, { root, rootMargin: '600px 0px' });
+      screenObserver?.disconnect();
+      onScreen.clear();
+      screenObserver = new IntersectionObserver((entries) => {
+        for (const e of entries) {
+          const cardId = (e.target as HTMLElement).dataset.cardId!;
+          if (!e.isIntersecting) onScreen.delete(cardId);
+          else if (!onScreen.has(cardId)) onScreen.set(cardId, Date.now());
+        }
+      }, { root, rootMargin: '-48px 0px' });
     }
     const observer = cardObserver;
+    const screen = screenObserver!;
     observer.observe(node);
+    screen.observe(node);
     cardSizes?.observe(node);
-    return { destroy() { observer.unobserve(node); cardSizes?.unobserve(node); } };
+    return { destroy() { observer.unobserve(node); screen.unobserve(node); onScreen.delete(id); cardSizes?.unobserve(node); } };
   }
-  $effect(() => () => cardObserver?.disconnect());
+  $effect(() => () => { cardObserver?.disconnect(); screenObserver?.disconnect(); });
+
+  // A message already seen as read while the conversation is open, then unread again, was marked
+  // unread by hand and is left that way.
+  const wasRead = new Set<string>();
+  let wasReadKey = '';
+  $effect(() => {
+    if (conversationKey !== wasReadKey) { wasReadKey = conversationKey; wasRead.clear(); }
+    for (const m of thread) if (m.isRead) wasRead.add(m.id);
+  });
+
+  // Cards that stay on screen long enough are marked read, those due together in one call.
+  $effect(() => {
+    if (!inConversation || !onMarkRead) return;
+    const timer = setInterval(() => {
+      const now = Date.now();
+      if (!attended()) { for (const id of onScreen.keys()) onScreen.set(id, now); return; }
+      const due = orderedConversation.filter((m) => !m.isRead && !wasRead.has(m.id) && m.folder !== 'drafts'
+        && now - (onScreen.get(m.id) ?? now) >= READ_DELAY_MS);
+      if (due.length) onMarkRead(due);
+    }, 250);
+    return () => clearInterval(timer);
+  });
 
   $effect(() => {
     if (!inConversation) return;
