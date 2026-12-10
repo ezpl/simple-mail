@@ -523,6 +523,13 @@ export async function respondToCalendarInvite(
   return (await inv('respond_to_calendar_invite', { accountId, emailId, attachmentIndex, response, comment })) as string;
 }
 
+/** Show a followed meeting as free on its calendar server. */
+export async function markEventFree(accountId: string, uid: string): Promise<void> {
+  if (!isTauri()) return;
+  const inv = await getInvoke();
+  await inv?.('mark_event_free', { accountId, uid });
+}
+
 /** Change the answer to a meeting already in the calendar: mails the
  *  organiser an iTIP reply when called; returns the address it went to. */
 export async function respondToCalendarEvent(

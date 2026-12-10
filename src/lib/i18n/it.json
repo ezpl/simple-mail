@@ -838,6 +838,11 @@
     "removeFromCalendar": "Rimuovi dal calendario",
     "replySent.accepted": "Accettato. La risposta è stata inviata a {organizer}.",
     "replySent.tentative": "Accettato con riserva. La risposta è stata inviata a {organizer}.",
+    "follow": "Segui",
+    "status.FOLLOWED": "Seguita",
+    "answered.followed": "Stai seguendo questa riunione (rifiutata)",
+    "answeredOn.followed": "La segui dal {when} (rifiutata)",
+    "replySent.followed": "Riunione seguita. Un rifiuto è stato inviato a {organizer}.",
     "replySent.declined": "Rifiutato. La risposta è stata inviata a {organizer}."
   },
   "icsImport": {

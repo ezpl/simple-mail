@@ -58,7 +58,7 @@
     filedMeetingRequests,
     markMeetingRequestsFiled,
     respondToCalendarInvite,
-    respondToCalendarEvent,
+    respondToCalendarEvent, markEventFree,
     readCalendarFile,
     readCalendarAttachment,
     launchCalendarFile,
@@ -2967,18 +2967,24 @@
   /** RSVP, then file the meeting with the answer. The reply is real mail to
    *  the organiser, so it goes first: if it fails, nothing is filed. A decline
    *  is filed only when the meeting is already in the calendar. */
-  async function handleRespondInvite(response: 'accepted' | 'declined' | 'tentative', calendarId: string, calendarAccount?: string, comment = '') {
+  async function handleRespondInvite(response: 'accepted' | 'declined' | 'tentative' | 'followed', calendarId: string, calendarAccount?: string, comment = '') {
     const card = inlineInvite;
     // The account the invitation was read in, whatever is on screen when it is answered.
     const accountId = card?.accountId;
     if (!card || !accountId) return;
     sendingRsvp = true;
     try {
-      const organizer = await respondToCalendarInvite(accountId, card.emailId, card.attachmentIndex, response, comment);
+      // Following sends an ordinary decline; only the calendar treats it differently.
+      const organizer = await respondToCalendarInvite(accountId, card.emailId, card.attachmentIndex, response === 'followed' ? 'declined' : response, comment);
       rememberAnswer(accountId, card.invite.uid, response, card.invite.sequence ?? 0);
       const existing = eventWithUid(card.invite.uid, undefined, accountId);
+      if (response === 'followed') {
+        // The stored copy keeps its answer: writing the decline there would have a scheduling server send it again.
+        const filed = existing ? true : await saveInvitation(card.invite, calendarId, undefined, undefined, calendarAccount ?? accountId, true, accountId);
+        if (filed && !card.invite.recurrenceId) void followedAsFree(existing ? accountId : calendarAccount ?? accountId, card.invite.uid);
+      }
       // A declined meeting leaves the calendar, unless the answer is about one occurrence of a stored series.
-      if (response === 'declined' && existing && !(card.invite.recurrenceId && existing.recurrence)) fireDeleteCalendarEvent(accountId, existing.id, existing);
+      else if (response === 'declined' && existing && !(card.invite.recurrenceId && existing.recurrence)) fireDeleteCalendarEvent(accountId, existing.id, existing);
       // A new meeting is filed with the account of the picked calendar.
       else if (existing || response !== 'declined') saveInvitation(card.invite, existing?.calendarId ?? calendarId, existing, response, existing ? accountId : calendarAccount ?? accountId, true, accountId);
       showToast(t(`invite.replySent.${response}`, { organizer: organizer ?? card.invite.organizer?.email ?? '' }));
@@ -2991,6 +2997,13 @@
     }
   }
 
+  function followedAsFree(accountId: string, uid: string) {
+    return markEventFree(accountId, uid).catch((err) => {
+      console.error('Failed to mark the followed meeting free:', err);
+      syncErrors = [String(err)];
+    });
+  }
+
   /** File an invitation or imported event without mailing anyone; `response` sets the user's own answer. */
   function saveInvitation(invite: Invite, calendarId: string, existing: CalendarEvent | undefined, response?: string, accountId = activeAccountId, undo = true, replyAccount = accountId) {
     // A change to one occurrence of a stored series is not filed: it would replace the whole series.
@@ -2998,7 +3011,7 @@
     const category = accounts.find((a) => a.id === accountId)?.calendarCategories.find((c) => c.id === calendarId);
     const partstat = response?.toUpperCase();
     const attendees = withOwnAnswer(invite.attendees, replyAccount, partstat);
-    handleSaveEvent({
+    return handleSaveEvent({
       id: existing?.id ?? invite.uid,
       uid: invite.uid,
       title: invite.title || t('invite.untitled'),
@@ -3098,17 +3111,22 @@
   }
 
   /** Change the answer to a meeting in the calendar: reply to the organiser, then save the answer. */
-  async function handleRespondEvent(event: CalendarEvent, response: 'accepted' | 'declined' | 'tentative', comment = '') {
+  async function handleRespondEvent(event: CalendarEvent, response: 'accepted' | 'declined' | 'tentative' | 'followed', comment = '') {
     const accountId = eventOwner(event.id) ?? activeAccountId;
     if (!accountId) return;
     try {
-      const organizer = await respondToCalendarEvent(accountId, event.id, response, comment);
+      const organizer = await respondToCalendarEvent(accountId, event.id, response === 'followed' ? 'declined' : response, comment);
       // The stored meeting's SEQUENCE is not carried here, so a later version is told by what was already answered.
       const uid = event.uid ?? event.id;
       rememberAnswer(accountId, uid, response, answerTo(accountId, uid)?.sequence ?? 0);
       const partstat = response.toUpperCase();
       // The card may show one occurrence; the answer is saved on the stored series.
       const stored = accounts.find((a) => a.id === accountId)?.calendarEvents.find((e) => e.id === event.id) ?? event;
+      if (response === 'followed') {
+        void followedAsFree(accountId, uid);
+        showToast(t('invite.replySent.followed', { organizer: organizer ?? event.organizer?.email ?? '' }));
+        return true;
+      }
       if (response === 'declined') {
         fireDeleteCalendarEvent(accountId, stored.id, stored);
         showToast(t('invite.replySent.declined', { organizer: organizer ?? event.organizer?.email ?? '' }));
@@ -5293,6 +5311,7 @@
             onDuplicateEvent={duplicateEvent}
             onDeleteEvent={handleDeleteEvent}
             onRespondEvent={handleRespondEvent}
+            isFollowed={(e) => answerTo(eventOwner(e.id) ?? '', e.uid ?? e.id)?.status === 'FOLLOWED'}
             onVisibilityChange={saveCalendarVisibility}
             ownAddresses={allOwnAddresses}
             requestNewEvent={newEventTrigger}
@@ -5539,7 +5558,7 @@
     {@const stored = myStatus(existing?.attendees, addressesOf(card.accountId))}
     <!-- A later version of the meeting asks again: a higher SEQUENCE, or another time than the one answered. -->
     {@const renewed = given ? (card.invite.sequence ?? 0) > given.sequence : !!existing && !existing.recurrence && +new Date(card.invite.start) !== +existing.start}
-    {@const status = renewed ? undefined : stored && stored !== 'NEEDS-ACTION' ? stored : given?.status}
+    {@const status = renewed ? undefined : given?.status === 'FOLLOWED' ? 'FOLLOWED' : stored && stored !== 'NEEDS-ACTION' ? stored : given?.status}
     <InvitePreview
       answeredAt={given && given.status === status ? new Date(given.at) : undefined}
       invite={card.invite}

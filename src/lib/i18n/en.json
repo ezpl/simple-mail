@@ -855,6 +855,11 @@
     "removeFromCalendar": "Remove from calendar",
     "replySent.accepted": "Accepted. The reply was sent to {organizer}.",
     "replySent.tentative": "Tentatively accepted. The reply was sent to {organizer}.",
+    "follow": "Follow",
+    "status.FOLLOWED": "Followed",
+    "answered.followed": "You are following this meeting (declined)",
+    "answeredOn.followed": "You started following on {when} (declined)",
+    "replySent.followed": "Following. A decline was sent to {organizer}.",
     "replySent.declined": "Declined. The reply was sent to {organizer}."
   },
   "icsImport": {

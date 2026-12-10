@@ -4361,6 +4361,44 @@ async fn respond_to_calendar_event(
     send_rsvp(&app, &state, &account_id, &parsed, sequence, partstat, verb, "", comment.as_deref().unwrap_or_default()).await
 }
 
+/// Show a followed meeting as free (TRANSP) on its server copy. Nothing else in the copy changes, so a
+/// scheduling server sends no reply of its own. A local calendar keeps no free or busy.
+#[tauri::command]
+async fn mark_event_free(state: tauri::State<'_, AppState>, account_id: String, uid: String) -> Result<(), String> {
+    let (dav, login_id, url) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let login = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
+        let url: String = conn
+            .query_row("SELECT resource_url FROM caldav_resource_state WHERE account_id = ?1 AND uid = ?2",
+                rusqlite::params![login.as_str(), uid], |r| r.get(0))
+            .unwrap_or_default();
+        let dav = sync_state::load_caldav_settings(&conn, &login).map_err(|e| e.to_string())?;
+        (dav, login.as_str().to_string(), url)
+    };
+    let (Some(dav), true) = (dav, url.starts_with("http")) else { return Ok(()) };
+    let err = |e: anyhow::Error| format!("{e:#}");
+    let (ics, etag) = caldav_client::get_ical(&url, &dav.username, &dav.password).await.map_err(err)?;
+    caldav_client::put_ical_if_match(&url, &dav.username, &dav.password, with_free_time(&ics), &etag).await.map_err(err)?;
+    // The stored ETag stays old, so the next sync reads the copy again.
+    log::info!("Followed meeting marked free [{login_id}]");
+    Ok(())
+}
+
+/// The iCalendar text with every event transparent, which free/busy counts as free.
+fn with_free_time(ical: &str) -> String {
+    let mut out = String::new();
+    for line in ical.split_inclusive('\n') {
+        if line.starts_with("TRANSP:") {
+            continue;
+        }
+        if line.trim_end() == "END:VEVENT" {
+            out.push_str("TRANSP:TRANSPARENT\r\n");
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 fn rsvp_words(response: &str) -> Result<(&'static str, &'static str), String> {
     match response.to_lowercase().as_str() {
         "accepted" => Ok(("ACCEPTED", "Accepted")),
@@ -8822,6 +8860,7 @@ pub fn run() {
             mark_meeting_requests_filed,
             respond_to_calendar_invite,
             respond_to_calendar_event,
+            mark_event_free,
             read_calendar_file,
             read_calendar_attachment,
             launch_calendar_file,

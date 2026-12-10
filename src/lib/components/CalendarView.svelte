@@ -50,7 +50,9 @@
     calInnerPane?: 'none' | 'cal-list-inner' | 'cal-mini-inner' | 'cal-main-inner';
     onFocusPaneRequest?: (pane: 'cal-list-inner'| 'cal-mini-inner' | 'cal-main') => void;
     /** Change the user's answer to someone else's meeting. */
-    onRespondEvent?: (event: CalendarEvent, response: 'accepted' | 'declined' | 'tentative', comment?: string) => Promise<boolean | undefined> | void;
+    onRespondEvent?: (event: CalendarEvent, response: 'accepted' | 'declined' | 'tentative' | 'followed', comment?: string) => Promise<boolean | undefined> | void;
+    /** The meeting was declined but is kept to follow. */
+    isFollowed?: (event: CalendarEvent) => boolean;
     /** A calendar was shown or hidden. */
     onVisibilityChange?: () => void;
     /** The account's own addresses, lower case: an organiser not among them makes an event an invitation. */
@@ -63,7 +65,7 @@
     onOpenLinkedAttachment?: (mail: LinkedMail, index: number) => void;
   }
 
-  let { events, categories, viewMode, contacts = [], onSaveEvent, onDuplicateEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest, onRespondEvent, onVisibilityChange, ownAddresses = [], accountGroups = [], accountHead, loadLinkedMail, onOpenLinkedAttachment }: Props = $props();
+  let { events, categories, viewMode, contacts = [], onSaveEvent, onDuplicateEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest, onRespondEvent, onVisibilityChange, ownAddresses = [], accountGroups = [], accountHead, loadLinkedMail, onOpenLinkedAttachment, isFollowed }: Props = $props();
 
   /** Another person's missing answer to someone else's meeting is unknown, not "no answer yet". */
   function statusKnown(a: { email: string; status?: string }): boolean {
@@ -82,6 +84,7 @@
   }
 
   function ownStatus(e: CalendarEvent): string | undefined {
+    if (isFollowed?.(e)) return 'FOLLOWED';
     return e.attendees?.find((a) => ownAddresses.includes(a.email.toLowerCase()))?.status;
   }
 
@@ -127,7 +130,7 @@
     rsvpComment = '';
   });
 
-  async function respondToSelected(response: 'accepted' | 'declined' | 'tentative') {
+  async function respondToSelected(response: 'accepted' | 'declined' | 'tentative' | 'followed') {
     if (await onRespondEvent?.(selectedEvent!, response, rsvpComment)) rsvpComment = '';
   }
   let miniCalMonth = $state(new Date().getMonth());
@@ -1649,6 +1652,7 @@
                     class:dragging={drag?.moved && drag.id === event.id}
                     class:tentative={isTentative(event)}
                     class:unanswered={isUnanswered(event)}
+                    class:followed={isInvitation(event) && ownStatus(event) === 'FOLLOWED'}
                     onpointerdown={(e) => startDrag(e, event, 'month')}
                     style="background: {event.color}80; color: var(--text-primary); border-left: 4px solid {event.color};"
                     onclick={() => (selectedEvent = event)}
@@ -1695,6 +1699,7 @@
                   class:dragging={drag?.moved && drag.id === event.id}
                   class:tentative={isTentative(event)}
                   class:unanswered={isUnanswered(event)}
+                  class:followed={isInvitation(event) && ownStatus(event) === 'FOLLOWED'}
                   onpointerdown={(e) => startDrag(e, event, 'allDay')}
                   style="background: {event.color}80; color: var(--text-primary); border-left: 4px solid {event.color};"
                   onclick={() => (selectedEvent = event)}
@@ -1763,6 +1768,7 @@
                       class:dragging={drag?.moved && drag.id === event.id}
                       class:tentative={isTentative(event)}
                       class:unanswered={isUnanswered(event)}
+                      class:followed={isInvitation(event) && ownStatus(event) === 'FOLLOWED'}
                       onpointerdown={(e) => startDrag(e, event, 'timed')}
                       style={getEventStyle(event, column, totalColumns, day)}
                       onclick={() => (selectedEvent = event)}
@@ -1898,6 +1904,7 @@
               <textarea class="event-detail-comment" rows="2" bind:value={rsvpComment} placeholder={t('invite.comment')} aria-label={t('invite.comment')}></textarea>
               <button class="btn btn-secondary" aria-pressed={mine === 'ACCEPTED'} onclick={() => respondToSelected('accepted')}>{t('invite.accept')}</button>
               <button class="btn btn-secondary" aria-pressed={mine === 'TENTATIVE'} onclick={() => respondToSelected('tentative')}>{t('invite.tentative')}</button>
+              <button class="btn btn-secondary" aria-pressed={mine === 'FOLLOWED'} disabled={mine === 'FOLLOWED'} onclick={() => respondToSelected('followed')}>{t('invite.follow')}</button>
               <button class="btn btn-secondary" aria-pressed={mine === 'DECLINED'} onclick={() => respondToSelected('declined')}>{t('invite.decline')}</button>
             </div>
           {/if}
@@ -2748,6 +2755,12 @@
 
   .event-block, .all-day-event, .month-event-pill { touch-action: none; user-select: none; }
   /* Hatched like a tentative slot; !important because the colour comes inline as the background shorthand. */
+  .event-block.followed, .all-day-event.followed, .month-event-pill.followed {
+    opacity: 0.55;
+    outline: 1px dashed var(--text-secondary);
+    outline-offset: -2px;
+  }
+
   .event-block.tentative, .all-day-event.tentative, .month-event-pill.tentative {
     background-image: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--bg-primary) 55%, transparent) 5px 10px) !important;
   }

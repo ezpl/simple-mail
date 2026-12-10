@@ -27,7 +27,7 @@
     inCalendar?: boolean;
     /** The cancellation comes from the stored meeting's organiser and names its occurrence. */
     canRemove?: boolean;
-    onRespond: (response: 'accepted' | 'declined' | 'tentative', calendarId: string, accountId?: string, comment?: string) => Promise<boolean | undefined>;
+    onRespond: (response: 'accepted' | 'declined' | 'tentative' | 'followed', calendarId: string, accountId?: string, comment?: string) => Promise<boolean | undefined>;
     accountGroups?: AccountGroup[];
     /** The calendar the meeting is already in. */
     currentCalendarId?: string;
@@ -62,14 +62,14 @@
     comment = '';
   });
 
-  async function respond(response: 'accepted' | 'declined' | 'tentative') {
+  async function respond(response: 'accepted' | 'declined' | 'tentative' | 'followed') {
     const cat = categories.find((c) => calendarKey(c) === picked);
     rememberCalendar(picked);
     if (await onRespond(response, cat?.id ?? '', cat?.accountId, comment)) comment = '';
   }
 
   // Once answered, the answer is stated and only a small control changes it.
-  let answered = $derived(['ACCEPTED', 'TENTATIVE', 'DECLINED'].includes(savedStatus ?? '') ? savedStatus!.toLowerCase() : '');
+  let answered = $derived(['ACCEPTED', 'TENTATIVE', 'DECLINED', 'FOLLOWED'].includes(savedStatus ?? '') ? savedStatus!.toLowerCase() : '');
   let calendarName = $derived(categories.find((c) => c.id === currentCalendarId)?.name ?? '');
   let datesValid = $derived(!isNaN(new Date(invite.start).getTime()) && !isNaN(new Date(invite.end).getTime()));
   let repeatsBody = $derived(bodyShowsText(bodyHtml, invite.description ?? ''));
@@ -170,6 +170,7 @@
       <button class="invite-btn" onclick={onSaveAs}>{t('readingPane.attachSaveAs')}</button>
       {@render showButton()}
       <div class="invite-buttons" role="group" aria-label={t('invite.changeAnswer')}>
+        <button class="invite-btn" aria-pressed={answered === 'followed'} onclick={() => respond('followed')} disabled={sending || !datesValid || answered === 'followed'}>{t('invite.follow')}</button>
         <button class="invite-btn" aria-pressed={answered === 'declined'} onclick={() => respond('declined')} disabled={sending || answered === 'declined'}>{t('invite.decline')}</button>
         <button class="invite-btn" aria-pressed={answered === 'tentative'} onclick={() => respond('tentative')} disabled={sending || !datesValid || answered === 'tentative'}>{t('invite.tentative')}</button>
         <button class="invite-btn" aria-pressed={answered === 'accepted'} onclick={() => respond('accepted')} disabled={sending || !datesValid || answered === 'accepted'}>{t('invite.accept')}</button>
@@ -192,6 +193,7 @@
       <div class="invite-buttons">
         <button class="invite-btn" onclick={onSaveAs}>{t('readingPane.attachSaveAs')}</button>
         {@render showButton()}
+        <button class="invite-btn" onclick={() => respond('followed')} disabled={sending || !datesValid}>{t('invite.follow')}</button>
         <button class="invite-btn" aria-pressed={savedStatus === 'DECLINED'} onclick={() => respond('declined')} disabled={sending}>{t('invite.decline')}</button>
         <button class="invite-btn" aria-pressed={savedStatus === 'TENTATIVE'} onclick={() => respond('tentative')} disabled={sending || !datesValid}>{t('invite.tentative')}</button>
         <button class="invite-btn invite-btn-primary" aria-pressed={savedStatus === 'ACCEPTED'} onclick={() => respond('accepted')} disabled={sending || !datesValid}>

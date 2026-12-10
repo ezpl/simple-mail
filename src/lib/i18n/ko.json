@@ -838,6 +838,11 @@
     "removeFromCalendar": "일정에서 제거",
     "replySent.accepted": "수락했습니다. 응답을 {organizer}에게 보냈습니다.",
     "replySent.tentative": "미정으로 응답했습니다. 응답을 {organizer}에게 보냈습니다.",
+    "follow": "팔로우",
+    "status.FOLLOWED": "팔로우 중",
+    "answered.followed": "이 회의를 팔로우하고 있습니다(거절함)",
+    "answeredOn.followed": "{when}부터 팔로우 중입니다(거절함)",
+    "replySent.followed": "팔로우합니다. {organizer}에게 거절을 보냈습니다.",
     "replySent.declined": "거절했습니다. 응답을 {organizer}에게 보냈습니다."
   },
   "icsImport": {

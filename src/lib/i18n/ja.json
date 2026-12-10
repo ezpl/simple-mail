@@ -838,6 +838,11 @@
     "removeFromCalendar": "カレンダーから削除",
     "replySent.accepted": "承諾しました。返信を {organizer} に送信しました。",
     "replySent.tentative": "仮承諾しました。返信を {organizer} に送信しました。",
+    "follow": "フォロー",
+    "status.FOLLOWED": "フォロー中",
+    "answered.followed": "この会議をフォローしています（辞退済み）",
+    "answeredOn.followed": "{when} からフォローしています（辞退済み）",
+    "replySent.followed": "フォローしました。{organizer} に辞退を送信しました。",
     "replySent.declined": "辞退しました。返信を {organizer} に送信しました。"
   },
   "icsImport": {

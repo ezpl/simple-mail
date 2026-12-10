@@ -838,6 +838,11 @@
     "removeFromCalendar": "從行事曆中移除",
     "replySent.accepted": "已接受。回覆已傳送給 {organizer}。",
     "replySent.tentative": "已暫定接受。回覆已傳送給 {organizer}。",
+    "follow": "追蹤",
+    "status.FOLLOWED": "已追蹤",
+    "answered.followed": "您正在追蹤此會議（已拒絕）",
+    "answeredOn.followed": "您於 {when} 開始追蹤（已拒絕）",
+    "replySent.followed": "已追蹤。已向 {organizer} 傳送拒絕回覆。",
     "replySent.declined": "已拒絕。回覆已傳送給 {organizer}。"
   },
   "icsImport": {

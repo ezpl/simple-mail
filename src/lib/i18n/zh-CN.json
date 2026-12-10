@@ -838,6 +838,11 @@
     "removeFromCalendar": "从日历中删除",
     "replySent.accepted": "已接受。答复已发送给 {organizer}。",
     "replySent.tentative": "已暂定接受。答复已发送给 {organizer}。",
+    "follow": "关注",
+    "status.FOLLOWED": "已关注",
+    "answered.followed": "您正在关注此会议（已拒绝）",
+    "answeredOn.followed": "您于 {when} 开始关注（已拒绝）",
+    "replySent.followed": "已关注。已向 {organizer} 发送拒绝回复。",
     "replySent.declined": "已拒绝。答复已发送给 {organizer}。"
   },
   "icsImport": {
