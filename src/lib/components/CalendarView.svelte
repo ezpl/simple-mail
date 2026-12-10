@@ -92,7 +92,10 @@
     return key ? t(key) : cat.name;
   }
 
-  const HOUR_HEIGHT = 48;
+  // The hours stretch to fill the day and week views; in a low window they keep this height and scroll.
+  const MIN_HOUR_HEIGHT = 48;
+  let gridHeight = $state(0);
+  let hourHeight = $derived(Math.max(MIN_HOUR_HEIGHT, gridHeight / 24));
   const SLOT_MINUTES = 15;
   const START_HOUR = 0;
   const END_HOUR = 24;
@@ -446,8 +449,8 @@
     const dayStart = startOfDay(day), dayEnd = new Date(dayStart.getFullYear(), dayStart.getMonth(), dayStart.getDate() + 1);
     const startMinutes = event.start < dayStart ? 0 : event.start.getHours() * 60 + event.start.getMinutes();
     const endMinutes = event.end >= dayEnd ? 24 * 60 : event.end.getHours() * 60 + event.end.getMinutes();
-    const top = (startMinutes / 60) * HOUR_HEIGHT;
-    const height = Math.max(((endMinutes - startMinutes) / 60) * HOUR_HEIGHT, 20);
+    const top = (startMinutes / 60) * hourHeight;
+    const height = Math.max(((endMinutes - startMinutes) / 60) * hourHeight, 20);
     const widthPct = 100 / totalColumns;
     const leftPct = column * widthPct;
     return `top: ${top}px; height: ${height}px; left: calc(${leftPct}% + 2px); width: calc(${widthPct}% - 6px); background: ${event.color}80; border-left: 4px solid ${event.color}; color: var(--text-primary);`;
@@ -485,7 +488,7 @@
 
   function columnMinutes(e: MouseEvent, col: HTMLElement): number {
     // getBoundingClientRect().top is already scroll-adjusted (viewport coords)
-    return minutesAtY(e.clientY - col.getBoundingClientRect().top, HOUR_HEIGHT);
+    return minutesAtY(e.clientY - col.getBoundingClientRect().top, hourHeight);
   }
 
   function selectBetween(date: Date, anchor: number, slot: number) {
@@ -630,7 +633,7 @@
     const o = drag.origStart;
     const duration = drag.origEnd.getTime() - o.getTime();
     const start = drag.kind === 'timed'
-      ? new Date(y, m - 1, d, 0, draggedStartMinutes(o.getHours() * 60 + o.getMinutes(), e.clientY - drag.y, HOUR_HEIGHT, duration / 60000))
+      ? new Date(y, m - 1, d, 0, draggedStartMinutes(o.getHours() * 60 + o.getMinutes(), e.clientY - drag.y, hourHeight, duration / 60000))
       : new Date(y, m - 1, d, o.getHours(), o.getMinutes(), o.getSeconds());
     drag.start = start;
     // A whole-day move shifts both ends by calendar days, so a clock change on the way adds no day.
@@ -676,36 +679,15 @@
     setTimeout(() => window.removeEventListener('click', stop, true), 0);
   }
 
-  // Auto-scroll Day/Week view to earliest event or 6 AM (minus 15 min gap)
-  let lastAutoScroll = '';
+  // Day and week views open centred on 12:00; scrolling afterwards is the user's own.
+  let centredView = '';
   $effect(() => {
-    if (!timeGridScrollEl || viewMode === 'month') return;
-
-    // Track the view, the dates and the stored events only: a drag's state must not scroll the grid.
-    const days = viewMode === 'day' ? [currentDate] : weekDays;
-    void events; void visibleCategories;
-    const dayEvents = untrack(() => days.flatMap((d) => getEventsForDay(d)));
-
-    // Earliest event start in minutes from midnight
-    let earliestMinutes = 6 * 60; // default 6:00 AM
-    for (const ev of dayEvents) {
-      const m = ev.start.getHours() * 60 + ev.start.getMinutes();
-      if (m < earliestMinutes) earliestMinutes = m;
-    }
-
-    // Subtract 15 min gap, clamp to 0
-    const scrollMinutes = Math.max(0, earliestMinutes - 15);
-    const scrollPx = (scrollMinutes / 60) * HOUR_HEIGHT;
-    // A save that leaves the target unchanged keeps the user's own scroll position.
-    const key = `${viewMode}|${days[0]?.toDateString()}|${scrollPx}`;
-    if (key === lastAutoScroll) return;
-    lastAutoScroll = key;
-
-    // Use tick-like delay so DOM is ready
+    if (viewMode === 'month') { centredView = ''; return; }
+    if (!timeGridScrollEl || !gridHeight || centredView === viewMode) return;
+    centredView = viewMode;
+    const noon = 12 * untrack(() => hourHeight);
     requestAnimationFrame(() => {
-      if (timeGridScrollEl) {
-        timeGridScrollEl.scrollTop = scrollPx;
-      }
+      if (timeGridScrollEl) timeGridScrollEl.scrollTop = noon - timeGridScrollEl.clientHeight / 2;
     });
   });
 
@@ -1184,8 +1166,8 @@
 
   function scrollSlotIntoView(minutes: number): void {
     if (!timeGridScrollEl) return;
-    const slotTop = (minutes / 60) * HOUR_HEIGHT;
-    const slotBottom = slotTop + HOUR_HEIGHT;
+    const slotTop = (minutes / 60) * hourHeight;
+    const slotBottom = slotTop + hourHeight;
     const { scrollTop, clientHeight } = timeGridScrollEl;
     if (slotTop < scrollTop) {
       timeGridScrollEl.scrollTop = slotTop;
@@ -1664,12 +1646,12 @@
         </div>
 
         <!-- Time grid -->
-        <div class="time-grid-scroll" bind:this={timeGridScrollEl}>
-          <div class="time-grid" style="height: {(END_HOUR - START_HOUR) * HOUR_HEIGHT}px">
+        <div class="time-grid-scroll" bind:this={timeGridScrollEl} bind:clientHeight={gridHeight}>
+          <div class="time-grid" style="height: {(END_HOUR - START_HOUR) * hourHeight}px">
             <!-- Hour lines -->
             <div class="time-gutter-col">
               {#each hours as hour}
-                <div class="time-label" style="top: {hour * HOUR_HEIGHT}px">
+                <div class="time-label" style="top: {hour * hourHeight}px">
                   {#if hour !== 0}
                     {formatRegional(new Date(2024, 0, 1, hour), { hour: 'numeric' })}
                   {/if}
@@ -1680,8 +1662,8 @@
             <div class="day-columns" role="region" aria-label={t('calendar.timeGrid')} aria-describedby="cal-grid-status">
               <div id="cal-grid-status" class="visually-hidden" aria-live="polite">{gridStatus}</div>
               {#each hours as hour}
-                <div class="hour-line" style="top: {hour * HOUR_HEIGHT}px"></div>
-                <div class="half-hour-line" style="top: {hour * HOUR_HEIGHT + HOUR_HEIGHT / 2}px"></div>
+                <div class="hour-line" style="top: {hour * hourHeight}px"></div>
+                <div class="half-hour-line" style="top: {hour * hourHeight + hourHeight / 2}px"></div>
               {/each}
 
               {#each viewMode === 'day' ? [currentDate] : weekDays as day}
@@ -1698,19 +1680,19 @@
                   {#if viewMode === 'week' && !isWeekday}
                     <div class="non-working-shade" style="top: 0; bottom: 0"></div>
                   {:else if viewMode === 'week' && isWeekday}
-                    <div class="non-working-shade" style="top: 0; height: {8 * HOUR_HEIGHT}px"></div>
-                    <div class="non-working-shade" style="top: {17 * HOUR_HEIGHT}px; bottom: 0"></div>
+                    <div class="non-working-shade" style="top: 0; height: {8 * hourHeight}px"></div>
+                    <div class="non-working-shade" style="top: {17 * hourHeight}px; bottom: 0"></div>
                   {/if}
                   {#if selectedSlot && isSameDay(selectedSlot.date, day) && selectedSlot.minutes !== null}
                     <div
                       class="slot-highlight"
-                      style="top: {(selectedSlot.minutes / 60) * HOUR_HEIGHT}px; height: {HOUR_HEIGHT * SLOT_MINUTES / 60}px"
+                      style="top: {(selectedSlot.minutes / 60) * hourHeight}px; height: {hourHeight * SLOT_MINUTES / 60}px"
                     ></div>
                   {/if}
                   {#if selection && isSameDay(selection.date, day)}
                     <div
                       class="selection-block"
-                      style="top: {(selection.from / 60) * HOUR_HEIGHT}px; height: {((selection.to - selection.from) / 60) * HOUR_HEIGHT}px"
+                      style="top: {(selection.from / 60) * hourHeight}px; height: {((selection.to - selection.from) / 60) * hourHeight}px"
                     >{formatTimeRange(atMinutes(day, selection.from), atMinutes(day, selection.to))}</div>
                   {/if}
                   {#each layoutEventsForDay(getEventsForDay(day)) as { event, column, totalColumns }}
@@ -1745,11 +1727,11 @@
               {#if dayIndex >= 0}
                 <div
                   class="now-dashline"
-                  style="top: {(nowMinutes / 60) * HOUR_HEIGHT}px; left: 60px; width: calc({dayIndex} * (100% - 60px) / {viewMode === 'day' ? 1 : 7})"
+                  style="top: {(nowMinutes / 60) * hourHeight}px; left: 60px; width: calc({dayIndex} * (100% - 60px) / {viewMode === 'day' ? 1 : 7})"
                 ></div>
                 <div
                   class="now-indicator"
-                  style="top: {(nowMinutes / 60) * HOUR_HEIGHT}px; left: calc(60px + {dayIndex} * (100% - 60px) / {viewMode === 'day' ? 1 : 7}); width: calc((100% - 60px) / {viewMode === 'day' ? 1 : 7})"
+                  style="top: {(nowMinutes / 60) * hourHeight}px; left: calc(60px + {dayIndex} * (100% - 60px) / {viewMode === 'day' ? 1 : 7}); width: calc((100% - 60px) / {viewMode === 'day' ? 1 : 7})"
                 >
                   <div class="now-dot"></div>
                   <div class="now-line"></div>
