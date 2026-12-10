@@ -386,6 +386,9 @@ pub struct CalendarCategory {
     /// The server's default calendar, where meeting requests are filed.
     #[serde(default)]
     pub is_default: bool,
+    /// The server refuses new or changed events.
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -4954,6 +4957,12 @@ async fn sync_calendars(
             "UPDATE caldav_collection_state SET is_default = (collection_url = ?2) WHERE account_id = ?1",
             rusqlite::params![account_id, default_url.as_deref().unwrap_or("")],
         ).ok();
+        for cal in &calendars {
+            conn.execute(
+                "UPDATE caldav_collection_state SET read_only = ?3 WHERE account_id = ?1 AND collection_url = ?2",
+                rusqlite::params![account_id, cal.url, cal.read_only as i32],
+            ).ok();
+        }
     }
 
     log::info!("sync_calendars: done for account {} — {} new, {} updated, {} deleted", account_id, total_new, total_updated, total_deleted);
@@ -7812,7 +7821,7 @@ fn query_contact_addresses(conn: &Connection, contact_id: &str, legacy: &Option<
 
 fn query_cal_categories(conn: &Connection, view: &login::View) -> Vec<CalendarCategory> {
     let sql = format!(
-        "SELECT cs.collection_url, cs.display_name, cs.color, cs.visible, cs.calendar_group, cs.is_default
+        "SELECT cs.collection_url, cs.display_name, cs.color, cs.visible, cs.calendar_group, cs.is_default, cs.read_only
          FROM caldav_collection_state cs
          WHERE cs.account_id = ?1{}
          ORDER BY
@@ -7829,6 +7838,7 @@ fn query_cal_categories(conn: &Connection, view: &login::View) -> Vec<CalendarCa
             visible: row.get::<_, i32>(3)? != 0,
             group: row.get(4)?,
             is_default: row.get::<_, i32>(5)? != 0,
+            read_only: row.get::<_, i32>(6)? != 0,
         })
     })
     .unwrap()

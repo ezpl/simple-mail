@@ -25,6 +25,8 @@ pub struct CalendarInfo {
     pub ctag: String,
     /// supported-calendar-component-set, such as VEVENT and VTODO; empty when the server does not say.
     pub components: Vec<String>,
+    /// The server grants privileges on it, but not both writing and adding.
+    pub read_only: bool,
 }
 
 impl CalendarInfo {
@@ -317,6 +319,7 @@ pub async fn list_calendar_collections(home_url: &str, username: &str, password:
     <cs:getctag/>
     <ic:calendar-color/>
     <c:supported-calendar-component-set/>
+    <d:current-user-privilege-set/>
   </d:prop>
 </d:propfind>"#;
 
@@ -386,6 +389,7 @@ fn parse_calendar_propfind(xml: &str, base_url: &str) -> Result<Vec<CalendarInfo
     let mut current_color = String::new();
     let mut current_components: Vec<String> = Vec::new();
     let mut is_calendar = false;
+    let (mut has_privileges, mut can_write, mut can_bind) = (false, false, false);
     let mut current_tag = String::new();
     let mut buf = Vec::new();
 
@@ -404,7 +408,12 @@ fn parse_calendar_propfind(xml: &str, base_url: &str) -> Result<Vec<CalendarInfo
                         current_color.clear();
                         current_components.clear();
                         is_calendar = false;
+                        (has_privileges, can_write, can_bind) = (false, false, false);
                     }
+                    "privilege" => has_privileges = true,
+                    "all" | "write" if has_privileges => (can_write, can_bind) = (true, true),
+                    "write-content" if has_privileges => can_write = true,
+                    "bind" if has_privileges => can_bind = true,
                     "prop" => in_prop = true,
                     "calendar" if in_prop => is_calendar = true,
                     "comp" if in_prop => {
@@ -438,6 +447,7 @@ fn parse_calendar_propfind(xml: &str, base_url: &str) -> Result<Vec<CalendarInfo
                                 color,
                                 ctag: current_ctag.clone(),
                                 components: current_components.clone(),
+                                read_only: has_privileges && !(can_write && can_bind),
                             });
                         }
                         in_response = false;

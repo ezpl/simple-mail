@@ -812,7 +812,7 @@
     "tentative": "暫定",
     "decline": "拒絕",
     "sending": "正在傳送…",
-    "rsvpNote": "您的回覆將以郵件傳送給 {organizer}。接受後也會加入上方的行事曆。",
+    "rsvpNote": "您的回覆將以郵件傳送給 {organizer}。接受後也會加入所選的行事曆。",
     "status.ACCEPTED": "已接受",
     "status.TENTATIVE": "暫定",
     "status.DECLINED": "已拒絕",

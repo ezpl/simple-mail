@@ -6,9 +6,11 @@
    * from the message's HTML and nothing remote. A reply goes out only when a
    * button is pressed.
    */
-  import type { CalendarCategory, CalendarInvite } from '$lib/types';
+  import type { CalendarCategory, CalendarInvite, AccountGroup } from '$lib/types';
   import { contactColour } from '$lib/contactColour';
   import Select from './Select.svelte';
+  import { calendarKey, calendarPickerOptions, preferredCalendar, rememberCalendar } from '$lib/calendarPicker.svelte';
+  import { untrack } from 'svelte';
   import { inviteRepeats, inviteWhen } from '$lib/inviteText';
   import { t } from '$lib/i18n/index.svelte';
 
@@ -22,7 +24,10 @@
     inCalendar?: boolean;
     /** The cancellation comes from the stored meeting's organiser and names its occurrence. */
     canRemove?: boolean;
-    onRespond: (response: 'accepted' | 'declined' | 'tentative', calendarId: string) => void;
+    onRespond: (response: 'accepted' | 'declined' | 'tentative', calendarId: string, accountId?: string) => void;
+    accountGroups?: AccountGroup[];
+    /** The calendar the meeting is already in. */
+    currentCalendarId?: string;
     /** Take a cancelled meeting out of the calendar. */
     onRemove: () => void;
     onSaveAs: () => void;
@@ -30,17 +35,23 @@
     sending?: boolean;
   }
 
-  let { invite, categories, savedStatus, inCalendar = false, canRemove = false, onRespond, onRemove, onSaveAs, sending = false }: Props = $props();
+  let { invite, categories, accountGroups = [], currentCalendarId, savedStatus, inCalendar = false, canRemove = false, onRespond, onRemove, onSaveAs, sending = false }: Props = $props();
 
   // An RSVP needs a meeting request and someone to send the answer to.
   let canRespond = $derived(invite.method === 'REQUEST' && !!invite.organizer);
 
-  let calendarId = $state('');
+  let picked = $state('');
   $effect(() => {
-    if (!calendarId) calendarId = categories[0]?.id ?? '';
+    if (!picked) picked = untrack(() => calendarKey(categories.find((c) => c.id === currentCalendarId))) || preferredCalendar(categories);
   });
 
-  let calendarOptions = $derived(categories.map((c) => ({ value: c.id, label: c.name })));
+  let calendarOptions = $derived(calendarPickerOptions(categories, accountGroups, picked));
+
+  function respond(response: 'accepted' | 'declined' | 'tentative') {
+    const cat = categories.find((c) => calendarKey(c) === picked);
+    rememberCalendar(picked);
+    onRespond(response, cat?.id ?? '', cat?.accountId);
+  }
 
   let datesValid = $derived(!isNaN(new Date(invite.start).getTime()) && !isNaN(new Date(invite.end).getTime()));
   let whenLabel = $derived(inviteWhen(invite));
@@ -129,7 +140,7 @@
       <label class="invite-calendar">
         <span>{t('invite.addTo')}</span>
         <Select
-          bind:value={calendarId}
+          bind:value={picked}
           options={calendarOptions}
           disabled={calendarOptions.length === 0}
           placeholder={t('invite.noCalendars')}
@@ -138,9 +149,9 @@
       </label>
       <div class="invite-buttons">
         <button class="invite-btn" onclick={onSaveAs}>{t('readingPane.attachSaveAs')}</button>
-        <button class="invite-btn" aria-pressed={savedStatus === 'DECLINED'} onclick={() => onRespond('declined', calendarId)} disabled={sending}>{t('invite.decline')}</button>
-        <button class="invite-btn" aria-pressed={savedStatus === 'TENTATIVE'} onclick={() => onRespond('tentative', calendarId)} disabled={sending || !datesValid}>{t('invite.tentative')}</button>
-        <button class="invite-btn invite-btn-primary" aria-pressed={savedStatus === 'ACCEPTED'} onclick={() => onRespond('accepted', calendarId)} disabled={sending || !datesValid}>
+        <button class="invite-btn" aria-pressed={savedStatus === 'DECLINED'} onclick={() => respond('declined')} disabled={sending}>{t('invite.decline')}</button>
+        <button class="invite-btn" aria-pressed={savedStatus === 'TENTATIVE'} onclick={() => respond('tentative')} disabled={sending || !datesValid}>{t('invite.tentative')}</button>
+        <button class="invite-btn invite-btn-primary" aria-pressed={savedStatus === 'ACCEPTED'} onclick={() => respond('accepted')} disabled={sending || !datesValid}>
           {sending ? t('invite.sending') : t('invite.accept')}
         </button>
       </div>

@@ -236,6 +236,8 @@ export interface CalendarCategory {
   group: 'my' | 'other';
   /** The server's default calendar, where meeting requests are filed at sync. */
   isDefault?: boolean;
+  /** The server refuses new or changed events. */
+  readOnly?: boolean;
   /** The account that owns the calendar, set where several accounts are shown together. */
   accountId?: string;
 }

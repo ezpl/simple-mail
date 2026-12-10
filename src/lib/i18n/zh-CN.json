@@ -812,7 +812,7 @@
     "tentative": "暂定",
     "decline": "拒绝",
     "sending": "正在发送…",
-    "rsvpNote": "您的答复将以邮件发送给 {organizer}。接受后还会添加到上面的日历。",
+    "rsvpNote": "您的答复将以邮件发送给 {organizer}。接受后还会添加到所选日历。",
     "status.ACCEPTED": "已接受",
     "status.TENTATIVE": "暂定",
     "status.DECLINED": "已拒绝",

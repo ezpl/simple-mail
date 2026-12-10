@@ -812,7 +812,7 @@
     "tentative": "미정",
     "decline": "거절",
     "sending": "보내는 중…",
-    "rsvpNote": "회신이 {organizer} 에게 메일로 전송됩니다. 수락하면 위 캘린더에도 추가됩니다.",
+    "rsvpNote": "회신이 {organizer} 에게 메일로 전송됩니다. 수락하면 선택한 캘린더에도 추가됩니다.",
     "status.ACCEPTED": "수락",
     "status.TENTATIVE": "미정",
     "status.DECLINED": "거절",

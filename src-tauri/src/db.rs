@@ -555,6 +555,7 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
 
     // The server's default calendar, where meeting requests are filed at sync (idempotent)
     conn.execute_batch("ALTER TABLE caldav_collection_state ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0").ok();
+    conn.execute_batch("ALTER TABLE caldav_collection_state ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0").ok();
     // Inbox messages already looked at for a meeting request, so a removed or declined one is not filed again.
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS filed_meeting_requests (

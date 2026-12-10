@@ -73,6 +73,7 @@
     type OutboundEmail,
   } from '$lib/data/dataService';
   import { whenSeen } from '$lib/readDelay';
+  import { loadLastCalendar } from '$lib/calendarPicker.svelte';
   import { asOne, groupCopies, primaryFirst, type Held } from '$lib/duplicates';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -2875,7 +2876,7 @@
   /** RSVP, then file the meeting with the answer. The reply is real mail to
    *  the organiser, so it goes first: if it fails, nothing is filed. A decline
    *  is filed only when the meeting is already in the calendar. */
-  async function handleRespondInvite(response: 'accepted' | 'declined' | 'tentative', calendarId: string) {
+  async function handleRespondInvite(response: 'accepted' | 'declined' | 'tentative', calendarId: string, calendarAccount?: string) {
     const card = inlineInvite;
     // The account the card was answered in, which a switch during the reply must not change.
     const accountId = activeAccountId;
@@ -2886,7 +2887,8 @@
       const existing = eventWithUid(card.invite.uid, undefined, accountId);
       // A declined meeting leaves the calendar, unless the answer is about one occurrence of a stored series.
       if (response === 'declined' && existing && !(card.invite.recurrenceId && existing.recurrence)) fireDeleteCalendarEvent(accountId, existing.id, existing);
-      else if (existing || response !== 'declined') saveInvitation(card.invite, existing?.calendarId ?? calendarId, existing, response, accountId);
+      // A new meeting is filed with the account of the picked calendar.
+      else if (existing || response !== 'declined') saveInvitation(card.invite, existing?.calendarId ?? calendarId, existing, response, existing ? accountId : calendarAccount ?? accountId);
       showToast(t(`invite.replySent.${response}`, { organizer: organizer ?? card.invite.organizer?.email ?? '' }));
     } catch (err) {
       console.error('Failed to send invitation reply:', err);
@@ -3015,7 +3017,7 @@
   // ── Import dialog ──
   let icsImport = $state<{ fileName: string; invites: Invite[] } | null>(null);
   let lastImportCalendarId = $state('');
-  let writableCategories = $derived(calendarCategories.filter((c) => c.group !== 'other'));
+  let writableCategories = $derived(calendarCategories.filter((c) => c.group !== 'other' && !c.readOnly));
 
   function showCalendarFile(fileName: string, invites: Invite[]) {
     if (invites.some((i) => i.method === 'CANCEL' || i.method === 'REPLY')) {
@@ -3069,6 +3071,7 @@
     let unlistenOpen: (() => void) | undefined;
     let unlistenDrop: (() => void) | undefined;
     let unlistenMailArg: (() => void) | undefined;
+    void loadLastCalendar();
     loadLastImportCalendar().then((id) => { if (id) lastImportCalendarId = id; }).catch(() => {});
     launchCalendarFile().then((path) => { if (path) { activeNav = 'calendar'; openCalendarPath(path); } }).catch(() => {});
     listen<string>('calendar:open-file', (e) => { activeNav = 'calendar'; openCalendarPath(e.payload); }).then((u) => (unlistenOpen = u));
@@ -5216,6 +5219,8 @@
     <InvitePreview
       invite={card.invite}
       categories={writableCategories}
+      {accountGroups}
+      currentCalendarId={existing?.calendarId}
       inCalendar={!!existing}
       canRemove={!!existing && cancellationApplies(card.invite, existing, card.from, ownAddresses)}
       savedStatus={myStatus(existing?.attendees)}

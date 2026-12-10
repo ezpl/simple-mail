@@ -812,7 +812,7 @@
     "tentative": "Tentative",
     "decline": "Decline",
     "sending": "Sending…",
-    "rsvpNote": "The reply is emailed to {organizer}. Accepting also adds the meeting to the calendar above.",
+    "rsvpNote": "The reply is emailed to {organizer}. Accepting also adds the meeting to the selected calendar.",
     "status.ACCEPTED": "Accepted",
     "status.TENTATIVE": "Tentative",
     "status.DECLINED": "Declined",

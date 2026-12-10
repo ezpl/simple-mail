@@ -812,7 +812,7 @@
     "tentative": "Provisional",
     "decline": "Rechazar",
     "sending": "Enviando…",
-    "rsvpNote": "Tu respuesta se envía por correo a {organizer}. Al aceptar, la reunión también se añade al calendario de arriba.",
+    "rsvpNote": "Tu respuesta se envía por correo a {organizer}. Al aceptar, la reunión también se añade al calendario seleccionado.",
     "status.ACCEPTED": "Aceptada",
     "status.TENTATIVE": "Provisional",
     "status.DECLINED": "Rechazada",

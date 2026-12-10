@@ -24,6 +24,7 @@
   import { firstDayOfWeek, firstWeekRule, showWeekNumbers, formatLocale } from '$lib/regional.svelte';
   import DatePicker from './DatePicker.svelte';
   import Select from './Select.svelte';
+  import { calendarKey, calendarPickerOptions, preferredCalendar, rememberCalendar } from '$lib/calendarPicker.svelte';
   import TimePicker from './TimePicker.svelte';
 
   interface Props {
@@ -752,7 +753,6 @@
   let evDescription = $state('');
   // The chosen calendar as "account|calendar": two accounts may use the same calendar id.
   let evCalendarKey = $state('');
-  const calendarKey = (c: CalendarCategory | undefined) => (c ? `${c.accountId ?? ''}|${c.id}` : '');
   let evCalendarId = $derived(evCalendarKey.slice(evCalendarKey.indexOf('|') + 1));
   let evCalendarAccount = $derived(evCalendarKey.slice(0, Math.max(0, evCalendarKey.indexOf('|'))) || undefined);
   let evIsAllDay = $state(false);
@@ -848,8 +848,9 @@
   ]);
 
   // Any account's calendar, for a new event and for moving or duplicating a saved one.
-  let calendarOptions = $derived(categories
-    .map((c) => ({ value: calendarKey(c), label: accountGroups.length ? `${calendarDisplayName(c)} (${accountGroups.find((g) => g.id === c.accountId)?.label ?? ''})` : calendarDisplayName(c) })));
+  // A saved event's own calendar, listed even when read-only.
+  let ownCalendarKey = $state('');
+  let calendarOptions = $derived(calendarPickerOptions(categories, accountGroups, ownCalendarKey, calendarDisplayName));
 
   let showDeleteRecurDialog = $state(false);
   /** An edit or drop of one occurrence of a series, waiting for the choice of occurrences it applies to. */
@@ -964,7 +965,8 @@
     evTitle = '';
     evLocation = '';
     evDescription = '';
-    evCalendarKey = calendarKey(categories[0]);
+    ownCalendarKey = '';
+    evCalendarKey = preferredCalendar(categories);
     evIsAllDay = false;
     evIsOnline = false;
     evMeetingUrl = '';
@@ -995,7 +997,7 @@
     evTitle = event.title;
     evLocation = event.location ?? '';
     evDescription = event.description ?? '';
-    evCalendarKey = calendarKey(categories.find((c) => c.id === event.calendarId));
+    evCalendarKey = ownCalendarKey = calendarKey(categories.find((c) => c.id === event.calendarId));
     evIsAllDay = event.isAllDay;
     evIsOnline = event.isOnlineMeeting ?? false;
     evMeetingUrl = event.meetingUrl ?? '';
@@ -1065,6 +1067,7 @@
     const end = new Date(y, m - 1, d + endDays, evIsAllDay ? 23 : eh, evIsAllDay ? 59 : em);
     if (end < start) { document.getElementById('ev-end')?.focus(); return; }
     const cat = categories.find((c) => calendarKey(c) === evCalendarKey);
+    rememberCalendar(evCalendarKey);
 
     // Auto-set yearly recurrence for birthday/anniversary calendars
     const catName = (cat?.name ?? '').toLowerCase();
@@ -2048,7 +2051,7 @@
           <button class="btn btn-danger" onclick={deleteEvent}>{t('common.delete')}</button>
           {#if onDuplicateEvent}
             <button class="btn btn-secondary" data-tooltip={t('calendar.duplicateHint')}
-              onclick={() => { if (editingEventId) onDuplicateEvent(editingEventId, evCalendarAccount, evCalendarId); closeEventModal(); }}>{t('calendar.duplicate')}</button>
+              onclick={() => { if (editingEventId) { rememberCalendar(evCalendarKey); onDuplicateEvent(editingEventId, evCalendarAccount, evCalendarId); } closeEventModal(); }}>{t('calendar.duplicate')}</button>
           {/if}
         {/if}
         <div class="ev-footer-spacer"></div>
