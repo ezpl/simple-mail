@@ -26,6 +26,7 @@
   import Select from './Select.svelte';
   import { calendarKey, calendarPickerOptions, preferredCalendar, rememberCalendar } from '$lib/calendarPicker.svelte';
   import TimePicker from './TimePicker.svelte';
+  import type { LinkedMail } from '$lib/data/dataService';
 
   interface Props {
     events: CalendarEvent[];
@@ -39,7 +40,9 @@
     onDeleteEvent?: (eventId: string, instanceDate?: string, deleteMode?: 'single' | 'future' | 'all') => void;
     requestNewEvent?: number;
     onResetNewEvent?: () => void;
-    prefillMeeting?: { title: string; attendees: EventAttendee[] } | null;
+    /** A new event opened filled in: a meeting with a contact, or the AI service's suggestion from a message
+     *  (its own id, local start and end as "YYYY-MM-DDTHH:MM" or a date, place and calendar). */
+    prefillMeeting?: { title: string; attendees: EventAttendee[]; id?: string; start?: string; end?: string; allDay?: boolean; location?: string; calendarKey?: string } | null;
     onResetPrefillMeeting?: () => void;
     searchQuery?: string;
     calFocusedPane?: 'none' | 'cal-sidebar' | 'cal-main';
@@ -53,9 +56,12 @@
     ownAddresses?: string[];
     /** One header per account above its calendars; empty with a single account. */
     accountGroups?: AccountGroup[];
+    /** The mail and tickets linked to an event, shown in its details. */
+    loadLinkedMail?: (eventId: string) => Promise<LinkedMail[]>;
+    onOpenLinkedAttachment?: (mail: LinkedMail, index: number) => void;
   }
 
-  let { events, categories, viewMode, contacts = [], onSaveEvent, onDuplicateEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest, onRespondEvent, onVisibilityChange, ownAddresses = [], accountGroups = [] }: Props = $props();
+  let { events, categories, viewMode, contacts = [], onSaveEvent, onDuplicateEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest, onRespondEvent, onVisibilityChange, ownAddresses = [], accountGroups = [], loadLinkedMail, onOpenLinkedAttachment }: Props = $props();
 
   /** Someone else organised it: only the user's own answer can change. */
   function isInvitation(e: CalendarEvent): boolean {
@@ -694,6 +700,8 @@
   // ── Event Edit/Create Modal ──
   let showEventModal = $state(false);
   let editingEventId = $state<string | null>(null);
+  /** The id a new event opened from a suggestion is saved under, so its mail can be linked once saved. */
+  let prefillId: string | null = null;
   /** Start of the occurrence a series was opened from, for the choice of occurrences on save. */
   let editingOccurrence: Date | null = null;
 
@@ -933,6 +941,7 @@
 
   function openNewEvent(range?: { date: Date; from: number; to: number }) {
     editingEventId = null;
+    prefillId = null;
     editingOccurrence = null;
     const d = range?.date ?? selectedSlot?.date ?? currentDate;
     const { from, to } = range ?? oneHourFrom(selectedSlot?.minutes ?? 9 * 60);
@@ -1064,7 +1073,7 @@
     } : undefined;
 
     const ev: CalendarEvent = {
-      id: editingEventId ?? crypto.randomUUID(),
+      id: editingEventId ?? prefillId ?? crypto.randomUUID(),
       title: evTitle.trim(),
       start,
       end,
@@ -1227,6 +1236,15 @@
     return !!selectedEvent;
   }
 
+  // The mail and tickets linked to the event whose details are open.
+  let linkedMail = $state<LinkedMail[]>([]);
+  $effect(() => {
+    const id = selectedEvent?.id;
+    linkedMail = [];
+    if (!id || !loadLinkedMail) return;
+    loadLinkedMail(id).then((list) => { if (selectedEvent?.id === id) linkedMail = list; }).catch(() => {});
+  });
+
   // React to external request to open new event modal
   $effect(() => {
     if (requestNewEvent && requestNewEvent > 0) {
@@ -1237,13 +1255,28 @@
 
   // React to prefilled meeting request (e.g. from Contacts "Meet" button)
   $effect(() => {
-    if (prefillMeeting) {
+    const p = prefillMeeting;
+    if (p) untrack(() => {
       openNewEvent();
-      evTitle = prefillMeeting.title;
-      evAttendees = prefillMeeting.attendees;
-      evIsOnline = true;
+      evTitle = p.title;
+      evAttendees = p.attendees;
+      if (p.start) {
+        prefillId = p.id ?? null;
+        evLocation = p.location ?? '';
+        if (p.calendarKey && categories.some((c) => !c.readOnly && calendarKey(c) === p.calendarKey)) evCalendarKey = p.calendarKey;
+        evIsAllDay = !!p.allDay;
+        evDate = p.start.slice(0, 10);
+        if (p.start.length >= 16) setStartTime(p.start.slice(11, 16));
+        if (p.end && p.end.slice(0, 10) >= evDate) {
+          evEndDays = Math.round((new Date(p.end.slice(0, 10) + 'T00:00:00').getTime() - new Date(evDate + 'T00:00:00').getTime()) / 86400000);
+          if (p.end.length >= 16) evEndTime = p.end.slice(11, 16);
+        }
+        currentDate = new Date(evDate + 'T00:00:00');
+      } else {
+        evIsOnline = true;
+      }
       onResetPrefillMeeting?.();
-    }
+    });
   });
 </script>
 
@@ -1791,6 +1824,19 @@
           {/if}
           {#if selectedEvent.description}
             <div class="event-detail-desc">{selectedEvent.description}</div>
+          {/if}
+          {#if linkedMail.length > 0}
+            <div class="event-detail-attendees">
+              <h4>{t('calendarSuggest.linkedMail')}</h4>
+              {#each linkedMail as mail (mail.emailId)}
+                <div class="event-linked-mail">
+                  <span>{mail.subject} · {mail.from} · {formatRegional(new Date(mail.date), { month: 'short', day: 'numeric' })}</span>
+                  {#each mail.attachments as a (a.index)}
+                    <button type="button" class="btn btn-secondary event-linked-file" onclick={() => onOpenLinkedAttachment?.(mail, a.index)}>{a.filename}</button>
+                  {/each}
+                </div>
+              {/each}
+            </div>
           {/if}
           {#if selectedEvent.organizer}
             <div class="event-detail-row">
@@ -2939,6 +2985,20 @@
     padding-top: 8px;
     border-top: 1px solid var(--border-light);
     margin-top: 4px;
+  }
+
+  .event-linked-mail {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--text-primary);
+  }
+
+  .event-linked-file {
+    font-size: 12px;
+    padding: 2px 8px;
   }
 
   .event-detail-attendees {

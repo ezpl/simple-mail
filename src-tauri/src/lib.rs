@@ -41,6 +41,7 @@ mod star_reminders;
 mod sorting;
 mod mail_rules;
 mod code_expiry;
+mod calendar_suggest;
 
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1916,6 +1917,25 @@ fn mail_rule_suggestion(state: tauri::State<'_, AppState>, account_id: String) -
 fn dismiss_mail_rule_suggestion(state: tauri::State<'_, AppState>, account_id: String, sender: String, folder: String) -> Result<(), String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     mail_rules::dismiss(&conn, &account_id, &sender, &folder).map_err(|e| e.to_string())
+}
+
+/// An event the AI service finds in an opened message, read once per message (calendar_suggest.rs).
+#[tauri::command]
+async fn calendar_suggestion(state: tauri::State<'_, AppState>, email_id: String) -> Result<Option<calendar_suggest::Suggestion>, String> {
+    calendar_suggest::suggestion(&state.db, &email_id).await
+}
+
+/// Link a mail and its tickets to an event; returns the title with the mail's references appended.
+#[tauri::command]
+fn link_mail_to_event(state: tauri::State<'_, AppState>, event_id: String, account_id: String, email_id: String, title: String) -> Result<String, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    calendar_suggest::link(&conn, &event_id, &account_id, &email_id, &title)
+}
+
+#[tauri::command]
+fn event_linked_mail(state: tauri::State<'_, AppState>, event_id: String) -> Result<Vec<calendar_suggest::LinkedMail>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    calendar_suggest::linked_mail(&conn, &event_id)
 }
 
 #[tauri::command]
@@ -8496,6 +8516,7 @@ pub fn run() {
             star_reminders::init_tables(&conn).expect("failed to initialize star reminder table");
             mail_rules::init_tables(&conn).expect("failed to initialize mail rule tables");
             code_expiry::init_tables(&conn).expect("failed to initialize code expiry table");
+            calendar_suggest::init_tables(&conn).expect("failed to initialize calendar suggestion tables");
 
             // Only seed mock data in debug builds (tauri dev).
             // Release builds (tauri build) start with an empty database.
@@ -8575,6 +8596,9 @@ pub fn run() {
             run_mail_rule,
             mail_rule_suggestion,
             dismiss_mail_rule_suggestion,
+            calendar_suggestion,
+            link_mail_to_event,
+            event_linked_mail,
             ai_overview,
             delete_email,
             empty_folder,

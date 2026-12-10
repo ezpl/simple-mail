@@ -69,6 +69,8 @@
     onLabelClick?: (label: string) => void;
     /** A meeting invitation in this message, shown in place of its .ics attachments. */
     invitationCard?: Snippet;
+    /** The AI service's calendar suggestion for this message, shown at its top. */
+    calendarLine?: Snippet;
     /** Every message of the conversation, oldest first, this one included. */
     conversation?: Email[];
     /** The conversation's grouping key, which a message joining it does not change. */
@@ -120,7 +122,7 @@
     onAiDraft?: (email: Email) => void;
   }
 
-  let { email, onMailto,loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], threadKey = '', newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored, onSetSenderPicture, onReact, onToggleStar, onStarMenu, onReminderDone, aiDraftEnabled = false, aiDraftBusy = false, onAiDraft }: Props = $props();
+  let { email, onMailto,loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, calendarLine, conversation = [], threadKey = '', newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored, onSetSenderPicture, onReact, onToggleStar, onStarMenu, onReminderDone, aiDraftEnabled = false, aiDraftBusy = false, onAiDraft }: Props = $props();
 
   const REACTIONS = ['👍', '❤️', '😆', '😮', '😢', '🎉'];
   // The message whose reaction choices are open.
@@ -923,6 +925,7 @@
 {#snippet messageExtras(m: Email)}
   {@const open = m.id === email?.id}
   {@const sorted = sortingLine(m)}
+  {#if open && calendarLine}{@render calendarLine()}{/if}
   {#if sorted}<div class="sorting-line">{sorted}</div>{/if}
   {#if m.reactions?.length || (onReact && m.messageId && !isOwn(m) && m.folder !== 'drafts')}
     <div class="reactions">

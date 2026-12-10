@@ -824,6 +824,51 @@ export async function unsubscribe(accountId: string, emailId: string): Promise<s
   return (await inv('unsubscribe', { accountId, emailId })) as string | null;
 }
 
+/** An event the AI service finds in an opened message (calendar_suggest.rs). */
+export interface CalendarSuggestion {
+  kind: string;
+  /** With the references in brackets. */
+  title: string;
+  /** Local "YYYY-MM-DDTHH:MM", or "YYYY-MM-DD" for a whole day. */
+  start: string;
+  end: string;
+  allDay: boolean;
+  place: string;
+  references: string[];
+  /** The target calendar, "account|calendar". */
+  calendarKey: string;
+  matchKind: 'none' | 'sure' | 'uncertain';
+  eventId: string;
+}
+
+export interface LinkedMail {
+  emailId: string;
+  accountId: string;
+  subject: string;
+  from: string;
+  date: string;
+  attachments: { index: number; filename: string }[];
+}
+
+export async function calendarSuggestion(emailId: string): Promise<CalendarSuggestion | null> {
+  const inv = isTauri() ? await getInvoke() : null;
+  if (!inv) return null;
+  return (await inv('calendar_suggestion', { emailId })) as CalendarSuggestion | null;
+}
+
+/** Link a mail and its tickets to an event; resolves to the title with the mail's references appended. */
+export async function linkMailToEvent(eventId: string, accountId: string, emailId: string, title: string): Promise<string> {
+  const inv = isTauri() ? await getInvoke() : null;
+  if (!inv) return title;
+  return (await inv('link_mail_to_event', { eventId, accountId, emailId, title })) as string;
+}
+
+export async function eventLinkedMail(eventId: string): Promise<LinkedMail[]> {
+  const inv = isTauri() ? await getInvoke() : null;
+  if (!inv) return [];
+  return (await inv('event_linked_mail', { eventId })) as LinkedMail[];
+}
+
 /** Who an unsubscribe for the message reaches: a web host or a mail address. */
 export async function unsubscribeTarget(emailId: string): Promise<string> {
   if (!isTauri()) return '';

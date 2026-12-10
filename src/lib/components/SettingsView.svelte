@@ -30,6 +30,7 @@
   import { updates, setCheckForUpdates, setInstallAutomatically, checkForUpdateNow } from '$lib/updates.svelte';
   import { remoteImages, forgetSender, forgetDomain } from '$lib/remoteImages.svelte';
   import { blockedTypes, setBlockedTypes, restoreBlockedTypes } from '$lib/blockedTypes.svelte';
+  import { calendarPickerOptions } from '$lib/calendarPicker.svelte';
   import CollapsibleSection from './CollapsibleSection.svelte';
   import { ask } from '@tauri-apps/plugin-dialog';
   import type { StorageInfo } from '$lib/data/dataService';
@@ -1688,6 +1689,35 @@
   function toggleCodeExpiry() {
     codeExpirySince = codeExpirySince ? '' : new Date().toISOString();
     fireSetSetting(CODE_EXPIRY_KEY, codeExpirySince);
+  }
+
+  // ── Calendar suggestions: the target calendar as "account|calendar", '' when off ──
+  const CALENDAR_SUGGEST_KEY = 'ai_calendar_target';
+  let calendarTarget = $state('');
+  /** Switched on and waiting for a calendar: nothing is stored until one is chosen. */
+  let calendarChoosing = $state(false);
+  $effect(() => {
+    if (selectedTab !== 'ai') return;
+    loadSetting(CALENDAR_SUGGEST_KEY).then((v) => { calendarTarget = v ?? ''; }).catch(() => {});
+  });
+  let calendarTargetOptions = $derived(calendarPickerOptions(
+    accounts.flatMap((a) => a.calendarCategories.filter((c) => c.group !== 'other').map((c) => ({ ...c, accountId: a.id }))),
+    accounts.length > 1 ? accounts.map((a) => ({ id: a.id, label: a.email, name: a.name, email: a.email, color: a.color, initials: a.initials })) : [],
+    calendarTarget,
+  ));
+  function toggleCalendarSuggest() {
+    if (calendarTarget || calendarChoosing) {
+      calendarTarget = '';
+      calendarChoosing = false;
+      fireSetSetting(CALENDAR_SUGGEST_KEY, '');
+    } else {
+      calendarChoosing = true;
+    }
+  }
+  function chooseCalendarTarget(v: unknown) {
+    calendarTarget = String(v ?? '');
+    calendarChoosing = !calendarTarget;
+    fireSetSetting(CALENDAR_SUGGEST_KEY, calendarTarget);
   }
 
   // ── Mail rules ──
@@ -3442,6 +3472,29 @@
                 </div>
                 {#if !aiForm.baseUrl.trim()}<p class="dav-description">{t('codeExpiry.needsLanguageModel')}</p>{/if}
                 <p class="dav-description"><strong>{t('settings.aiPrivacyLabel')}</strong> {t('codeExpiry.aiStatement')}</p>
+              </div>
+            </section>
+
+            <section class="settings-section">
+              <h4 class="section-title"><span class="ai-mark">AI</span> {t('calendarSuggest.title')}</h4>
+              <p class="dav-description">{t('calendarSuggest.description')}</p>
+              <div class="detail-form">
+                <div class="form-row toggle-row">
+                  <button type="button" class="toggle-switch" class:on={!!calendarTarget || calendarChoosing} aria-pressed={!!calendarTarget || calendarChoosing} aria-label={t('calendarSuggest.enable')}
+                    disabled={!aiForm.baseUrl.trim()} onclick={toggleCalendarSuggest}>
+                    <span class="toggle-knob"></span>
+                  </button>
+                  <span class="form-label toggle-label">{t('calendarSuggest.enable')}</span>
+                </div>
+                {#if calendarTarget || calendarChoosing}
+                  <div class="form-row">
+                    <label class="form-label" for="calendar-suggest-target">{t('calendarSuggest.calendar')}</label>
+                    <Select id="calendar-suggest-target" value={calendarTarget} options={calendarTargetOptions} placeholder={t('calendarSuggest.chooseCalendar')} onchange={chooseCalendarTarget} />
+                  </div>
+                  {#if calendarChoosing}<p class="dav-description">{t('calendarSuggest.needsCalendar')}</p>{/if}
+                {/if}
+                {#if !aiForm.baseUrl.trim()}<p class="dav-description">{t('codeExpiry.needsLanguageModel')}</p>{/if}
+                <p class="dav-description"><strong>{t('settings.aiPrivacyLabel')}</strong> {t('calendarSuggest.aiStatement')}</p>
               </div>
             </section>
           {/if}

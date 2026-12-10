@@ -71,6 +71,11 @@
     addIgnoredAddress,
     removeIgnoredAddress,
     getIgnoredAddresses,
+    calendarSuggestion,
+    linkMailToEvent,
+    eventLinkedMail,
+    type CalendarSuggestion,
+    type LinkedMail,
     type OutboundEmail,
   } from '$lib/data/dataService';
   import { whenSeen } from '$lib/readDelay';
@@ -83,7 +88,7 @@
   import { save as dialogSave, open as dialogOpen } from '@tauri-apps/plugin-dialog';
   import { listen } from '$lib/stores/safeListen';
   import { runSettingsSync, storedSyncProfiles, discoverSyncProfiles } from '$lib/settingsSync';
-  import { formatFullDate } from '$lib/utils';
+  import { formatFullDate, formatRegional } from '$lib/utils';
   import { pictureFromBlob } from '$lib/picture';
   import { contactColour } from '$lib/contactColour';
   import { flagOf, NEXT_FLAG, flagActionKey, type FlagState } from '$lib/flag';
@@ -2531,6 +2536,12 @@
         : [...a.calendarEvents, reified];
       return { ...a, calendarEvents: next };
     });
+    // A new event made from a message's suggestion: the mail and its tickets are linked to it now it is saved.
+    const suggested = suggestedEvents.get(ev.requestedId);
+    if (suggested) {
+      suggestedEvents.delete(ev.requestedId);
+      void linkMailToEvent(reified.id, suggested.accountId, suggested.emailId, reified.title).catch(() => {});
+    }
     // If undo registered the old (requested) id, swap it to the canonical id.
     if (undoCalendar?.action === 'createEvent' && undoCalendar.eventId === ev.requestedId) {
       undoCalendar = { ...undoCalendar, eventId: reified.id };
@@ -4755,7 +4766,57 @@
 
   // Trigger counters — bumped to signal child components to open modals
   let newEventTrigger = $state(0);
-  let prefillMeeting = $state<{ title: string; attendees: import('$lib/types').EventAttendee[] } | null>(null);
+  let prefillMeeting = $state<{ title: string; attendees: import('$lib/types').EventAttendee[]; id?: string; start?: string; end?: string; allDay?: boolean; location?: string; calendarKey?: string } | null>(null);
+
+  // ── AI calendar suggestion for the opened message (calendar_suggest.rs) ──
+  let calendarSuggest = $state<{ emailId: string; accountId: string; s: CalendarSuggestion } | null>(null);
+  /** New events opened from a suggestion, by the id the editor saves them under: the mail to link once saved. */
+  const suggestedEvents = new Map<string, { emailId: string; accountId: string }>();
+  let suggestAsked = '';
+  $effect(() => {
+    const m = selectedEmail;
+    const accountId = activeAccountId;
+    // Read once the body is there; the backend answers from its stored reading after the first time.
+    const key = m && m.body && accountId ? m.id : '';
+    if (key === suggestAsked) return;
+    suggestAsked = key;
+    calendarSuggest = null;
+    if (!m || !key || !accountId) return;
+    calendarSuggestion(m.id)
+      .then((s) => { if (s && selectedEmailId === m.id) calendarSuggest = { emailId: m.id, accountId, s }; })
+      .catch(() => {});
+  });
+  const suggestedTarget = (c: { s: CalendarSuggestion }) =>
+    c.s.matchKind === 'none' ? undefined : accounts.flatMap((a) => a.calendarEvents).find((e) => e.id === c.s.eventId);
+
+  function newEventFromSuggestion(c: { emailId: string; accountId: string; s: CalendarSuggestion }) {
+    const id = crypto.randomUUID();
+    suggestedEvents.set(id, { emailId: c.emailId, accountId: c.accountId });
+    prefillMeeting = { id, title: c.s.title, attendees: [], start: c.s.start, end: c.s.end, allDay: c.s.allDay, location: c.s.place, calendarKey: c.s.calendarKey };
+    calendarSuggest = null;
+    activeNav = 'calendar';
+  }
+
+  /** The mail and its tickets join the event; a reference it labels is appended to the event's title. */
+  async function addSuggestionToEvent(c: { emailId: string; accountId: string }, ev: CalendarEvent) {
+    calendarSuggest = null;
+    try {
+      const title = await linkMailToEvent(ev.id, c.accountId, c.emailId, ev.title);
+      // Someone else's meeting, a meeting with attendees or a series keeps its title.
+      if (title !== ev.title && !ev.organizer && !ev.attendees?.length && !ev.recurrence) void handleSaveEvent({ ...ev, title }, { notify: false });
+      showToast(t('calendarSuggest.added', { title }));
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function openLinkedAttachment(mail: LinkedMail, index: number) {
+    try {
+      await openAttachment(mail.accountId, mail.emailId, index);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
   let newContactTrigger = $state(0);
   let newContactListTrigger = $state(0);
   let editContactTrigger = $state(0);
@@ -5119,7 +5180,7 @@
                   {/if}
                 </div>
               {/if}
-              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} onMailto={(href) => openMailWindow({ kind: 'compose', accountId: activeAccountId, mode: 'new', mailto: href, signature: activeAccount?.signature ?? '' })} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} threadKey={selectedEmail ? threadKeys.get(selectedEmail.id) ?? '' : ''} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} onSetSenderPicture={setSenderPicture} onReact={sendReaction} onToggleStar={handleToggleStar} onStarMenu={openStarMenu} onReminderDone={(m) => flagTo(m, 'completed')} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} aiDraftEnabled={aiDraftAvailable} aiDraftBusy={aiDraftLoading} onAiDraft={handleReplyBoxAiDraft} /></div>
+              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} onMailto={(href) => openMailWindow({ kind: 'compose', accountId: activeAccountId, mode: 'new', mailto: href, signature: activeAccount?.signature ?? '' })} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} calendarLine={calendarSuggest && calendarSuggest.emailId === selectedEmailId ? calendarLine : undefined} conversation={selectedConversation} threadKey={selectedEmail ? threadKeys.get(selectedEmail.id) ?? '' : ''} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} onSetSenderPicture={setSenderPicture} onReact={sendReaction} onToggleStar={handleToggleStar} onStarMenu={openStarMenu} onReminderDone={(m) => flagTo(m, 'completed')} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} aiDraftEnabled={aiDraftAvailable} aiDraftBusy={aiDraftLoading} onAiDraft={handleReplyBoxAiDraft} /></div>
             </div>
           {/if}
         {:else if activeNav === 'calendar'}
@@ -5140,6 +5201,8 @@
             onResetNewEvent={() => (newEventTrigger = 0)}
             {prefillMeeting}
             onResetPrefillMeeting={() => (prefillMeeting = null)}
+            loadLinkedMail={eventLinkedMail}
+            onOpenLinkedAttachment={openLinkedAttachment}
             {searchQuery}
             calFocusedPane={focusedPane === 'cal-sidebar' || focusedPane === 'cal-main' ? focusedPane : 'none'}
             {calInnerPane}
@@ -5336,6 +5399,30 @@
   {/if}
   {#if shownError}
     {@render errorBanner()}
+  {/if}
+{/snippet}
+
+{#snippet calendarLine()}
+  {#if calendarSuggest}
+    {@const c = calendarSuggest}
+    {@const target = suggestedTarget(c)}
+    {@const when = c.s.start ? formatRegional(new Date(c.s.allDay ? c.s.start.slice(0, 10) + 'T00:00:00' : c.s.start), c.s.allDay ? { weekday: 'short', day: 'numeric', month: 'short' } : { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''}
+    {#if target || c.s.start}
+      <div class="calendar-suggestion" role="status">
+        <span class="ai-mark">AI</span>
+        {#if target && c.s.matchKind === 'sure'}
+          <span>{t('calendarSuggest.belongs', { event: target.title })}</span>
+          <button class="sync-error-dismiss" onclick={() => addSuggestionToEvent(c, target)}>{t('calendarSuggest.addToEvent')}</button>
+        {:else if target}
+          <span>{t('calendarSuggest.askAdd', { event: target.title })}</span>
+          <button class="sync-error-dismiss" onclick={() => addSuggestionToEvent(c, target)}>{t('calendarSuggest.addToEvent')}</button>
+          <button class="sync-error-dismiss" onclick={() => newEventFromSuggestion(c)}>{t('calendarSuggest.newEvent')}</button>
+        {:else}
+          <span>{t('calendarSuggest.found', { title: c.s.title, when })}</span>
+          <button class="sync-error-dismiss" onclick={() => newEventFromSuggestion(c)}>{t('calendarSuggest.addToCalendar')}</button>
+        {/if}
+      </div>
+    {/if}
   {/if}
 {/snippet}
 
@@ -5735,6 +5822,19 @@
     border-top: 1px solid var(--border-light);
     font-size: 12px;
   }
+  .calendar-suggestion {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 4px 0 8px;
+    padding: 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 13px;
+    color: var(--text-primary);
+  }
+  .calendar-suggestion .sync-error-dismiss { margin-left: 0; border-color: var(--border); color: var(--text-primary); }
   .rule-suggestion .sync-error-dismiss { margin-left: 0; border-color: var(--border); color: var(--text-primary); }
   .ai-mark {
     display: inline-block;
