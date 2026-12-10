@@ -33,6 +33,8 @@
     "tasks": "Tasks (Ctrl+4)"
   },
   "folders": {
+    "allAccounts": "All accounts",
+    "account": "Account",
     "inbox": "Inbox",
     "sent": "Sent",
     "drafts": "Drafts",

@@ -33,6 +33,8 @@
     "tasks": "Attività (Ctrl+4)"
   },
   "folders": {
+    "allAccounts": "Tutti gli account",
+    "account": "Account",
     "inbox": "Posta in arrivo",
     "sent": "Inviati",
     "drafts": "Bozze",

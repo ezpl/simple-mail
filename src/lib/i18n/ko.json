@@ -33,6 +33,8 @@
     "tasks": "할 일 (Ctrl+4)"
   },
   "folders": {
+    "allAccounts": "모든 계정",
+    "account": "계정",
     "inbox": "받은 편지함",
     "sent": "보낸 편지함",
     "drafts": "임시 보관함",

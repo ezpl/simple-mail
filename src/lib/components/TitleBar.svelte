@@ -14,7 +14,6 @@
     onSearch: (query: string) => void;
     accounts: Account[];
     activeAccountId: string;
-    onSelectAccount: (accountId: string) => void;
     onSearchTab?: () => void;
     onSearchEsc?: () => void;
     /** When non-null, a clickable "i" icon appears next to the search box that
@@ -22,7 +21,7 @@
     searchInfoText?: string | null;
   }
 
-  let { activeNav, folderPaneVisible, onToggleFolderPane, searchQuery, onSearch, accounts, activeAccountId, onSelectAccount, onSearchTab, onSearchEsc, searchInfoText = null }: Props = $props();
+  let { activeNav, folderPaneVisible, onToggleFolderPane, searchQuery, onSearch, accounts, activeAccountId, onSearchTab, onSearchEsc, searchInfoText = null }: Props = $props();
 
   let searchInputEl = $state<HTMLInputElement | undefined>();
 
@@ -172,33 +171,8 @@
     </div>
   </div>
 
-  <!-- Right: settings, account, window controls -->
+  <!-- Right: folder pane toggle, window controls -->
   <div class="bar-right">
-    <div class="account-switcher">
-      {#each accounts as account (account.id)}
-        {@const unreadCount = account.emails.filter((e) => !e.isRead && e.folder !== 'sent' && e.folder !== 'drafts' && e.folder !== 'archive' && e.folder !== 'deleted' && e.folder !== 'junk').length}
-        <button
-          class="account-btn"
-          class:active={account.id === activeAccountId}
-          tabindex="-1"
-          data-tooltip="{account.name} ({account.email}){unreadCount ? ` · ${t('titleBar.unread', { count: unreadCount })}` : ''}"
-          data-tooltip-position="bottom"
-          onclick={() => onSelectAccount(account.id)}
-        >
-          <span class="account-avatar" style="background: {account.color}">
-            {#if account.avatarUrl}
-              <img class="account-avatar-img" src={account.avatarUrl} alt={account.name} />
-            {:else}
-              {account.initials}
-            {/if}
-          </span>
-          {#if unreadCount > 0}
-            <span class="unread-badge">{unreadCount > 99 ? '99+' : unreadCount}</span>
-          {/if}
-        </button>
-      {/each}
-    </div>  
-
     <!-- ── Mail Commands ── -->
     <button
       class="titlebar-btn"
@@ -397,85 +371,6 @@
 
   .titlebar-btn.visible {
     visibility:visible;
-  }
-
-  .account-switcher {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    margin: 0 16px;
-  }
-
-  .account-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 30px;
-    height: 30px;
-    border-radius: 50%;
-    transition: transform 0.1s;
-    padding: 0;
-    position: relative;
-    outline: none;
-  }
-
-  .account-btn.active {
-    box-shadow: var(--shadow-md, 0 4px 16px rgba(0, 0, 0, 0.18));
-  }
-
-   .account-btn.active .unread-badge {
-     opacity: 1;
-   }
-
-  .account-btn > .account-avatar {
-    opacity: 0.2;
-    transition: opacity 0.15s;
-  }
-
-  .account-btn:hover > .account-avatar {
-    opacity: 0.75;
-  }
-
-  .account-btn.active > .account-avatar {
-    opacity: 1;
-  }
-
-  .account-avatar {
-    width: 30px;
-    height: 30px;
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 12px;
-    font-weight: 600;
-    color: white;
-    overflow: hidden;
-  }
-
-  .account-avatar-img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-
-  .unread-badge {
-    position: absolute;
-    bottom: 0;
-    right: -2px;
-    min-width: 14px;
-    height: 14px;
-    padding: 0 3px;
-    background: var(--accent);
-    color: var(--text-on-accent);
-    font-size: 9px;
-    font-weight: 700;
-    line-height: 14px;
-    border-radius: 7px;
-    text-align: center;
-    pointer-events: none;
-    box-sizing: border-box;
-    opacity: 0.6;
   }
 
   /* ── Window controls ── */

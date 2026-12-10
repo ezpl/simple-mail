@@ -33,6 +33,8 @@
     "tasks": "タスク (Ctrl+4)"
   },
   "folders": {
+    "allAccounts": "すべてのアカウント",
+    "account": "アカウント",
     "inbox": "受信トレイ",
     "sent": "送信済み",
     "drafts": "下書き",

@@ -33,6 +33,8 @@
     "tasks": "工作 (Ctrl+4)"
   },
   "folders": {
+    "allAccounts": "所有帳戶",
+    "account": "帳戶",
     "inbox": "收件匣",
     "sent": "寄件備份",
     "drafts": "草稿",

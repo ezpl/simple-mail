@@ -33,6 +33,8 @@
     "tasks": "Aufgaben (Strg+4)"
   },
   "folders": {
+    "allAccounts": "Alle Konten",
+    "account": "Konto",
     "inbox": "Posteingang",
     "sent": "Gesendet",
     "drafts": "Entwürfe",

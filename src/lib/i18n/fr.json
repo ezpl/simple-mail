@@ -33,6 +33,8 @@
     "tasks": "Tâches (Ctrl+4)"
   },
   "folders": {
+    "allAccounts": "Tous les comptes",
+    "account": "Compte",
     "inbox": "Boîte de réception",
     "sent": "Envoyés",
     "drafts": "Brouillons",

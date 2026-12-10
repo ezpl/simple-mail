@@ -3,6 +3,7 @@
   import CommandBar from '$lib/components/CommandBar.svelte';
   import NavigationRail from '$lib/components/NavigationRail.svelte';
   import FolderPane from '$lib/components/FolderPane.svelte';
+  import Select from '$lib/components/Select.svelte';
   import { folderDisplayName } from '$lib/folderName';
   import MessageList from '$lib/components/MessageList.svelte';
   import ReadingPane from '$lib/components/ReadingPane.svelte';
@@ -1189,15 +1190,16 @@
       const loadedAccent = await loadAccentColor();
       const loadedLocale = await loadLocale();
       setLocale(loadedLocale ?? detectLocale());
-      const [, lastAccountId, lastFolder] = await Promise.all([
+      const [, lastAccountId, lastFolder, savedView] = await Promise.all([
         Promise.all([loadMailView(), loadFolderColours(), loadSendDelay(), loadRemoteImages(), loadBlockedTypes(), loadUpdateSettings()]),
-        loadSetting('lastAccountId'), loadSetting('lastFolder'),
+        loadSetting('lastAccountId'), loadSetting('lastFolder'), loadSetting('accountView'),
       ]);
+      if (savedView && loadedAccounts.some((a) => a.id === savedView)) accountView = savedView;
       accounts = loadedAccounts;
       theme = loadedTheme;
       accentColor = loadedAccent;
       if (accounts.length > 0) {
-        const startAccount = accounts.find((a) => a.id === lastAccountId) ?? accounts[0];
+        const startAccount = accounts.find((a) => a.id === (accountView === 'all' ? lastAccountId : accountView)) ?? accounts[0];
         applyAccountState(startAccount.id, accounts);
         if (lastFolder && (lastFolder === 'outbox' || lastFolder === 'starred' || startAccount.folders.some((f) => f.id === lastFolder))) handleSelectFolder(lastFolder);
         contactLists = await getContactLists(startAccount.id);
@@ -1363,13 +1365,35 @@
   });
 
   let activeAccount = $derived(accounts.find((a) => a.id === activeAccountId) ?? null);
-  let activeFolders = $derived.by(() => {
-    const list = (activeAccount?.folders ?? []).map((f) => ({ ...f, colour: folderColour(activeAccountId, f.id) }));
+  let activeFolders = $derived(foldersOf(activeAccount));
+  function foldersOf(acct: Account | null) {
+    const list = (acct?.folders ?? []).map((f) => ({ ...f, colour: folderColour(acct!.id, f.id) }));
     // The Outbox is local to this PC; the server has no such folder.
     const outbox = { id: 'outbox', name: t('folders.outbox'), icon: 'outbox', isFavorite: false };
     const after = list.findIndex((f) => f.id === 'drafts');
     return after < 0 ? [...list, outbox] : [...list.slice(0, after + 1), outbox, ...list.slice(after + 1)];
-  });
+  }
+
+  // 'all', or the one account whose folders the sidebar shows.
+  let accountView = $state('all');
+  let sidebarAccounts = $derived(accountView === 'all' ? accounts : accounts.filter((a) => a.id === accountView));
+  const accountName = (a: Account) => a.alias || a.name;
+  /** The name, with the address where another account has the same name. */
+  const accountLabel = (a: Account) =>
+    accounts.some((b) => b.id !== a.id && accountName(b) === accountName(a)) ? `${accountName(a)} (${a.email})` : accountName(a);
+
+  function chooseAccountView(value: string) {
+    accountView = value;
+    if (value !== 'all') void handleSelectAccount(value);
+  }
+
+  /** A folder action in another account's pane first puts that account on screen. */
+  function inAccount<A extends unknown[]>(accountId: string, fn: (...args: A) => void) {
+    return (...args: A) => {
+      if (accountId !== activeAccountId) { void handleSelectAccount(accountId); focusedPane = 'folders'; }
+      fn(...args);
+    };
+  }
 
   // ── Outbox: messages not yet accepted by the server ──
   let outboxEntries = $state<OutboxEntry[]>([]);
@@ -1647,6 +1671,7 @@
     if (startupStatus !== 'ready' || !activeAccountId) return;
     fireSetSetting('lastAccountId', activeAccountId);
     fireSetSetting('lastFolder', activeFolder);
+    fireSetSetting('accountView', accountView);
   });
 
   async function closeAppWindow() {
@@ -1660,6 +1685,7 @@
   }
 
   async function handleSelectAccount(accountId: string) {
+    if (accountView !== 'all') accountView = accountId;
     if (accountId === activeAccountId) return;
     // Persist any open draft, then hand the outgoing account's entry the live
     // drafts — they exist only in the emails array until a sync reloads from
@@ -2044,8 +2070,9 @@
   /** Message whose last body fetch was rejected; the pane shows why it is empty. */
   let bodyFetchFailedId = $state<string | null>(null);
 
-  let unreadCounts = $derived(
-    emails.reduce(
+  let unreadCounts = $derived(unreadCountsOf(emails));
+  function unreadCountsOf(list: Email[]) {
+    return list.reduce(
       (acc, e) => {
         if (e.folder === 'drafts' && !e.isSending) {
           acc[e.folder] = (acc[e.folder] || 0) + 1;
@@ -2055,15 +2082,16 @@
         return acc;
       },
       {} as Record<string, number>
-    )
-  );
+    );
+  }
 
-  let folderEmailCounts = $derived(
-    emails.reduce(
+  let folderEmailCounts = $derived(folderCountsOf(emails));
+  function folderCountsOf(list: Email[]) {
+    return list.reduce(
       (acc, e) => { acc[e.folder] = (acc[e.folder] || 0) + 1; return acc; },
       {} as Record<string, number>
-    )
-  );
+    );
+  }
 
   // Track body-fetch in-flight to dedupe fire calls. Cleared when the
   // mail:email-body-fetched echo arrives.
@@ -2419,6 +2447,8 @@
     } else {
       const next = [...accounts, merged];
       accounts = next;
+      // A new account never takes the others out of sight.
+      accountView = 'all';
       applyAccountState(merged.id, next);
       // A new account still needs its servers; setup ends when they are saved.
       if (isAccountFullyConfigured(merged)) requireAccountSetup = false;
@@ -2428,6 +2458,7 @@
   function applySettingsAccountRemovedEcho(ev: SettingsAccountRemovedEvent) {
     if (!accounts.some((a) => a.id === ev.accountId)) return;
     accounts = accounts.filter((a) => a.id !== ev.accountId);
+    if (accountView === ev.accountId) accountView = 'all';
     if (activeAccountId === ev.accountId) {
       const fallback = accounts[0];
       if (fallback) {
@@ -3303,10 +3334,11 @@
   }
 
   /** Starred messages whose reminder is due, for the count beside Starred. */
-  let dueCount = $derived.by(() => {
+  let dueCount = $derived(dueCountOf(emails));
+  function dueCountOf(list: Email[]) {
     const now = clockNow().getTime();
-    return emails.filter((e) => isDue(e, now) && e.folder !== 'deleted').length;
-  });
+    return list.filter((e) => isDue(e, now) && e.folder !== 'deleted').length;
+  }
 
   // Pin and focus set one value on every message of a conversation row, as star does.
   function handleTogglePin(email: Email) {
@@ -4341,7 +4373,9 @@
   let contactsViewRef = $state<{ navigateArrow: (key: string) => void; emailSelected: () => void; meetSelected: () => void; callSelected: () => void; toggleSelectedFavorite: () => void; toggleShowMuted: () => void } | null>(null);
   let calendarViewRef = $state<{ navigateCalList: (key: string) => 'at-top' | 'at-bottom' | 'moved'; navigateMiniCal: (key: string) => void; navigateMainCal: (key: string, shift?: boolean) => void; clearSelection: () => boolean; goToToday: () => void; focusSearchResults: () => void; navigateSearchResults: (key: string) => boolean; toggleFocusedCalListItem: () => boolean; editSearchSelectedEvent: () => void; deleteSearchSelectedEvent: () => void; joinMeeting: () => boolean; hasDetailModal: () => boolean } | null>(null);
   let messageListRef = $state<{ cycleInboxTab: () => boolean; neighbour: (down: boolean) => Email | null; extend: (down: boolean) => Email | null; selectAll: () => void } | null>(null);
-  let folderPaneRef = $state<{ neighbour: (down: boolean) => string | null; startCreate: (parent: string) => void; handleKey: (ev: KeyboardEvent, id: string) => boolean; folderRenamed: (oldId: string, newId: string) => void } | null>(null);
+  type FolderPaneApi = { neighbour: (down: boolean) => string | null; startCreate: (parent: string) => void; handleKey: (ev: KeyboardEvent, id: string) => boolean; folderRenamed: (oldId: string, newId: string) => void };
+  let folderPanes = $state<Record<string, FolderPaneApi>>({});
+  let folderPaneRef = $derived(folderPanes[activeAccountId] ?? null);
 
   /** A folder's name in the interface language, or its id when the account has no such folder. */
   function folderTitle(folders: Account['folders'] | undefined, id: string): string {
@@ -4415,7 +4449,6 @@
     onSearch={(q) => (searchQuery = q)}
     {accounts}
     {activeAccountId}
-    onSelectAccount={handleSelectAccount}
     onSearchTab={handleSearchTab}
     onSearchEsc={handleSearchEsc}
     searchInfoText={searchInfoText}
@@ -4538,26 +4571,46 @@
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div style="display:contents" onmousedown={() => (focusedPane = 'folders')}>
             {#if folderPaneVisible}
-                <!-- svelte-ignore a11y_click_events_have_key_events -->
-                <FolderPane bind:this={folderPaneRef}
-                folders={activeFolders}
-                accountKey={activeAccountId}
-                {activeFolder}
-                onSelectFolder={handleSelectFolder}
-                {unreadCounts}
-                onCreateFolder={commitCreateFolder}
-                onRenameFolder={handleRenameFolder}
-                onMoveFolder={handleMoveFolder}
-                onDeleteFolder={handleDeleteFolder}
-                onDropMessages={handleDropMessages}
-                {dueCount}
-                onToggleFolderFavorite={handleToggleFolderFavorite}
-                onEmptyFolder={handleEmptyFolder}
-                onMarkFolderRead={handleMarkFolderRead}
-                onSetFolderColour={(id: string, colour: FolderColour | null) => setFolderColour(activeAccountId, id, colour)}
-                {folderEmailCounts}
-                active={focusedPane === 'folders'}
-                />
+              <aside class="sidebar">
+                {#if accounts.length > 1}
+                  <div class="account-view">
+                    <Select value={accountView} ariaLabel={t('folders.account')} onchange={(v) => chooseAccountView(v as string)}
+                      options={[{ value: 'all', label: t('folders.allAccounts') }, ...accounts.map((a) => ({ value: a.id, label: accountLabel(a) }))]} />
+                  </div>
+                {/if}
+                {#each sidebarAccounts as acct (acct.id)}
+                  {@const current = acct.id === activeAccountId}
+                  {#if accountView === 'all' && accounts.length > 1}
+                    <div class="account-head" title={acct.email}>
+                      <span class="account-avatar" style:background={acct.color}>
+                        {#if acct.avatarUrl}<img src={acct.avatarUrl} alt="" />{:else}{acct.initials}{/if}
+                      </span>
+                      <span class="account-head-name">{accountLabel(acct)}</span>
+                    </div>
+                  {/if}
+                  <!-- svelte-ignore a11y_click_events_have_key_events -->
+                  <FolderPane bind:this={folderPanes[acct.id]}
+                  folders={current ? activeFolders : foldersOf(acct)}
+                  accountKey={acct.id}
+                  {current}
+                  activeFolder={current ? activeFolder : ''}
+                  onSelectFolder={inAccount(acct.id, handleSelectFolder)}
+                  unreadCounts={current ? unreadCounts : unreadCountsOf(acct.emails)}
+                  onCreateFolder={inAccount(acct.id, commitCreateFolder)}
+                  onRenameFolder={inAccount(acct.id, handleRenameFolder)}
+                  onMoveFolder={inAccount(acct.id, handleMoveFolder)}
+                  onDeleteFolder={inAccount(acct.id, handleDeleteFolder)}
+                  onDropMessages={handleDropMessages}
+                  dueCount={current ? dueCount : dueCountOf(acct.emails)}
+                  onToggleFolderFavorite={inAccount(acct.id, handleToggleFolderFavorite)}
+                  onEmptyFolder={inAccount(acct.id, handleEmptyFolder)}
+                  onMarkFolderRead={inAccount(acct.id, handleMarkFolderRead)}
+                  onSetFolderColour={(id: string, colour: FolderColour | null) => setFolderColour(acct.id, id, colour)}
+                  folderEmailCounts={current ? folderEmailCounts : folderCountsOf(acct.emails)}
+                  active={current && focusedPane === 'folders'}
+                  />
+                {/each}
+              </aside>
             {/if}
             </div>
             <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -5074,6 +5127,58 @@
   :global([data-theme="dark"]) .sync-error-dismiss {
     border-color: #f1bbbc;
     color: #f1bbbc;
+  }
+
+  .sidebar {
+    width: 15%;
+    min-width: 180px;
+    max-width: 270px;
+    background: var(--bg-secondary);
+    border-right: 1px solid var(--border-light);
+    border-radius: 4px;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    flex-shrink: 0;
+  }
+
+  .account-view {
+    padding: 8px 12px;
+  }
+
+  .account-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 12px 4px 16px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .account-avatar {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    overflow: hidden;
+    font-size: 10px;
+    color: white;
+  }
+
+  .account-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .account-head-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .app-content {
