@@ -210,3 +210,5 @@ from Simple Mail by Cortexist, without telling which of it the original has sinc
 ## License
 
 [MIT](LICENSE) &copy; 2026 Cortexist, LLC
+
+[Privacy policy](PRIVACY.md) · [Terms of service](TERMS.md)
