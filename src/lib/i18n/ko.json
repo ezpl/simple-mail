@@ -943,6 +943,7 @@
     "showPassphrase": "암호 문구 표시",
     "hidePassphrase": "암호 문구 숨기기",
     "copyPassphrase": "암호 문구 복사",
+    "passphraseNotKept": "이 PC는 이 프로필의 암호 문구를 보관하지 않습니다. {open}에서 암호 문구를 입력하고 {look}을 누르면 이후 보관됩니다.",
     "copied": "클립보드에 복사했습니다.",
     "failed": "동기화 실패: {error}"
   },

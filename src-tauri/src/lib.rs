@@ -8873,6 +8873,7 @@ pub fn run() {
             settings_sync_local::settings_sync_set_carrier,
             settings_sync_local::settings_sync_set_folder,
             settings_sync_local::settings_sync_forget,
+            settings_sync_local::settings_sync_passphrase,
             settings_sync_local::settings_sync_export,
             settings_sync_local::settings_sync_import,
             settings_sync_local::settings_sync_discover,

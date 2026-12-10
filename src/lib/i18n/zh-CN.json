@@ -943,6 +943,7 @@
     "showPassphrase": "显示密码短语",
     "hidePassphrase": "隐藏密码短语",
     "copyPassphrase": "复制密码短语",
+    "passphraseNotKept": "此电脑未保存此配置文件的密码短语。在“{open}”中输入密码短语并点“{look}”，之后即会保存。",
     "copied": "已复制到剪贴板。",
     "failed": "同步失败：{error}"
   },

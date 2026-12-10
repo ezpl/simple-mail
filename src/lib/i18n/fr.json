@@ -943,6 +943,7 @@
     "showPassphrase": "Afficher la phrase secrète",
     "hidePassphrase": "Masquer la phrase secrète",
     "copyPassphrase": "Copier la phrase secrète",
+    "passphraseNotKept": "Ce PC ne conserve pas la phrase secrète de ce profil. Utiliser {open} avec la phrase secrète et {look} ; elle est ensuite conservée.",
     "copied": "Copié dans le presse-papiers.",
     "failed": "La synchronisation a échoué : {error}"
   },

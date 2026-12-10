@@ -943,6 +943,7 @@
     "showPassphrase": "Mostrar frase de contraseña",
     "hidePassphrase": "Ocultar frase de contraseña",
     "copyPassphrase": "Copiar frase de contraseña",
+    "passphraseNotKept": "Este PC no guarda la frase de contraseña de este perfil. Usar {open} con la frase de contraseña y {look}; a partir de entonces se guarda.",
     "copied": "Copiado al portapapeles.",
     "failed": "La sincronización ha fallado: {error}"
   },

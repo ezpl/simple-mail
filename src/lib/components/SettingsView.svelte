@@ -69,7 +69,7 @@
   import Select from './Select.svelte';
   import { fonts, setFont, type FontChoice } from '$lib/fonts.svelte';
   import { pictureFromBlob, pictureFile, PICTURE_ACCEPT } from '$lib/picture';
-  import { listSyncProfiles, createSyncProfile, addAccountToSyncProfile, setSyncCarrier, setSyncFolder, forgetSyncProfile, exportSyncProfile, importSyncFile, discoverSyncProfiles, runSettingsSync, type SyncProfile } from '$lib/settingsSync';
+  import { listSyncProfiles, createSyncProfile, addAccountToSyncProfile, setSyncCarrier, setSyncFolder, forgetSyncProfile, exportSyncProfile, syncPassphrase, importSyncFile, discoverSyncProfiles, runSettingsSync, type SyncProfile } from '$lib/settingsSync';
   import { save as dialogSave, open as dialogOpen } from '@tauri-apps/plugin-dialog';
   import { invoke } from '@tauri-apps/api/core';
 
@@ -2105,6 +2105,33 @@
   /** The open dialogue for creating or joining a profile; null when none is open. */
   let syncDialog = $state<'create' | 'join' | null>(null);
   let showSyncPass = $state(false);
+  /** Passphrases of profiles shown in clear, fetched when Show is pressed. */
+  let shownSyncPass = $state<Record<string, string>>({});
+
+  /** A profile's kept passphrase, or null with a note when this PC does not keep it. */
+  async function keptSyncPassphrase(p: SyncProfile): Promise<string | null> {
+    syncError = '';
+    syncNote = '';
+    try {
+      const pass = await syncPassphrase(p.id);
+      if (!pass) syncNote = t('settingsSync.passphraseNotKept', { open: t('settingsSync.open'), look: t('settingsSync.look') });
+      return pass || null;
+    } catch (e) {
+      syncError = e instanceof Error ? e.message : String(e);
+      return null;
+    }
+  }
+
+  async function toggleSyncPassphrase(p: SyncProfile) {
+    if (p.id in shownSyncPass) { const { [p.id]: _, ...rest } = shownSyncPass; shownSyncPass = rest; return; }
+    const pass = await keptSyncPassphrase(p);
+    if (pass) shownSyncPass = { ...shownSyncPass, [p.id]: pass };
+  }
+
+  async function copySyncPassphrase(p: SyncProfile) {
+    const pass = await keptSyncPassphrase(p);
+    if (pass) await copySyncText(pass);
+  }
 
   function openSyncDialog(kind: 'create' | 'join') {
     syncError = '';
@@ -3255,6 +3282,17 @@
                     <button class="btn btn-danger btn-sm" disabled={syncBusy} onclick={() => syncAction(() => forgetSyncProfile(p.id))}>{t('settingsSync.forget')}</button>
                   </div>
                   <span class="dav-description">{accounts.filter((a) => p.accountIds.includes(a.id)).map((a) => a.email).join(', ')}</span>
+                  <label class="form-row">
+                    <span class="form-label">{t('settingsSync.passphrase')}</span>
+                    <div class="password-wrapper">
+                      <input autocomplete="off" class="form-input password-input two-buttons" readonly type={p.id in shownSyncPass ? 'text' : 'password'} value={shownSyncPass[p.id] ?? ''} placeholder="••••••••" />
+                      <button class="password-toggle password-copy" type="button" onclick={() => copySyncPassphrase(p)}
+                        aria-label={t('settingsSync.copyPassphrase')} data-tooltip={t('settingsSync.copyPassphrase')} data-tooltip-position="bottom">{@render copyIcon()}</button>
+                      <button class="password-toggle" type="button" onclick={() => toggleSyncPassphrase(p)}
+                        aria-label={p.id in shownSyncPass ? t('settingsSync.hidePassphrase') : t('settingsSync.showPassphrase')}
+                        data-tooltip={p.id in shownSyncPass ? t('settingsSync.hidePassphrase') : t('settingsSync.showPassphrase')} data-tooltip-position="bottom">{@render eyeIcon(p.id in shownSyncPass)}</button>
+                    </div>
+                  </label>
                   <label class="form-row">
                     <span class="form-label">{t('settingsSync.carrier')}</span>
                     <div class="form-select">

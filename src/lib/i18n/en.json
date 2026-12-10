@@ -960,6 +960,7 @@
     "showPassphrase": "Show passphrase",
     "hidePassphrase": "Hide passphrase",
     "copyPassphrase": "Copy passphrase",
+    "passphraseNotKept": "This PC does not keep this profile’s passphrase. Use {open} with the passphrase and {look}, and it is kept from then on.",
     "copied": "Copied to the clipboard.",
     "failed": "Sync failed: {error}"
   },

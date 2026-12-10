@@ -943,6 +943,7 @@
     "showPassphrase": "顯示密碼片語",
     "hidePassphrase": "隱藏密碼片語",
     "copyPassphrase": "複製密碼片語",
+    "passphraseNotKept": "此電腦未保存此設定檔的密碼片語。在「{open}」中輸入密碼片語並按「{look}」，之後即會保存。",
     "copied": "已複製到剪貼簿。",
     "failed": "同步失敗：{error}"
   },

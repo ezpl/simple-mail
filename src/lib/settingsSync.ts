@@ -25,6 +25,11 @@ export function createSyncProfile(name: string, passphrase: string, accountIds: 
   return invoke<string>('settings_sync_create_profile', { name, passphrase, accountIds, carrierAccountId });
 }
 
+/** The passphrase this PC keeps for a profile; '' when not kept. */
+export function syncPassphrase(profileId: string): Promise<string> {
+  return invoke<string>('settings_sync_passphrase', { profileId });
+}
+
 export function addAccountToSyncProfile(profileId: string, accountId: string): Promise<void> {
   return invoke('settings_sync_add_account', { profileId, accountId });
 }

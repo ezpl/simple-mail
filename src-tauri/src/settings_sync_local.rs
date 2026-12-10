@@ -70,6 +70,8 @@ pub fn init_tables(conn: &Connection) -> rusqlite::Result<()> {
     )?;
     // Older databases lack the folder column; adding it a second time fails harmlessly.
     let _ = conn.execute("ALTER TABLE sync_profiles ADD COLUMN folder TEXT NOT NULL DEFAULT ''", []);
+    // The passphrase, encrypted with this PC's key, so it can be shown again; '' when not kept.
+    let _ = conn.execute("ALTER TABLE sync_profiles ADD COLUMN passphrase TEXT NOT NULL DEFAULT ''", []);
     Ok(())
 }
 
@@ -580,12 +582,12 @@ fn doc_key(profile: &str) -> Result<[u8; 32], String> {
 }
 
 /// Follow a profile opened with its passphrase, taking its state over.
-fn join(conn: &mut Connection, document: &Document, key: &[u8; 32], remote: &[Records], carrier: &str) -> Result<(), String> {
+fn join(conn: &mut Connection, document: &Document, key: &[u8; 32], remote: &[Records], carrier: &str, passphrase: &str) -> Result<(), String> {
     let name = document.records.get("profile").map(|r| str_of(&r.value, "name").to_string()).unwrap_or_default();
     crypto::store_named_key(&key_name(&document.profile), key)?;
     conn.execute(
-        "INSERT OR REPLACE INTO sync_profiles (id, name, slots, carrier_account_id) VALUES (?1, ?2, ?3, ?4)",
-        params![document.profile, name, serde_json::to_string(&document.slots).map_err(s)?, carrier],
+        "INSERT OR REPLACE INTO sync_profiles (id, name, slots, carrier_account_id, passphrase) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![document.profile, name, serde_json::to_string(&document.slots).map_err(s)?, carrier, crypto::encrypt_password(passphrase)?],
     )
     .map_err(s)?;
     merge_and_apply(conn, &document.profile, remote, true)?;
@@ -898,6 +900,7 @@ pub async fn settings_sync_create_profile(
 ) -> Result<String, String> {
     let id = uuid::Uuid::new_v4().to_string();
     let key = doc::random_key();
+    let kept = crypto::encrypt_password(&passphrase)?;
     let slot = {
         let (id, pass) = (id.clone(), passphrase);
         tokio::task::spawn_blocking(move || doc::passphrase_slot(&key, &id, &pass, doc::PASSPHRASE_KDF)).await.map_err(s)??
@@ -905,14 +908,22 @@ pub async fn settings_sync_create_profile(
     crypto::store_named_key(&key_name(&id), &key)?;
     let conn = state.db.lock().map_err(s)?;
     conn.execute(
-        "INSERT INTO sync_profiles (id, name, slots, carrier_account_id) VALUES (?1, ?2, ?3, ?4)",
-        params![id, name.trim(), serde_json::to_string(&vec![slot]).map_err(s)?, carrier_account_id],
+        "INSERT INTO sync_profiles (id, name, slots, carrier_account_id, passphrase) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id, name.trim(), serde_json::to_string(&vec![slot]).map_err(s)?, carrier_account_id, kept],
     )
     .map_err(s)?;
     for a in &account_ids {
         conn.execute("INSERT OR IGNORE INTO sync_profile_accounts (profile_id, account_id) VALUES (?1, ?2)", params![id, a]).map_err(s)?;
     }
     Ok(id)
+}
+
+/// The passphrase of a profile this PC follows; '' when this PC does not keep it.
+#[tauri::command]
+pub fn settings_sync_passphrase(state: tauri::State<'_, AppState>, profile_id: String) -> Result<String, String> {
+    let conn = state.db.lock().map_err(s)?;
+    let kept: String = conn.query_row("SELECT passphrase FROM sync_profiles WHERE id = ?1", [&profile_id], |r| r.get(0)).map_err(s)?;
+    crypto::decrypt_password(&kept)
 }
 
 #[tauri::command]
@@ -984,7 +995,7 @@ pub async fn settings_sync_import(
     let key = if known {
         doc_key(&profile)?
     } else {
-        let (b, p) = (bytes.clone(), passphrase);
+        let (b, p) = (bytes.clone(), passphrase.clone());
         tokio::task::spawn_blocking(move || doc::unlock(&b, &p)).await.map_err(s)??.ok_or("the passphrase does not open this file")?
     };
     let document = doc::open(&bytes, &key)?;
@@ -994,7 +1005,7 @@ pub async fn settings_sync_import(
         if known {
             merge_and_apply(&mut conn, &profile, &remote, false)?;
         } else {
-            join(&mut conn, &document, &key, &remote, "")?;
+            join(&mut conn, &document, &key, &remote, "", &passphrase)?;
             let path = std::path::Path::new(&path);
             if path.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&folder_stem(&profile))) {
                 // A file from a sync folder: the profile goes on travelling through that folder.
@@ -1041,11 +1052,15 @@ pub async fn settings_sync_discover(
             let conn = db.lock().map_err(s)?;
             followed(&conn, &profile)?
         };
-        if known {
-            continue;
-        }
         let (first, pass) = (copies[0].clone(), passphrase.clone());
         let Some(key) = tokio::task::spawn_blocking(move || doc::unlock(&first, &pass)).await.map_err(s)?? else { continue };
+        if known {
+            // A followed profile opened again keeps its passphrase on this PC from now on.
+            let conn = db.lock().map_err(s)?;
+            conn.execute("UPDATE sync_profiles SET passphrase = ?2 WHERE id = ?1", params![profile, crypto::encrypt_password(&passphrase)?]).map_err(s)?;
+            opened.push(conn.query_row("SELECT name FROM sync_profiles WHERE id = ?1", [&profile], |r| r.get(0)).map_err(s)?);
+            continue;
+        }
         let docs: Vec<Document> = copies.iter().filter_map(|c| doc::open(c, &key).ok()).collect();
         let Some(document) = docs.first() else { continue };
         let remote: Vec<Records> = docs.iter().map(|d| d.records.clone()).collect();
@@ -1057,7 +1072,7 @@ pub async fn settings_sync_discover(
             .find(|(k, r)| k.starts_with("account:") && !r.deleted && str_of(&r.value, "email").to_lowercase() == address)
             .map(|(k, _)| k["account:".len()..].to_string())
             .unwrap_or_else(|| account_id.clone());
-        join(&mut conn, document, &key, &remote, &carrier)?;
+        join(&mut conn, document, &key, &remote, &carrier, &passphrase)?;
         conn.execute("UPDATE sync_profiles SET carrier_account_id = ?2 WHERE id = ?1", params![profile, carrier]).map_err(s)?;
         opened.push(conn.query_row("SELECT name FROM sync_profiles WHERE id = ?1", [&profile], |r| r.get(0)).map_err(s)?);
     }

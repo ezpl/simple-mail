@@ -943,6 +943,7 @@
     "showPassphrase": "Mostra passphrase",
     "hidePassphrase": "Nascondi passphrase",
     "copyPassphrase": "Copia passphrase",
+    "passphraseNotKept": "Questo PC non conserva la passphrase di questo profilo. Usare {open} con la passphrase e {look}; da allora viene conservata.",
     "copied": "Copiato negli appunti.",
     "failed": "Sincronizzazione non riuscita: {error}"
   },

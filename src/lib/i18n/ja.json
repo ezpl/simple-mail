@@ -943,6 +943,7 @@
     "showPassphrase": "パスフレーズを表示",
     "hidePassphrase": "パスフレーズを非表示",
     "copyPassphrase": "パスフレーズをコピー",
+    "passphraseNotKept": "この PC はこのプロファイルのパスフレーズを保持していません。「{open}」でパスフレーズを入力して「{look}」を押すと、以後保持されます。",
     "copied": "クリップボードにコピーしました。",
     "failed": "同期に失敗しました: {error}"
   },
