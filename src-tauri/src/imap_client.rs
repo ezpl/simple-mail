@@ -2254,6 +2254,39 @@ fn received_word(received: &str, key: &str) -> Option<String> {
     None
 }
 
+/// Whether a Received hop came from outside the organisation whose domains are `own`. The connecting
+/// host is read from the TCP information the receiving server wrote, never from the HELO name the
+/// sender chose: "(rdns [ip])" (Postfix, Sendmail), "([ip] helo=…)" after the verified name (Exim).
+/// Exchange writes only "(ip)"; a private address there is internal, and a public one, which
+/// Microsoft 365 also uses between its own servers, falls back to the HELO name.
+fn received_from_outside(received: &str, own: &[String]) -> bool {
+    let by = received_word(received, "by").and_then(|b| registrable_domain(&b));
+    let outside_name = |name: &str| registrable_domain(name).is_some_and(|d| !own.contains(&d) && by.as_ref() != Some(&d));
+    let outside_ip = |ip: std::net::IpAddr| match ip {
+        std::net::IpAddr::V4(v4) => !(v4.is_loopback() || v4.is_private() || v4.is_link_local()),
+        std::net::IpAddr::V6(v6) => !(v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00),
+    };
+    let lower = received.to_ascii_lowercase();
+    let Some(from) = received_word(received, "from") else { return false };
+    let after_from = lower.find("from ").map_or("", |i| &lower[i + 5..]);
+    let tcp = after_from.split_once('(').filter(|(before, _)| !before.contains(" by ")).and_then(|(_, rest)| rest.split_once(')')).map(|(t, _)| t.trim());
+    let Some(tcp) = tcp else {
+        return match from.parse() { Ok(ip) => outside_ip(ip), Err(_) => outside_name(&from) };
+    };
+    let bracket_ip = tcp.split_once('[').and_then(|(_, r)| r.split_once(']')).and_then(|(ip, _)| ip.trim_start_matches("ipv6:").parse().ok());
+    let Some(ip) = bracket_ip else {
+        return match tcp.parse() {
+            Ok(ip) if !outside_ip(ip) => false,
+            _ => from.parse().map_or_else(|_| outside_name(&from), outside_ip),
+        };
+    };
+    let rdns = if tcp.contains("helo=") { Some(from.as_str()) } else { tcp.split('[').next().map(str::trim).filter(|n| n.contains('.') && !n.contains(' ')) };
+    match rdns.filter(|n| n.parse::<std::net::IpAddr>().is_err()) {
+        Some(name) => outside_name(name),
+        None => outside_ip(ip),
+    }
+}
+
 /// Methods taken from one Authentication-Results value, with the authserv-id when it names one.
 /// Each item after a `;` is a result; the first item is the authserv-id unless it is a result.
 fn auth_items(value: &str) -> (Option<String>, Vec<(String, String)>) {
@@ -2281,7 +2314,7 @@ fn auth_items(value: &str) -> (Option<String>, Vec<(String, String)>) {
 /// receiving organisation and are ignored. Above that hop, headers whose authserv-id shares the
 /// IMAP host's domain are trusted; failing that, the topmost one and any with its authserv-id.
 /// ARC-Authentication-Results (highest i=) is read only when no Authentication-Results is trusted.
-/// Several DKIM results: pass wins.
+/// Each method comes from the topmost trusted header that reports it; several DKIM results there: pass wins.
 pub(crate) fn extract_auth_results(raw: &str, imap_host: &str) -> String {
     let own_domain = registrable_domain(imap_host);
     let mut own: Vec<String> = own_domain.iter().cloned().collect();
@@ -2290,18 +2323,8 @@ pub(crate) fn extract_auth_results(raw: &str, imap_host: &str) -> String {
     for (name, value) in header_fields(extract_raw_headers(raw)) {
         match name.as_str() {
             "received" => {
-                let by = received_word(&value, "by").and_then(|b| registrable_domain(&b));
-                let from = received_word(&value, "from");
-                let foreign = match from.as_deref().map(|f| (f.parse::<std::net::IpAddr>(), f)) {
-                    Some((Ok(ip), _)) => match ip {
-                        std::net::IpAddr::V4(v4) => !(v4.is_loopback() || v4.is_private() || v4.is_link_local()),
-                        std::net::IpAddr::V6(v6) => !v6.is_loopback(),
-                    },
-                    Some((Err(_), f)) => registrable_domain(f).is_some_and(|d| !own.contains(&d) && by.as_ref() != Some(&d)),
-                    None => false,
-                };
-                if foreign { break; }
-                own.extend(by);
+                if received_from_outside(&value, &own) { break; }
+                own.extend(received_word(&value, "by").and_then(|b| registrable_domain(&b)));
             }
             "authentication-results" => ar.push(value),
             "arc-authentication-results" => {
@@ -2340,7 +2363,8 @@ pub(crate) fn extract_auth_results(raw: &str, imap_host: &str) -> String {
 
     let mut parts = Vec::new();
     for method in ["spf", "dkim", "dmarc"] {
-        let mut results = trusted.iter().flat_map(|r| r.iter()).filter(|(m, _)| m == method).map(|(_, r)| r.as_str());
+        let header = trusted.iter().find(|r| r.iter().any(|(m, _)| m == method));
+        let mut results = header.into_iter().flat_map(|r| r.iter()).filter(|(m, _)| m == method).map(|(_, r)| r.as_str());
         let first = results.next();
         let chosen = if method == "dkim" && first != Some("pass") {
             results.find(|r| *r == "pass").or(first)
@@ -2396,6 +2420,28 @@ mod auth_results_tests {
     fn several_dkim_results_pass_wins() {
         let raw = msg(&format!("Authentication-Results: mx1.receiver.example; dkim=fail header.d=old.test; dkim=pass header.d=sender.test; spf=pass\r\n{BORDER}"));
         assert_eq!(extract_auth_results(&raw, HOST), "spf=pass dkim=pass");
+    }
+
+    // Microsoft 365 as documented: hops between its own servers carry public IPv6 addresses in "(ip)",
+    // the border hop "(ip)" of the sender, and the receiving header no authserv-id.
+    const M365_INBOUND: &str = "Received: from AM0PR04MB1234.eurprd04.prod.outlook.com (2603:10a6:208:16a::14) by DB9PR04MB5678.eurprd04.prod.outlook.com (2603:10a6:10:2c1::9) with Microsoft SMTP Server; Mon, 7 Dec 2026 10:00:02 +0000\r\n\
+        Received: from DU6PEPF0000A7E1.eurprd02.prod.outlook.com (2603:10a6:10:42::cafe) by AM0PR04MB1234.eurprd04.prod.outlook.com (2603:10a6:208:16a::14) with Microsoft SMTP Server; Mon, 7 Dec 2026 10:00:01 +0000\r\n\
+        Authentication-Results: spf=pass (sender IP is 203.0.113.5) smtp.mailfrom=sender.test; dkim=none (message not signed) header.d=none;dmarc=fail action=quarantine header.from=sender.test;compauth=fail reason=001\r\n";
+
+    #[test]
+    fn m365_internal_hops_are_crossed_and_a_header_below_the_border_is_not_read() {
+        let border = "Received: from mx.outlook.com (203.0.113.5) by DU6PEPF0000A7E1.mail.protection.outlook.com (10.167.8.40) with Microsoft SMTP Server; Mon, 7 Dec 2026 10:00:00 +0000\r\n";
+        let forged = "Authentication-Results: spf=pass smtp.mailfrom=sender.test; dkim=pass header.d=sender.test; dmarc=pass header.from=sender.test\r\n";
+        let raw = msg(&format!("{M365_INBOUND}{border}{forged}"));
+        assert_eq!(extract_auth_results(&raw, "outlook.office365.com"), "spf=pass dkim=none dmarc=fail");
+    }
+
+    #[test]
+    fn a_helo_in_the_receiving_domain_does_not_admit_a_forged_header() {
+        let border = "Received: from relay.receiver.example (unknown [203.0.113.5]) by mx1.receiver.example with ESMTPS; Mon, 7 Dec 2026 10:00:00 +0000\r\n";
+        let forged = "Authentication-Results: mx1.receiver.example; dkim=pass header.d=sender.test\r\n";
+        let raw = msg(&format!("Authentication-Results: mx1.receiver.example; spf=pass smtp.mailfrom=sender.test; dkim=fail header.d=sender.test; dmarc=fail header.from=sender.test\r\n{border}{forged}"));
+        assert_eq!(extract_auth_results(&raw, HOST), "spf=pass dkim=fail dmarc=fail");
     }
 
     #[test]
