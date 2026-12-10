@@ -63,3 +63,23 @@ export function invitationTexts(ev: { start: Date; end: Date; isAllDay: boolean;
     when: repeats ? `${when} · ${repeats}` : when,
   };
 }
+
+/** Letters and digits only, without list markers and link addresses, so HTML and plain text of one wording compare equal. */
+function comparable(text: string): string {
+  return text
+    .replace(/<(https?:|mailto:|tel:)[^>\s]*>/gi, ' ')
+    .replace(/^[ \t ]*(?:[-*•·▪◦§]|o(?=[ \t ])|\d{1,3}[.)](?=\s))[ \t ]*/gm, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+/** Whether the mail body already shows the invitation's description. */
+export function bodyShowsText(bodyHtml: string | undefined, description: string): boolean {
+  const wanted = comparable(description);
+  if (!bodyHtml || !wanted) return false;
+  const lined = bodyHtml.replace(/<\/?(br|p|div|li|tr|td|th|h[1-6]|blockquote)\b[^>]*>/gi, '$&\n');
+  // An inert document: nothing in it loads or runs.
+  const doc = new DOMParser().parseFromString(lined, 'text/html');
+  doc.querySelectorAll('style, script').forEach((e) => e.remove());
+  return comparable(doc.body.textContent ?? '').includes(wanted);
+}

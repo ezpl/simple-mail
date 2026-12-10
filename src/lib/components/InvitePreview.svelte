@@ -12,11 +12,13 @@
   import { calendarKey, calendarPickerOptions, preferredCalendar, rememberCalendar } from '$lib/calendarPicker.svelte';
   import { untrack } from 'svelte';
   import { formatFullDate } from '$lib/utils';
-  import { inviteRepeats, inviteWhen } from '$lib/inviteText';
+  import { bodyShowsText, inviteRepeats, inviteWhen } from '$lib/inviteText';
   import { t } from '$lib/i18n/index.svelte';
 
   interface Props {
     invite: CalendarInvite;
+    /** The mail body shown below the card; a description it repeats is left out. */
+    bodyHtml?: string;
     /** Calendars an accepted meeting can be filed in; the first is preselected. */
     categories: CalendarCategory[];
     /** The user's own answer as saved in the calendar, when the meeting is there. */
@@ -40,7 +42,7 @@
     sending?: boolean;
   }
 
-  let { invite, categories, accountGroups = [], currentCalendarId, answeredAt, savedStatus, inCalendar = false, canRemove = false, onRespond, onRemove, onShow, onSaveAs, sending = false }: Props = $props();
+  let { invite, bodyHtml, categories, accountGroups = [], currentCalendarId, answeredAt, savedStatus, inCalendar = false, canRemove = false, onRespond, onRemove, onShow, onSaveAs, sending = false }: Props = $props();
 
   // An RSVP needs a meeting request and someone to send the answer to.
   let canRespond = $derived(invite.method === 'REQUEST' && !!invite.organizer);
@@ -70,6 +72,7 @@
   let answered = $derived(['ACCEPTED', 'TENTATIVE', 'DECLINED'].includes(savedStatus ?? '') ? savedStatus!.toLowerCase() : '');
   let calendarName = $derived(categories.find((c) => c.id === currentCalendarId)?.name ?? '');
   let datesValid = $derived(!isNaN(new Date(invite.start).getTime()) && !isNaN(new Date(invite.end).getTime()));
+  let repeatsBody = $derived(bodyShowsText(bodyHtml, invite.description ?? ''));
   let whenLabel = $derived(inviteWhen(invite));
   let repeatLabel = $derived(inviteRepeats(invite));
 
@@ -143,7 +146,7 @@
     {/if}
   </dl>
 
-  {#if invite.description}
+  {#if invite.description && !repeatsBody}
     <div class="invite-description">{invite.description}</div>
   {/if}
 

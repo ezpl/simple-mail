@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resizableDialog } from '$lib/resizableDialog';
   import type { AccountGroup, AccountHeadActions, CalendarEvent, CalendarCategory, CalendarViewMode, EventAttendee, FullContact } from '$lib/types';
   import AccountHead from './AccountHead.svelte';
   import { shownSince, sinceDate } from '$lib/shownSince.svelte';
@@ -1810,7 +1811,7 @@
   {#if selectedEvent}
     <div class="event-detail-overlay" onclick={() => (selectedEvent = null)} role="presentation">
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div class="event-detail-card" onclick={(e) => e.stopPropagation()} onkeydown={handleDetailKeydown} role="dialog" tabindex="-1">
+      <div class="event-detail-card" use:resizableDialog={'eventDetails'} onclick={(e) => e.stopPropagation()} onkeydown={handleDetailKeydown} role="dialog" tabindex="-1">
         <div class="event-detail-header" style="border-left: 4px solid {selectedEvent.color}">
           <h2 class="event-detail-title">{selectedEvent.title}</h2>
           <button class="event-detail-close" onclick={() => (selectedEvent = null)} data-tooltip={t('common.close')} data-tooltip-position="bottom" aria-label={t('common.close')}>
@@ -1928,7 +1929,7 @@
 {#if showEventModal}
   <div class="ev-modal-overlay" onclick={closeEventModal} role="presentation">
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="ev-modal" bind:this={evModalEl} onclick={(e) => e.stopPropagation()} role="dialog" tabindex="-1" onkeydown={(e) => {
+    <div class="ev-modal" use:resizableDialog={'eventEdit'} bind:this={evModalEl} onclick={(e) => e.stopPropagation()} role="dialog" tabindex="-1" onkeydown={(e) => {
       if (e.key === 'Escape') { e.preventDefault(); closeEventModal(); }
       else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && evTitle.trim()) {
         e.preventDefault();
@@ -2040,7 +2041,7 @@
           <Select id="ev-calendar" bind:value={evCalendarKey} options={calendarOptions} />
         </div>
 
-        <div class="ev-field">
+        <div class="ev-field ev-field-desc">
           <label class="ev-label" for="ev-desc">{t('calendar.description')}</label>
           <textarea autocomplete="off" id="ev-desc" class="ev-input ev-textarea" bind:value={evDescription} placeholder={t('calendar.addDescription')} rows="3"></textarea>
         </div>
@@ -2941,11 +2942,14 @@
     box-shadow: var(--shadow-lg);
     width: 360px;
     max-height: 80vh;
-    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
     z-index: 1001;
   }
 
   .event-detail-header {
+    flex-shrink: 0;
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
@@ -2977,6 +2981,8 @@
   }
 
   .event-detail-body {
+    min-height: 0;
+    overflow-y: auto;
     padding: 0 16px 16px;
     display: flex;
     flex-direction: column;
@@ -3032,6 +3038,10 @@
     border-top: 1px solid var(--border-light);
     margin-top: 4px;
   }
+
+  /* A size set by hand gives the description the extra height. */
+  :global(.event-detail-card.sized) .event-detail-body { flex: 1; }
+  :global(.event-detail-card.sized) .event-detail-desc { flex: 1 0 120px; max-height: none; }
 
   .event-linked-mail {
     display: flex;
@@ -3244,6 +3254,10 @@
     min-height: 60px;
     font-family: inherit;
   }
+
+  :global(.ev-modal.sized) .ev-modal-body { flex: 1; }
+  :global(.ev-modal.sized) .ev-field-desc { flex: 1 0 auto; }
+  :global(.ev-modal.sized) .ev-field-desc .ev-textarea { flex: 1; }
 
   .ev-time-row {
     display: flex;

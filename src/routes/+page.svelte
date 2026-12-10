@@ -5543,6 +5543,7 @@
     <InvitePreview
       answeredAt={given && given.status === status ? new Date(given.at) : undefined}
       invite={card.invite}
+      bodyHtml={mailPool.find((e) => e.id === card.emailId)?.body}
       categories={writableCategories}
       {accountGroups}
       currentCalendarId={existing?.calendarId}

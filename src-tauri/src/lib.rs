@@ -3963,7 +3963,17 @@ fn ical_sequence(ical: &str) -> u32 {
     0
 }
 
+/// A display name without the quotes some clients wrap it in; quotes inside the name stay.
+fn clean_name(name: &str) -> &str {
+    let mut name = name.trim();
+    while let Some(inner) = ['\'', '"'].iter().find_map(|&q| name.strip_prefix(q)?.strip_suffix(q)) {
+        name = inner.trim();
+    }
+    name
+}
+
 fn invite_attendee(name: &str, email: &str, role: &str, status: Option<&str>) -> EventAttendee {
+    let name = clean_name(name);
     EventAttendee {
         name: if name.is_empty() { email.to_string() } else { name.to_string() },
         email: email.to_string(),
@@ -8224,10 +8234,12 @@ fn query_event_attendees(conn: &Connection, event_id: &str) -> Vec<EventAttendee
         .prepare("SELECT name, email, initials, color, role, partstat FROM event_attendees WHERE event_id = ?1")
         .unwrap();
     stmt.query_map(rusqlite::params![event_id], |row| {
+        let (stored, email): (String, String) = (row.get(0)?, row.get(1)?);
+        let name = clean_name(&stored);
         Ok(EventAttendee {
-            name: row.get(0)?,
-            email: row.get(1)?,
-            initials: row.get(2)?,
+            initials: make_initials(name, &email),
+            name: if name.is_empty() { email.clone() } else { name.to_string() },
+            email,
             color: row.get(3)?,
             role: row.get::<_, String>(4).unwrap_or_else(|_| "required".to_string()),
             status: row.get::<_, Option<String>>(5).unwrap_or(None),
