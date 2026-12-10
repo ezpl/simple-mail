@@ -181,6 +181,7 @@
   import { initialsOf } from '$lib/initials';
   import { mailView, loadMailView, setConversationOrder, setConversationView, FLAT_FOLDERS } from '$lib/mailView.svelte';
   import { sendDelay, loadSendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
+  import { shownSince, loadShownSince, sinceDate } from '$lib/shownSince.svelte';
   import { loadUpdateSettings, installUpdateChecks } from '$lib/updates.svelte';
   import { loadBlockedTypes } from '$lib/blockedTypes.svelte';
   import { loadRemoteImages, applyRemoteImagesSetting } from '$lib/remoteImages.svelte';
@@ -1206,7 +1207,7 @@
       const loadedLocale = await loadLocale();
       setLocale(loadedLocale ?? detectLocale());
       const [, lastAccountId, lastFolder, savedView] = await Promise.all([
-        Promise.all([loadMailView(), loadFolderColours(), loadSendDelay(), loadRemoteImages(), loadBlockedTypes(), loadUpdateSettings()]),
+        Promise.all([loadMailView(), loadFolderColours(), loadSendDelay(), loadShownSince(), loadRemoteImages(), loadBlockedTypes(), loadUpdateSettings()]),
         loadSetting('lastAccountId'), loadSetting('lastFolder'), loadSetting('accountView'),
       ]);
       if (savedView && loadedAccounts.some((a) => a.id === savedView)) accountView = savedView;
@@ -2048,8 +2049,10 @@
   // Ignored senders are hidden from the message list (drafts/sent stay
   // visible even if you've muted yourself — the filter only applies to the
   // sender on received mail).
+  const mailSince = $derived(sinceDate(shownSince.mail));
   let folderEmails = $derived(activeFolder === 'outbox' ? outboxEmails : emails.filter((e) =>
     inFolder(e, activeFolder) &&
+    !(mailSince && e.date < mailSince) &&
     !e.isSending &&
     !(e.folder !== 'sent' && e.folder !== 'drafts' && mutedAddresses.has(e.from.email.toLowerCase()))
   ));

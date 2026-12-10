@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { AccountGroup, CalendarEvent, CalendarCategory, CalendarViewMode, EventAttendee, FullContact } from '$lib/types';
   import AccountHead from './AccountHead.svelte';
+  import { shownSince, sinceDate } from '$lib/shownSince.svelte';
   import { contactColour } from '$lib/contactColour';
   import {
     getWeekDays,
@@ -123,8 +124,11 @@
     }
   });
 
+  // Past events before the chosen limit are left out; a series is cut there, its later occurrences stay.
+  const since = $derived(sinceDate(shownSince.calendar));
   let filteredEvents = $derived(
-    events.filter((e) => visibleCategories.includes(e.calendarId) || isTask(e)).map((e) => {
+    events.filter((e) => (visibleCategories.includes(e.calendarId) || isTask(e)) &&
+      !(since && (e.recurrence ? e.recurrence.endDate && new Date(e.recurrence.endDate + 'T23:59:59') < since : e.end < since))).map((e) => {
       const moved = drag?.moved && !drag.cancelled && drag.id === e.id ? drag : pendingMoves[e.id];
       return moved ? { ...e, start: moved.start, end: moved.end } : e;
     })
@@ -306,7 +310,7 @@
 
   /** A virtual instance of a recurring event on `day`, or null when the series does not land on that day. */
   function getRecurringInstanceForDay(event: CalendarEvent, day: Date): CalendarEvent | null {
-    const instStart = occurrenceOn(event, day);
+    const instStart = since && day < since ? null : occurrenceOn(event, day);
     if (!instStart) return null;
     return { ...event, start: instStart, end: new Date(instStart.getTime() + event.end.getTime() - event.start.getTime()) };
   }

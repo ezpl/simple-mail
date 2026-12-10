@@ -22,6 +22,7 @@
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { mailView, setThreaded, setConversationOrder, type ConversationOrder } from '$lib/mailView.svelte';
   import { sendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
+  import { shownSince, setShownSince, parseSince, SINCE_UNITS, type SinceKind } from '$lib/shownSince.svelte';
   import { updates, setCheckForUpdates, setInstallAutomatically, checkForUpdateNow } from '$lib/updates.svelte';
   import { remoteImages, forgetSender, forgetDomain } from '$lib/remoteImages.svelte';
   import { blockedTypes, setBlockedTypes, restoreBlockedTypes } from '$lib/blockedTypes.svelte';
@@ -2494,6 +2495,23 @@
           </section>
         {/snippet}
 
+        {#snippet sinceRow(kind: SinceKind, label: string)}
+          {@const since = parseSince(shownSince[kind])}
+          <div class="form-row">
+            <span class="form-label">{label}</span>
+            <div class="regional-row">
+              {#if since}
+                <input autocomplete="off" class="form-input port-input" type="number" min="1" value={since.count} aria-label={label}
+                  onchange={(e) => setShownSince(kind, `${Math.max(1, Math.floor(Number(e.currentTarget.value)) || 1)} ${since.unit}`)} />
+              {/if}
+              <div class="form-select">
+                <Select value={since?.unit ?? ''} ariaLabel={label}
+                  options={[{ value: '', label: t('settings.sinceAll') }, ...SINCE_UNITS.map((u) => ({ value: u, label: t(`settings.since${u[0].toUpperCase()}${u.slice(1)}`) }))]}
+                  onchange={(v) => setShownSince(kind, v ? `${since?.count ?? 1} ${v}` : '')} />
+              </div>
+            </div>
+          </div>
+        {/snippet}
         {#snippet regionalRow(key: 'dateFormat' | 'hour12' | 'firstDay' | 'firstWeek', label: string)}
           <div class="form-row">
             <span class="form-label">{label}</span>
@@ -2633,6 +2651,7 @@
           <section class="settings-section">
             <h4 class="section-title">{t('settings.mail')}</h4>
             <div class="detail-form">
+              {@render sinceRow('mail', t('settings.mailSince'))}
               <div class="form-row toggle-row">
                 <button
                   type="button"
@@ -2829,6 +2848,7 @@
             <div class="detail-form">
               {@render regionalRow('firstDay', t('settings.firstDayOfWeek'))}
               {@render regionalRow('firstWeek', t('settings.firstWeekOfYear'))}
+              {@render sinceRow('calendar', t('settings.calendarSince'))}
               <div class="form-row toggle-row">
                 <button
                   type="button"
