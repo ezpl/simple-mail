@@ -1331,10 +1331,9 @@
       {@const mine = group ? categories.filter((c) => c.accountId === group.id) : categories}
       {#if group}<AccountHead {group} />{/if}
       <div class="calendar-list" onmousedown={() => onFocusPaneRequest?.('cal-list-inner')}>
-        <h3 class="sidebar-section-title">{t('calendar.myCalendars')}</h3>
         {#each mine.filter(c => c.group !== 'other') as cat}
           {@const idx = categories.indexOf(cat)}
-          <label class="calendar-item" class:item-focused={calFocusedPane === 'cal-sidebar' && calInnerPane === 'cal-list-inner' && calListFocusedIndex === idx}>
+          <label class="calendar-item sidebar-row" class:item-focused={calFocusedPane === 'cal-sidebar' && calInnerPane === 'cal-list-inner' && calListFocusedIndex === idx}>
             <button
               type="button"
               class="toggle-switch"
@@ -1343,7 +1342,7 @@
               onclick={() => { cat.visible = !cat.visible; onVisibilityChange?.(); }}
               aria-label={t('calendar.toggle', { name: calendarDisplayName(cat) })}
             ><span class="toggle-knob"></span></button>
-            <span class="calendar-item-name">{calendarDisplayName(cat)}</span>
+            <span class="calendar-item-name" title={calendarDisplayName(cat)}>{calendarDisplayName(cat)}</span>
           </label>
         {/each}
       </div>
@@ -1353,7 +1352,7 @@
         <h3 class="sidebar-section-title">{t('calendar.otherCalendars')}</h3>
         {#each mine.filter(c => c.group === 'other') as cat}
           {@const idx = categories.indexOf(cat)}
-          <label class="calendar-item" class:item-focused={calFocusedPane === 'cal-sidebar' && calInnerPane === 'cal-list-inner' && calListFocusedIndex === idx}>
+          <label class="calendar-item sidebar-row" class:item-focused={calFocusedPane === 'cal-sidebar' && calInnerPane === 'cal-list-inner' && calListFocusedIndex === idx}>
             <button
               type="button"
               class="toggle-switch"
@@ -1362,7 +1361,7 @@
               onclick={() => { cat.visible = !cat.visible; onVisibilityChange?.(); }}
               aria-label={t('calendar.toggle', { name: calendarDisplayName(cat) })}
             ><span class="toggle-knob"></span></button>
-            <span class="calendar-item-name">{calendarDisplayName(cat)}</span>
+            <span class="calendar-item-name" title={calendarDisplayName(cat)}>{calendarDisplayName(cat)}</span>
           </label>
         {/each}
       </div>
@@ -2298,8 +2297,6 @@
 
   .cal-list-wrapper {
     display: block;
-    border-left: 2px solid transparent;
-    padding: 0 12px;
   }
 
   .calendar-list:has(.item-focused) .sidebar-section-title {
@@ -2312,6 +2309,7 @@
 
   /* Calendar list */
   .sidebar-section-title {
+    padding: 8px 12px 0 20px;
     font-size: 12px;
     font-weight: 600;
     color: var(--text-secondary);
@@ -2319,15 +2317,7 @@
     letter-spacing: 0.3px;
   }
 
-  .calendar-item {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 0;
-    font-size: 13px;
-    color: var(--text-primary);
-    cursor: pointer;
-  }
+  .calendar-item { cursor: pointer; }
 
   .toggle-switch {
     position: relative;
@@ -2363,9 +2353,7 @@
     transform: translateX(14px);
   }
 
-  .calendar-item-name {
-    flex: 1;
-  }
+  .calendar-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   /* ── Main Calendar ── */
   .calendar-main {

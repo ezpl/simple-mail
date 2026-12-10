@@ -73,6 +73,7 @@
     type OutboundEmail,
   } from '$lib/data/dataService';
   import { whenSeen } from '$lib/readDelay';
+  import AccountHead from '$lib/components/AccountHead.svelte';
   import { loadLastCalendar } from '$lib/calendarPicker.svelte';
   import { asOne, groupCopies, primaryFirst, type Held } from '$lib/duplicates';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
@@ -4920,12 +4921,7 @@
                 {#each sidebarAccounts as acct (acct.id)}
                   {@const current = acct.id === activeAccountId}
                   {#if accountView === 'all' && accounts.length > 1}
-                    <div class="account-head" title={acct.email}>
-                      <span class="account-avatar" style:background={acct.color}>
-                        {#if acct.avatarUrl}<img src={acct.avatarUrl} alt="" />{:else}{acct.initials}{/if}
-                      </span>
-                      <span class="account-head-name">{accountLabel(acct)}</span>
-                    </div>
+                    <AccountHead group={accountGroups.find((g) => g.id === acct.id)!} />
                   {/if}
                   <!-- svelte-ignore a11y_click_events_have_key_events -->
                   <FolderPane bind:this={folderPanes[acct.id]}
@@ -5371,7 +5367,7 @@
     left: 0;
     right: 0;
     bottom: 0;
-    height: 3px;
+    height: 1px;
     overflow: hidden;
     z-index: 2000;
     pointer-events: none;
@@ -5531,41 +5527,6 @@
     font-size: 11px;
     font-weight: 600;
     color: var(--accent-text-active);
-  }
-
-  .account-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 12px 12px 4px 16px;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--text-primary);
-  }
-
-  .account-avatar {
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    overflow: hidden;
-    font-size: 10px;
-    color: white;
-  }
-
-  .account-avatar img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-
-  .account-head-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .app-content {

@@ -783,7 +783,7 @@
     {#each bookGroups as g (g.accountId)}
       {#if g.group}<AccountHead group={g.group} />{/if}
       {#each g.books as book (book.url)}
-        <div class="contacts-nav-book">
+        <div class="contacts-nav-book sidebar-row">
           <button type="button" class="toggle-switch" class:on={book.visible} aria-pressed={book.visible}
             aria-label={t('calendar.toggle', { name: book.name })} onclick={() => onToggleBook?.(g.accountId, book.url)}><span class="toggle-knob"></span></button>
           <span class="contacts-nav-book-name" class:hidden-book={!book.visible}>{book.name}</span>
@@ -1459,14 +1459,6 @@
     gap: 2px;
   }
 
-  .contacts-nav-book {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 4px 12px;
-    font-size: 13px;
-    color: var(--text-primary);
-  }
   .contacts-nav-book-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .contacts-nav-book-name.hidden-book { color: var(--text-tertiary); }
   /* The same switch as the calendar and task list filters. */

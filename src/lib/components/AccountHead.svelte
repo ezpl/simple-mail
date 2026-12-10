@@ -16,7 +16,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 12px 12px 4px 4px;
+    padding: 12px 12px 4px 16px;
     font-size: 13px;
     font-weight: 600;
     color: var(--text-primary);
