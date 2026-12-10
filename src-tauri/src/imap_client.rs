@@ -1187,8 +1187,23 @@ pub async fn move_message(
     Ok(new_uid)
 }
 
+/// The UIDs as an IMAP set with consecutive runs written `a:b`, so a large folder fits in one
+/// command line. Only the given UIDs are named; never `*`, which would reach newer mail.
 pub(crate) fn uid_set(uids: &[u32]) -> String {
-    uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
+    let mut sorted = uids.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut parts = Vec::new();
+    let mut i = 0;
+    while i < sorted.len() {
+        let start = sorted[i];
+        while i + 1 < sorted.len() && sorted[i + 1] == sorted[i] + 1 {
+            i += 1;
+        }
+        parts.push(if sorted[i] == start { start.to_string() } else { format!("{}:{}", start, sorted[i]) });
+        i += 1;
+    }
+    parts.join(",")
 }
 
 /// Move many messages in one UID MOVE (or UID COPY + STORE + EXPUNGE). Returns (new UID, Message-ID) of what
@@ -1335,6 +1350,12 @@ mod tests {
     }
     fn node(id: &str, name: &str, parent: &str, selectable: bool) -> FolderNode {
         FolderNode { id: id.into(), name: name.into(), parent: parent.into(), selectable }
+    }
+
+    #[test]
+    fn uid_set_names_exactly_the_given_uids() {
+        assert_eq!(super::uid_set(&[7, 3, 4, 5, 9, 10, 4, 12]), "3:5,7,9:10,12");
+        assert_eq!(super::uid_set(&[]), "");
     }
 
     #[test]
