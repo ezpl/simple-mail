@@ -902,6 +902,8 @@
     "carrier": "Sincronizzazione automatica",
     "carrierOff": "Disattivata",
     "carrierVia": "Tramite {account}",
+    "carrierFolderPick": "In una cartella…",
+    "carrierFolder": "In {folder}",
     "autoOff": "Sincronizzazione automatica disattivata",
     "lastSync": "Ultima sincronizzazione {time}",
     "neverSynced": "Non ancora sincronizzato",

@@ -902,6 +902,8 @@
     "carrier": "자동 동기화",
     "carrierOff": "끔",
     "carrierVia": "{account} 사용",
+    "carrierFolderPick": "폴더에…",
+    "carrierFolder": "{folder}에",
     "autoOff": "자동 동기화 꺼짐",
     "lastSync": "마지막 동기화 {time}",
     "neverSynced": "아직 동기화되지 않음",

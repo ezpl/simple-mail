@@ -902,6 +902,8 @@
     "carrier": "自動同期",
     "carrierOff": "オフ",
     "carrierVia": "{account} 経由",
+    "carrierFolderPick": "フォルダー内…",
+    "carrierFolder": "{folder} 内",
     "autoOff": "自動同期オフ",
     "lastSync": "最終同期 {time}",
     "neverSynced": "まだ同期されていません",

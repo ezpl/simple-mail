@@ -65,7 +65,7 @@
   import Select from './Select.svelte';
   import { fonts, setFont, type FontChoice } from '$lib/fonts.svelte';
   import { pictureFromBlob, pictureFile, PICTURE_ACCEPT } from '$lib/picture';
-  import { listSyncProfiles, createSyncProfile, addAccountToSyncProfile, setSyncCarrier, forgetSyncProfile, exportSyncProfile, importSyncFile, discoverSyncProfiles, runSettingsSync, type SyncProfile } from '$lib/settingsSync';
+  import { listSyncProfiles, createSyncProfile, addAccountToSyncProfile, setSyncCarrier, setSyncFolder, forgetSyncProfile, exportSyncProfile, importSyncFile, discoverSyncProfiles, runSettingsSync, type SyncProfile } from '$lib/settingsSync';
   import { save as dialogSave, open as dialogOpen } from '@tauri-apps/plugin-dialog';
   import { invoke } from '@tauri-apps/api/core';
 
@@ -1965,9 +1965,27 @@
     return [{ value: '', label: t('settingsSync.carrierOff') }, ...accounts.filter((a) => ids.includes(a.id)).map((a) => ({ value: a.id, label: t('settingsSync.carrierVia', { account: a.email }) }))];
   }
 
+  /** The select's value for a profile carried by a file in a folder. */
+  const SYNC_FOLDER = 'folder:';
+  function syncProfileOptions(p: SyncProfile) {
+    return [...syncCarrierOptions(p.accountIds), { value: SYNC_FOLDER, label: p.folder ? t('settingsSync.carrierFolder', { folder: p.folder }) : t('settingsSync.carrierFolderPick') }];
+  }
+
+  function chooseSyncCarrier(p: SyncProfile, v: string) {
+    void syncAction(async () => {
+      if (v !== SYNC_FOLDER) return setSyncCarrier(p.id, v);
+      const folder = await dialogOpen({ directory: true, multiple: false });
+      // No folder chosen: the select goes back to what is set.
+      if (typeof folder !== 'string') { syncSelectReset++; return; }
+      await setSyncFolder(p.id, folder);
+      if (await runSettingsSync()) location.reload();
+    });
+  }
+  let syncSelectReset = $state(0);
+
   function syncStatus(p: SyncProfile): string {
     if (p.lastError) return t('settingsSync.failed', { error: p.lastError.split('\n')[0] });
-    if (!p.carrierAccountId) return t('settingsSync.autoOff');
+    if (!p.carrierAccountId && !p.folder) return t('settingsSync.autoOff');
     if (!p.lastSync) return t('settingsSync.neverSynced');
     const at = new Date(p.lastSync.replace(' ', 'T') + 'Z');
     return t('settingsSync.lastSync', { time: `${formatShortDate(at)} ${formatTime(at)}` });
@@ -3037,7 +3055,9 @@
                   <label class="form-row">
                     <span class="form-label">{t('settingsSync.carrier')}</span>
                     <div class="form-select">
-                      <Select value={p.carrierAccountId} options={syncCarrierOptions(p.accountIds)} onchange={(v) => syncAction(() => setSyncCarrier(p.id, String(v)))} />
+                      {#key syncSelectReset}
+                        <Select value={p.folder ? SYNC_FOLDER : p.carrierAccountId} options={syncProfileOptions(p)} onchange={(v) => chooseSyncCarrier(p, String(v))} />
+                      {/key}
                     </div>
                   </label>
                   {#if syncFree.length > 0}
@@ -3050,7 +3070,7 @@
                   {/if}
                 </div>
               {/each}
-              {#if syncProfiles.some((p) => p.carrierAccountId)}
+              {#if syncProfiles.some((p) => p.carrierAccountId || p.folder)}
                 <div><button class="btn btn-secondary btn-sm" disabled={syncBusy} onclick={handleSyncNow}>{t('settingsSync.syncNow')}</button></div>
               {/if}
             </div>

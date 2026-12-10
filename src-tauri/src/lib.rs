@@ -8583,6 +8583,7 @@ pub fn run() {
             settings_sync_local::settings_sync_create_profile,
             settings_sync_local::settings_sync_add_account,
             settings_sync_local::settings_sync_set_carrier,
+            settings_sync_local::settings_sync_set_folder,
             settings_sync_local::settings_sync_forget,
             settings_sync_local::settings_sync_export,
             settings_sync_local::settings_sync_import,

@@ -902,6 +902,8 @@
     "carrier": "自動同步",
     "carrierOff": "關閉",
     "carrierVia": "透過 {account}",
+    "carrierFolderPick": "在資料夾中…",
+    "carrierFolder": "在 {folder} 中",
     "autoOff": "自動同步已關閉",
     "lastSync": "上次同步 {time}",
     "neverSynced": "尚未同步",
