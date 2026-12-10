@@ -4659,12 +4659,18 @@
             </button>
           {/if}
           {#if selectedEmail && selectedEmail.folder === 'inbox'}
-            <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = false)} onclick={() => { rowMenu = null; setFocused(expandThreads(getActionTargets()), true); }}>
-              <span>{t('messageList.moveToPriority')}</span>
-            </button>
-            <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = false)} onclick={() => { rowMenu = null; setFocused(expandThreads(getActionTargets()), false); }}>
-              <span>{t('messageList.moveToRegular')}</span>
-            </button>
+            <!-- Only the move that applies; a mixed selection offers both. -->
+            {@const targets = expandThreads(getActionTargets())}
+            {#if targets.some((e) => !(e.isFocused ?? true))}
+              <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = false)} onclick={() => { rowMenu = null; setFocused(targets, true); }}>
+                <span>{t('messageList.moveToPriority')}</span>
+              </button>
+            {/if}
+            {#if targets.some((e) => e.isFocused ?? true)}
+              <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = false)} onclick={() => { rowMenu = null; setFocused(targets, false); }}>
+                <span>{t('messageList.moveToRegular')}</span>
+              </button>
+            {/if}
           {/if}
           <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = true)} onclick={() => rowMenu && (rowMenu.open = true)}>
             <span>{t('folders.moveTo')}</span><span class="row-menu-shortcut">Ctrl+Shift+M ›</span>
