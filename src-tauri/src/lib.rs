@@ -16,6 +16,7 @@ mod google_oauth;
 pub mod dav_server;
 mod offline_download;
 mod inbox_idle;
+mod warm_imap;
 mod events;
 mod ai_config;
 mod ai_service;
@@ -1497,7 +1498,11 @@ fn delete_account(
 ) -> Result<(), String> {
     {
         let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+        let settings = login::resolve(&conn, &id).ok().and_then(|lg| sync_state::load_mail_settings(&conn, &lg).ok().flatten());
         remove_account_rows(&mut conn, &id)?;
+        if let Some(s) = settings {
+            warm_imap::close(&s);
+        }
     }
     let seq = state.next_seq();
     events::emit_settings_account_removed(&app, &id, seq);
@@ -2442,8 +2447,8 @@ async fn sync_mail(
         }
     }
 
-    // Logout cleanly
-    session.logout().await.ok();
+    // The logged-in connection stays ready for opening messages (warm_imap).
+    warm_imap::park_session(&settings, session, remote_folders);
 
     log::info!(
         "sync_mail [{}]: complete — {} new, {} deleted, {} flag updates, {} errors",
@@ -3051,10 +3056,14 @@ async fn fetch_email_body(
     let seq = state.next_seq();
     let event_account_id = account_id.clone();
     let event_email_id = email_id.clone();
+    let started = std::time::Instant::now();
+    let mut db_wait_ms = 0u128;
+    let mut from_server = false;
     let result: Result<serde_json::Value, String> = async {
     // First check if body is already cached
     {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
+        db_wait_ms = started.elapsed().as_millis();
         let cached: Option<String> = conn
             .query_row(
                 "SELECT body FROM emails WHERE id = ?1 AND body != ''",
@@ -3126,40 +3135,19 @@ async fn fetch_email_body(
         (settings, uid, folder)
     };
 
-    // Connect and fetch
-    let mut session = imap_client::connect(&settings)
-        .await
-        .map_err(|e| {
-            log::error!("IMAP connect failed while fetching body for email {}: {}", email_id, e);
-            format!("IMAP connect failed: {:#}", e)
-        })?;
-
-    let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles)
-        .await
-        .map_err(|e| {
-            log::error!("Failed to list IMAP folders while fetching body for email {}: {}", email_id, e);
-            e.to_string()
-        })?;
-    let imap_name = remote_folders.iter()
-        .find(|(_, mapped)| *mapped == imap_folder)
-        .map(|(name, _)| name.clone())
-        .unwrap_or_else(|| imap_folder.clone());
-
+    // Fetch on the ready connection (warm_imap), or a new one
+    from_server = true;
+    let host = settings.incoming_server.clone();
     let (body, preview, auth_results, has_attachment, attachment_meta) =
-        imap_client::fetch_body(&mut session, &imap_name, uid, &settings.incoming_server)
+        warm_imap::run(&settings, &imap_folder, "message open", move |s, name| {
+            let host = host.clone();
+            Box::pin(async move { imap_client::fetch_body(s, &name, uid, &host).await })
+        })
         .await
         .map_err(|e| {
-            log::error!(
-                "Failed to fetch IMAP body for email {} uid {} folder {}: {}",
-                email_id,
-                uid,
-                imap_name,
-                e
-            );
+            log::error!("Failed to fetch IMAP body for email {} uid {} folder {}: {:#}", email_id, uid, imap_folder, e);
             format!("Body fetch failed: {:#}", e)
         })?;
-
-    session.logout().await.ok();
 
     // Cache body, preview, auth results, attachment flag, and per-attachment metadata
     {
@@ -3195,6 +3183,10 @@ async fn fetch_email_body(
         "attachments": attachments
     }))
     }.await;
+    log::info!(
+        "message open: {} ms in total, {} ms waiting for the local store, {}",
+        started.elapsed().as_millis(), db_wait_ms, if from_server { "fetched from the server" } else { "stored locally" }
+    );
 
     // Emit the body-fetched echo on success so the frontend can patch the
     // email row via the shared event subscription. Errors stay on the return
@@ -3519,23 +3511,12 @@ async fn load_attachment_bytes(
         (settings, uid, folder)
     };
 
-    // Connect and fetch raw MIME
-    let mut session = imap_client::connect(&settings)
-        .await
-        .map_err(|e| format!("IMAP connect failed: {:#}", e))?;
-
-    let remote_folders = imap_client::list_folders(&mut session, &settings.folder_roles)
-        .await
-        .map_err(|e| e.to_string())?;
-    let imap_name = remote_folders.iter()
-        .find(|(_, mapped)| *mapped == imap_folder)
-        .map(|(name, _)| name.clone())
-        .unwrap_or_else(|| imap_folder.clone());
-
-    let raw = imap_client::fetch_raw(&mut session, &imap_name, uid)
-        .await
-        .map_err(|e| format!("Body fetch failed: {:#}", e))?;
-    session.logout().await.ok();
+    // Fetch raw MIME on the ready connection (warm_imap), or a new one
+    let raw = warm_imap::run(&settings, &imap_folder, "attachment fetch", move |s, name| {
+        Box::pin(async move { imap_client::fetch_raw(s, &name, uid).await })
+    })
+    .await
+    .map_err(|e| format!("Body fetch failed: {:#}", e))?;
 
     match attachment_index {
         ALL_ATTACHMENTS => Ok((String::new(), raw.into_bytes())),
@@ -8606,6 +8587,7 @@ pub fn run() {
         .expect("error while running tauri application")
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
+                warm_imap::close_all();
                 clear_opened_attachments();
             }
         });

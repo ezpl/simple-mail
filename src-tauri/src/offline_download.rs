@@ -276,7 +276,12 @@ fn read_gate(
         return Ok(Gate::Off);
     }
 
-    // Quota accounting (app-wide; matches get_storage_info).
+    // Quota accounting (app-wide; matches get_storage_info). The sum reads every
+    // stored body under the database lock, so it runs only when a quota is set.
+    if quota_bytes.is_none() {
+        drop(conn);
+        return Ok(if fs4::available_space(storage_dir).unwrap_or(0) < DISK_FLOOR_BYTES { Gate::DiskFloor } else { Gate::Go });
+    }
     let used_raw: i64 = conn
         .query_row(
             "SELECT COALESCE(SUM(octet_length(body)), 0) FROM emails",
@@ -368,38 +373,37 @@ fn persist(
         .map(|(id, u)| (*u, id.as_str()))
         .collect();
 
-    let mut conn = db.lock().map_err(|e| e.to_string())?;
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
     let mut out = Vec::with_capacity(fetched.len());
 
-    for (uid, html, preview, auth, has_attach, attach_meta) in fetched {
-        let Some(id) = uid_to_id.get(uid) else { continue };
-        tx.execute(
-            "UPDATE emails SET body = ?2, preview = ?3, auth_results = ?4, has_attachment = ?5 WHERE id = ?1",
-            rusqlite::params![*id, html, preview, auth, *has_attach as i32],
-        )
-        .ok();
-        tx.execute(
-            "DELETE FROM email_attachments WHERE email_id = ?1",
-            rusqlite::params![*id],
-        )
-        .ok();
-        for (idx, meta) in attach_meta.iter().enumerate() {
+    // A few messages per lock, so a message being opened does not wait for the whole batch.
+    for chunk in fetched.chunks(5) {
+        let mut conn = db.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for (uid, html, preview, auth, has_attach, attach_meta) in chunk {
+            let Some(id) = uid_to_id.get(uid) else { continue };
             tx.execute(
-                "INSERT INTO email_attachments (email_id, idx, filename, mime_type, size) VALUES (?1,?2,?3,?4,?5)",
-                rusqlite::params![*id, idx as i64, meta.filename, meta.mime_type, meta.size as i64],
+                "UPDATE emails SET body = ?2, preview = ?3, auth_results = ?4, has_attachment = ?5 WHERE id = ?1",
+                rusqlite::params![*id, html, preview, auth, *has_attach as i32],
             )
             .ok();
+            tx.execute("DELETE FROM email_attachments WHERE email_id = ?1", rusqlite::params![*id]).ok();
+            for (idx, meta) in attach_meta.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO email_attachments (email_id, idx, filename, mime_type, size) VALUES (?1,?2,?3,?4,?5)",
+                    rusqlite::params![*id, idx as i64, meta.filename, meta.mime_type, meta.size as i64],
+                )
+                .ok();
+            }
+            out.push(OfflineBodyUpdate {
+                id: id.to_string(),
+                body: html.clone(),
+                preview: preview.clone(),
+                has_attachment: *has_attach,
+                auth_results: auth.clone(),
+            });
         }
-        out.push(OfflineBodyUpdate {
-            id: id.to_string(),
-            body: html.clone(),
-            preview: preview.clone(),
-            has_attachment: *has_attach,
-            auth_results: auth.clone(),
-        });
+        tx.commit().map_err(|e| e.to_string())?;
     }
-    tx.commit().map_err(|e| e.to_string())?;
     Ok(out)
 }
 

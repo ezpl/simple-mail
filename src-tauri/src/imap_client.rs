@@ -128,16 +128,21 @@ pub async fn connect(settings: &MailServerSettings) -> Result<ImapSession> {
     const BACKOFF_MS: [u64; 4] = [1000, 2000, 4000, 8000];
 
     let mut attempt = 0usize;
+    let mut freed = false;
     loop {
         let outcome =
             match tokio::time::timeout(std::time::Duration::from_secs(30), connect_inner(settings)).await {
                 Ok(r) => r,
                 // A stall is not a cold start — it burns the full 30s per try,
                 // so retrying it would blow the bound this function promises.
-                Err(_) => bail!(
-                    "IMAP connect to {}:{} timed out after 30s (server or connection-limit stall)",
-                    settings.incoming_server, settings.incoming_port
-                ),
+                Err(_) => {
+                    let msg = format!(
+                        "IMAP connect to {}:{} timed out after 30s (server or connection-limit stall)",
+                        settings.incoming_server, settings.incoming_port
+                    );
+                    crate::warm_imap::release_for_limit(settings, &msg).await;
+                    bail!(msg)
+                }
             };
 
         match outcome {
@@ -160,7 +165,14 @@ pub async fn connect(settings: &MailServerSettings) -> Result<ImapSession> {
                 tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
                 attempt += 1;
             }
-            Err(e) => return Err(e),
+            // A connection-limit refusal frees the ready connection kept for opening messages; one more try then.
+            Err(e) => {
+                if !freed && crate::warm_imap::release_for_limit(settings, &format!("{:#}", e)).await {
+                    freed = true;
+                    continue;
+                }
+                return Err(e);
+            }
         }
     }
 }
