@@ -4,8 +4,7 @@ This repository, [ezpl/simple-mail](https://github.com/ezpl/simple-mail), is a f
 [Simple Mail by Cortexist](https://github.com/cortexist/simple-mail), maintained separately. It is not the original
 and is not published by Cortexist.
 
-A desktop client for mail, calendar, contacts and tasks, built with Tauri 2, Svelte 5 and Rust. Windows is what is
-built and tested here; the build configuration also carries macOS and Linux packages.
+A desktop client for mail, calendar, contacts and tasks, built with Tauri 2, Svelte 5 and Rust. Releases are for Windows only, as an NSIS setup.
 
 ![Simple Mail](./screenshots/theme-i18n.png)
 
