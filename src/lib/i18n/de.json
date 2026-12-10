@@ -109,7 +109,12 @@
     "previewLatest": "Neueste Nachricht",
     "previewLatestReceived": "Zuletzt empfangen",
     "previewFirstUnread": "Erste ungelesene",
-    "complete": "Als erledigt markieren"
+    "complete": "Als erledigt markieren",
+    "section_today": "Heute",
+    "section_yesterday": "Gestern",
+    "section_lastWeek": "Letzte Woche",
+    "section_lastMonth": "Letzter Monat",
+    "section_older": "Älter"
   },
   "readingPane": {
     "from": "Von",

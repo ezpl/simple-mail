@@ -11,6 +11,7 @@
   import { stripReplyPrefixes } from '$lib/threading';
   import { sortingLine } from '$lib/sortingLine';
   import { mailView, setThreadPreview, type ThreadPreview } from '$lib/mailView.svelte';
+  import { firstDayOfWeek } from '$lib/regional.svelte';
 
   interface Props {
     emails: Email[];
@@ -106,7 +107,7 @@
     return list;
   });
 
-  interface Row { email: Email; child: boolean; members: Email[]; key: string }
+  interface Row { email: Email; child: boolean; members: Email[]; key: string; pinned?: boolean }
   let expanded = $state<Set<string>>(new Set());
   const isOwn = (e: Email) => ownAddresses.includes(e.from.email.toLowerCase());
 
@@ -140,7 +141,7 @@
   }
 
   let rows = $derived.by((): Row[] => {
-    if (!threaded) return visibleEmails.map((e) => ({ email: e, child: false, members: [e], key: e.id }));
+    if (!threaded) return visibleEmails.map((e) => ({ email: e, child: false, members: [e], key: e.id, pinned: e.isPinned }));
     const seen = new Set<string>();
     const groups: { members: Email[]; key: string; pinned: boolean; latest: number }[] = [];
     for (const e of visibleEmails) {
@@ -154,12 +155,34 @@
     const out: Row[] = [];
     for (const g of groups) {
       const head = representative(g.members, mailView.preview);
-      out.push({ email: head, child: false, members: g.members, key: g.key });
+      out.push({ email: head, child: false, members: g.members, key: g.key, pinned: g.pinned });
       if (expanded.has(g.key)) {
         for (const m of [...g.members].reverse()) if (m.id !== head.id) out.push({ email: m, child: true, members: [m], key: g.key });
       }
     }
     return out;
+  });
+
+  /** Date sections in date order: Today, Yesterday, Last week (from the start of the previous week,
+   *  by the regional first weekday), Last month (from the 1st of the previous month), Older.
+   *  Keyed by the head row starting each; pinned rows stay on top without one. */
+  type Section = 'today' | 'yesterday' | 'lastWeek' | 'lastMonth' | 'older';
+  let today = $derived.by(() => { const n = clockNow(); return new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime(); });
+  let sections = $derived.by(() => {
+    const heads = new Map<string, Section>();
+    if (order) return heads;
+    const t0 = new Date(today), y = t0.getFullYear(), m = t0.getMonth(), d = t0.getDate();
+    const back = (t0.getDay() - firstDayOfWeek() + 7) % 7;
+    const starts: [Section, number][] = [['today', today], ['yesterday', new Date(y, m, d - 1).getTime()],
+      ['lastWeek', new Date(y, m, d - back - 7).getTime()], ['lastMonth', new Date(y, m - 1, 1).getTime()]];
+    let last: Section | undefined;
+    for (const r of rows) {
+      if (r.child || r.pinned) continue;
+      const at = new Date(r.members[r.members.length - 1].date).getTime();
+      const s = starts.find(([, from]) => at >= from)?.[0] ?? 'older';
+      if (s !== last) heads.set(r.email.id, (last = s));
+    }
+    return heads;
   });
 
   $effect(() => { threadRowIds = new Set(threaded ? rows.filter((r) => !r.child && r.members.length > 1).map((r) => r.email.id) : []); });
@@ -455,6 +478,7 @@
       {@const unreadInThread = row.members.filter((m) => !m.isRead).length}
       {@const kind = responseKind(email)}
       {@const accts = accountsOf?.(email) ?? []}
+      {#if sections.has(email.id)}<div class="date-section">{t(`messageList.section_${sections.get(email.id)}`)}</div>{/if}
       {#if row.child}
       <div
         class="email-item thread-child"
@@ -1232,6 +1256,13 @@
 
   .reminder-mark.due {
     color: #d13438;
+  }
+
+  .date-section {
+    padding: 10px 12px 4px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
   }
 
   /* ── Empty State ── */

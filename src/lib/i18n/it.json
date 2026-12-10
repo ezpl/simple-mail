@@ -109,7 +109,12 @@
     "previewLatest": "Ultimo messaggio",
     "previewLatestReceived": "Ultimo ricevuto",
     "previewFirstUnread": "Primo da leggere",
-    "complete": "Segna come completato"
+    "complete": "Segna come completato",
+    "section_today": "Oggi",
+    "section_yesterday": "Ieri",
+    "section_lastWeek": "La settimana scorsa",
+    "section_lastMonth": "Il mese scorso",
+    "section_older": "Meno recenti"
   },
   "readingPane": {
     "from": "Da",

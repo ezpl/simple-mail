@@ -109,7 +109,12 @@
     "previewLatest": "最新郵件",
     "previewLatestReceived": "最新收到的郵件",
     "previewFirstUnread": "第一封未讀郵件",
-    "complete": "標示為已完成"
+    "complete": "標示為已完成",
+    "section_today": "今天",
+    "section_yesterday": "昨天",
+    "section_lastWeek": "上週",
+    "section_lastMonth": "上個月",
+    "section_older": "更早"
   },
   "readingPane": {
     "from": "寄件者",

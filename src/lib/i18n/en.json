@@ -109,7 +109,12 @@
     "previewLatest": "Latest message",
     "previewLatestReceived": "Latest received",
     "previewFirstUnread": "First unread",
-    "complete": "Mark complete"
+    "complete": "Mark complete",
+    "section_today": "Today",
+    "section_yesterday": "Yesterday",
+    "section_lastWeek": "Last week",
+    "section_lastMonth": "Last month",
+    "section_older": "Older"
   },
   "readingPane": {
     "from": "From",

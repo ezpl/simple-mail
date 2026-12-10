@@ -109,7 +109,12 @@
     "previewLatest": "Dernier message",
     "previewLatestReceived": "Dernier reçu",
     "previewFirstUnread": "Premier non lu",
-    "complete": "Marquer comme terminé"
+    "complete": "Marquer comme terminé",
+    "section_today": "Aujourd'hui",
+    "section_yesterday": "Hier",
+    "section_lastWeek": "La semaine dernière",
+    "section_lastMonth": "Le mois dernier",
+    "section_older": "Plus ancien"
   },
   "readingPane": {
     "from": "De",

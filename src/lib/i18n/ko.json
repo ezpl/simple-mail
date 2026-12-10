@@ -109,7 +109,12 @@
     "previewLatest": "최근 메시지",
     "previewLatestReceived": "최근 받은 메시지",
     "previewFirstUnread": "첫 번째 읽지 않은 메시지",
-    "complete": "완료로 표시"
+    "complete": "완료로 표시",
+    "section_today": "오늘",
+    "section_yesterday": "어제",
+    "section_lastWeek": "지난주",
+    "section_lastMonth": "지난달",
+    "section_older": "이전"
   },
   "readingPane": {
     "from": "보낸 사람",

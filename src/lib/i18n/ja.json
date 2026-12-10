@@ -109,7 +109,12 @@
     "previewLatest": "最新のメッセージ",
     "previewLatestReceived": "最新の受信メッセージ",
     "previewFirstUnread": "最初の未読メッセージ",
-    "complete": "完了にする"
+    "complete": "完了にする",
+    "section_today": "今日",
+    "section_yesterday": "昨日",
+    "section_lastWeek": "先週",
+    "section_lastMonth": "先月",
+    "section_older": "それ以前"
   },
   "readingPane": {
     "from": "差出人",
