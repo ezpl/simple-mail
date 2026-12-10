@@ -63,6 +63,7 @@
     loadLastImportCalendar,
     saveLastImportCalendar,
     getOfflineDownloadStatus,
+    sendReaction as sendReactionCommand,
     addIgnoredAddress,
     removeIgnoredAddress,
     getIgnoredAddresses,
@@ -4346,6 +4347,16 @@
     fireSaveContactEntry(acct.id, contact, localOnly);
   }
 
+  /** Sends an emoji reaction; the Sent copy shows it once the account reloads. */
+  async function sendReaction(email: Email, emoji: string) {
+    if (!activeAccountId) return;
+    try {
+      await sendReactionCommand(activeAccountId, email.id, emoji);
+    } catch (err) {
+      showToast(t('readingPane.reactionFailed', { error: String(err) }));
+    }
+  }
+
   /** A picture set on a sender's avatar: the matching contact gets it, or a new local contact is made. */
   async function setSenderPicture(sender: { name: string; email: string }, file: File) {
     const photoUrl = await pictureFromBlob(file);
@@ -4730,7 +4741,7 @@
                   {/if}
                 </div>
               {/if}
-              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} onMailto={(href) => openMailWindow({ kind: 'compose', accountId: activeAccountId, mode: 'new', mailto: href, signature: activeAccount?.signature ?? '' })} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} threadKey={selectedEmail ? threadKeys.get(selectedEmail.id) ?? '' : ''} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} onSetSenderPicture={setSenderPicture} onToggleStar={handleToggleStar} onStarMenu={openStarMenu} onReminderDone={removeStar} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} aiDraftEnabled={aiDraftAvailable} aiDraftBusy={aiDraftLoading} onAiDraft={handleReplyBoxAiDraft} /></div>
+              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} onMailto={(href) => openMailWindow({ kind: 'compose', accountId: activeAccountId, mode: 'new', mailto: href, signature: activeAccount?.signature ?? '' })} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} threadKey={selectedEmail ? threadKeys.get(selectedEmail.id) ?? '' : ''} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} onSetSenderPicture={setSenderPicture} onReact={sendReaction} onToggleStar={handleToggleStar} onStarMenu={openStarMenu} onReminderDone={removeStar} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} aiDraftEnabled={aiDraftAvailable} aiDraftBusy={aiDraftLoading} onAiDraft={handleReplyBoxAiDraft} /></div>
             </div>
           {/if}
         {:else if activeNav === 'calendar'}

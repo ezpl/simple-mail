@@ -118,6 +118,8 @@
     "messageId": "Message-ID",
     "auth": "Auth",
     "authWarning": "Authentication warning: {results}",
+    "react": "Add a reaction",
+    "reactionFailed": "The reaction was not sent: {error}",
     "senderUnverified": "Sender not verified",
     "winmailConverted": "This message was converted from Outlook's winmail.dat format.",
     "winmailAdmin": "The sender's organisation can have its mail admin turn off winmail.dat (TNEF/rich text format) for external mail on its server.",

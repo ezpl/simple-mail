@@ -102,6 +102,8 @@ export interface Email {
   messageId?: string;
   /** `<id>` of the message this one answers. */
   inReplyTo?: string;
+  /** Reactions received on this message; the reaction mails are not listed. */
+  reactions?: { emoji: string; name: string; email: string }[];
   /** References header: space-separated `<id>` tokens, oldest first. */
   references?: string;
   /** Microsoft Thread-Index header (base64); its first 22 bytes name the conversation. */

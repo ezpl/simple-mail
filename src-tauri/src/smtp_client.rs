@@ -337,6 +337,66 @@ pub async fn send_email(
     Ok(raw)
 }
 
+/// A reaction to the message `in_reply_to`: the emoji as plain text, marked
+/// `Content-Disposition: reaction` (RFC 9078) when `rfc`, beside Gmail's
+/// `text/vnd.google.email-reaction+json` part when `gmail`. A client that knows
+/// neither shows the emoji as the body.
+#[allow(clippy::too_many_arguments)]
+pub fn build_reaction(
+    from_email: &str,
+    from_name: &str,
+    to: &[String],
+    subject: &str,
+    in_reply_to: &str,
+    references: &str,
+    message_id: &str,
+    emoji: &str,
+    rfc: bool,
+    gmail: bool,
+) -> Result<Message> {
+    let from_addr: lettre::Address = from_email.parse().context("Invalid from email address")?;
+    let mut builder = Message::builder()
+        .from(Mailbox::new(Some(from_name.to_string()), from_addr))
+        .message_id(Some(message_id.to_string()))
+        .user_agent(crate::identity::mail_user_agent())
+        .subject(subject)
+        .in_reply_to(in_reply_to.to_string())
+        .references(references.to_string());
+    for addr in to {
+        builder = builder.to(addr.parse().context(format!("Invalid To address: {}", addr))?);
+    }
+    let mut text = SinglePart::builder().header(ContentType::TEXT_PLAIN);
+    if rfc {
+        text = text.header(ReactionDisposition);
+    }
+    let text = text.body(emoji.to_string());
+    let message = if gmail {
+        let json = SinglePart::builder()
+            .header(ContentType::parse("text/vnd.google.email-reaction+json; charset=utf-8").map_err(|e| anyhow::anyhow!("{e}"))?)
+            .body(serde_json::json!({ "emoji": emoji, "version": 1 }).to_string());
+        builder.multipart(MultiPart::alternative().singlepart(text).singlepart(json))
+    } else {
+        builder.singlepart(text)
+    };
+    message.context("Failed to build reaction")
+}
+
+/// `Content-Disposition: reaction`, which lettre's own header type refuses.
+#[derive(Clone)]
+struct ReactionDisposition;
+
+impl lettre::message::header::Header for ReactionDisposition {
+    fn name() -> lettre::message::header::HeaderName {
+        lettre::message::header::HeaderName::new_from_ascii_str("Content-Disposition")
+    }
+    fn parse(_: &str) -> std::result::Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(Self)
+    }
+    fn display(&self) -> lettre::message::header::HeaderValue {
+        lettre::message::header::HeaderValue::new(Self::name(), "reaction".into())
+    }
+}
+
 /// Send an already formatted message, so a retry and the Sent copy are the same bytes.
 pub async fn send_raw(settings: &MailServerSettings, from_email: &str, to: &[String], raw: &[u8]) -> Result<()> {
     let from: lettre::Address = from_email.parse().context("Invalid from email address")?;
@@ -714,6 +774,16 @@ mod send_tests {
         for mode in ["", "plain", "starttls"] {
             let settings = MailServerSettings { smtp_security: mode.into(), ..local_settings() };
             assert!(build_transport(&settings).await.is_err(), "{mode:?} must not fall back to plaintext");
+        }
+    }
+
+    #[test]
+    fn sent_reactions_are_read_back_in_each_format() {
+        for (rfc, gmail) in [(true, false), (false, true), (true, true)] {
+            let raw = build_reaction("me@example.test", "Me", &["you@example.test".into()], "Re: hi", "<a@x>", "<a@x>", "<r@x>", "👍", rfc, gmail)
+                .unwrap()
+                .formatted();
+            assert_eq!(crate::imap_client::extract_reaction(&String::from_utf8_lossy(&raw)), "👍", "rfc={rfc} gmail={gmail}");
         }
     }
 }

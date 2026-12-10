@@ -178,6 +178,13 @@ export async function getAccountOfflineDownload(accountId: string): Promise<bool
   return (await inv('get_account_offline_download', { accountId })) as boolean;
 }
 
+/** Sends an emoji reaction to a stored message; rejects with the reason it was not sent. */
+export async function sendReaction(accountId: string, emailId: string, emoji: string): Promise<void> {
+  const inv = await getInvoke();
+  if (!inv) return;
+  await inv('send_reaction', { accountId, emailId, emoji });
+}
+
 export interface OfflineDownloadStatus {
   enabled: boolean;
   totalCount: number;

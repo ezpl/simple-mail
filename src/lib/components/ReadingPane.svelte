@@ -102,6 +102,8 @@
     onReplyRestored?: () => void;
     /** A picture chosen for a sender's avatar: saved to that sender's contact, or a new local one. */
     onSetSenderPicture?: (sender: { name: string; email: string }, file: File) => void;
+    /** An emoji reaction chosen for a message. */
+    onReact?: (email: Email, emoji: string) => void;
     onToggleStar?: (email: Email) => void;
     /** The reminder menu for a message, from the arrow beside its star or a right-click on the star. */
     onStarMenu?: (email: Email, ev: MouseEvent) => void;
@@ -114,7 +116,11 @@
     onAiDraft?: (email: Email) => void;
   }
 
-  let { email, onMailto,loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], threadKey = '', newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored, onSetSenderPicture, onToggleStar, onStarMenu, onReminderDone, aiDraftEnabled = false, aiDraftBusy = false, onAiDraft }: Props = $props();
+  let { email, onMailto,loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], threadKey = '', newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored, onSetSenderPicture, onReact, onToggleStar, onStarMenu, onReminderDone, aiDraftEnabled = false, aiDraftBusy = false, onAiDraft }: Props = $props();
+
+  const REACTIONS = ['👍', '❤️', '😆', '😮', '😢', '🎉'];
+  // The message whose reaction choices are open.
+  let reactingTo = $state<string | null>(null);
 
   // The sender whose avatar was clicked, waiting for the file picker.
   let pictureInput = $state<HTMLInputElement>(undefined!);
@@ -879,6 +885,24 @@
   {@const open = m.id === email?.id}
   {@const sorted = sortingLine(m)}
   {#if sorted}<div class="sorting-line">{sorted}</div>{/if}
+  {#if m.reactions?.length || (onReact && m.messageId && !isOwn(m) && m.folder !== 'drafts')}
+    <div class="reactions">
+      {#each m.reactions ?? [] as r (r.email)}
+        <span class="reaction-chip" data-tooltip={r.name || r.email}>{r.emoji} {r.name || r.email}</span>
+      {/each}
+      {#if onReact && m.messageId && !isOwn(m) && m.folder !== 'drafts'}
+        {#if reactingTo === m.id}
+          {#each REACTIONS as emoji (emoji)}
+            <button type="button" class="reaction-choice" aria-label={emoji} onclick={() => { reactingTo = null; onReact(m, emoji); }}>{emoji}</button>
+          {/each}
+        {:else}
+          <button type="button" class="reaction-add" aria-label={t('readingPane.react')} data-tooltip={t('readingPane.react')} onclick={() => (reactingTo = m.id)}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="13" r="8" /><path d="M8 15s1 1.5 3 1.5 3-1.5 3-1.5M8.5 11h.01M13.5 11h.01M19 2v5M16.5 4.5h5" /></svg>
+          </button>
+        {/if}
+      {/if}
+    </div>
+  {/if}
   {#if m.authResults && !(open && showAllHeaders) && !isOwn(m)}
     {@const verdict = authVerdict(m.authResults)}
     {#if verdict === 'unverified'}
@@ -1917,6 +1941,38 @@
     flex-direction: column;
     gap: 15px;
     padding: 16px 32px;
+  }
+
+  .reactions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    margin: 2px 0 6px;
+  }
+
+  .reaction-chip,
+  .reaction-choice,
+  .reaction-add {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 11px;
+    border: 1px solid var(--border);
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+
+  .reaction-choice,
+  .reaction-add {
+    cursor: pointer;
+  }
+
+  .reaction-choice:hover,
+  .reaction-add:hover {
+    background: var(--bg-hover);
   }
 
   .sorting-line {

@@ -68,6 +68,11 @@ pub struct EnvelopeInfo {
     /// fetched; empty otherwise.
     #[serde(skip)]
     pub raw_headers: String,
+    /// The emoji when this message is a reaction to the one in `in_reply_to`
+    /// (see [`extract_reaction`]); empty otherwise. Filled only where the whole
+    /// message is fetched.
+    #[serde(skip)]
+    pub reaction: String,
     /// Gmail labels (X-GM-LABELS) including internal markers like \Inbox or
     /// CATEGORY_PERSONAL. Empty for non-Gmail servers. Display-side strips the
     /// internal markers; storage keeps them so the Priority mapper can read
@@ -552,6 +557,7 @@ pub async fn sync_folder(
                                 result.new_emails[idx].body = html;
                                 result.new_emails[idx].auth_results = auth;
                                 result.new_emails[idx].raw_headers = extract_raw_headers(&raw).to_string();
+                                result.new_emails[idx].reaction = extract_reaction(&raw);
                                 result.new_emails[idx].has_attachment = has_attach;
                                 result.new_emails[idx].attachments = attach_meta;
                             }
@@ -1676,6 +1682,7 @@ fn envelope_info(uid: u32, fetch: &Fetch) -> EnvelopeInfo {
         body: String::new(),
         auth_results: String::new(),
         raw_headers: String::new(),
+        reaction: String::new(),
         labels: extract_gmail_labels(fetch),
         attachments: Vec::new(),
     }
@@ -2396,6 +2403,38 @@ mod auth_results_tests {
         let raw = msg(&format!("ARC-Authentication-Results: i=1; relay.test; spf=fail\r\nARC-Authentication-Results: i=2; mx1.receiver.example; spf=pass; dkim=pass\r\n{BORDER}"));
         assert_eq!(extract_auth_results(&raw, HOST), "spf=pass dkim=pass");
     }
+}
+
+/// The emoji when the message is a reaction, or empty: an RFC 9078 part with
+/// `Content-Disposition: reaction`, Gmail's `text/vnd.google.email-reaction+json`
+/// part, or Outlook's notification mail ("… reacted to your message"), whose
+/// reaction is a picture named in its alt text.
+pub(crate) fn extract_reaction(raw: &str) -> String {
+    use mail_parser::MimeHeaders;
+    let Some(msg) = mail_parser::MessageParser::default().parse(raw.as_bytes()) else { return String::new() };
+    for part in &msg.parts {
+        let text = || part.text_contents().unwrap_or("").trim().to_string();
+        if part.content_disposition().is_some_and(|d| d.c_type.eq_ignore_ascii_case("reaction")) {
+            let emoji = text();
+            if !emoji.is_empty() && emoji.chars().count() <= 16 {
+                return emoji;
+            }
+        }
+        if part.content_type().is_some_and(|ct| ct.c_subtype.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("vnd.google.email-reaction+json"))) {
+            if let Some(emoji) = serde_json::from_str::<serde_json::Value>(&text()).ok().and_then(|v| v["emoji"].as_str().map(str::to_string)) {
+                return emoji;
+            }
+        }
+    }
+    let html = msg.body_html(0).unwrap_or_default();
+    if !html.to_ascii_lowercase().contains("reacted to your message") {
+        return String::new();
+    }
+    const OUTLOOK: &[(&str, &str)] = &[("like", "👍"), ("heart", "❤️"), ("love", "❤️"), ("laugh", "😆"), ("surprised", "😮"), ("sad", "😢"), ("celebrate", "🎉")];
+    html.split("alt=").skip(1)
+        .filter_map(|s| s.trim_start_matches(['"', '\'']).split(['"', '\'']).next())
+        .find_map(|alt| OUTLOOK.iter().find(|(name, _)| alt.trim().eq_ignore_ascii_case(name)).map(|(_, e)| e.to_string()))
+        .unwrap_or_default()
 }
 
 /// The body to show. A message carrying a winmail.dat that decodes starts with

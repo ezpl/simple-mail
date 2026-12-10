@@ -434,6 +434,104 @@ pub async fn save_to_sent(
     }
 }
 
+/// Send `emoji` as a reaction to a stored message, to its sender and the other
+/// recipients. Google-hosted recipients (gmail.com, googlemail.com, or a domain
+/// whose mail server is Google's) get Gmail's format, the rest RFC 9078; mixed
+/// recipients get both in the one message. Sent directly, not through the
+/// Outbox; the Sent copy carries the reaction so it shows at once.
+pub async fn send_reaction(
+    db: &Arc<Mutex<Connection>>,
+    app: &AppHandle,
+    account_id: &str,
+    email_id: &str,
+    emoji: &str,
+) -> Result<(), String> {
+    let emoji = emoji.trim();
+    if emoji.is_empty() {
+        return Err("No reaction".into());
+    }
+    let (settings, from_email, from_name, subject, message_id, refs, recipients) = {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        let login = crate::login::resolve(&conn, account_id).map_err(|e| e.to_string())?;
+        let settings = sync_state::load_mail_settings(&conn, &login)
+            .map_err(|e| e.to_string())?
+            .ok_or("No mail settings configured")?;
+        let (name, from_email): (String, String) = conn
+            .query_row("SELECT name, email FROM accounts WHERE id = ?1", rusqlite::params![account_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| e.to_string())?;
+        let (sender, reply_to, subject, message_id, refs): (String, String, String, String, String) = conn
+            .query_row(
+                "SELECT from_email, COALESCE(reply_to, ''), subject, COALESCE(message_id, ''), COALESCE(thread_refs, '') FROM emails WHERE id = ?1",
+                rusqlite::params![email_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        if message_id.trim().is_empty() {
+            return Err("The message has no Message-ID to react to".into());
+        }
+        let own: Vec<String> = conn
+            .prepare("SELECT lower(email) FROM accounts")
+            .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
+            .unwrap_or_default();
+        let others: Vec<String> = conn
+            .prepare("SELECT email FROM email_recipients WHERE email_id = ?1")
+            .and_then(|mut s| s.query_map(rusqlite::params![email_id], |r| r.get(0))?.collect())
+            .unwrap_or_default();
+        let first = if reply_to.trim().is_empty() { sender } else { reply_to };
+        let mut recipients: Vec<String> = Vec::new();
+        for a in smtp_client::parse_recipient_list(&first).into_iter().chain(others) {
+            let a = a.trim().to_string();
+            if !a.is_empty() && !own.contains(&a.to_lowercase()) && !recipients.iter().any(|r| r.eq_ignore_ascii_case(&a)) {
+                recipients.push(a);
+            }
+        }
+        (settings, from_email, name, imap_client::decode_mime_header(&subject), message_id.trim().to_string(), refs, recipients)
+    };
+    if recipients.is_empty() {
+        return Err("Nobody to send the reaction to".into());
+    }
+
+    let mut domains: Vec<String> = recipients.iter().filter_map(|a| a.rsplit_once('@').map(|(_, d)| d.trim_end_matches('>').to_lowercase())).collect();
+    domains.sort();
+    domains.dedup();
+    let mut gmail_domains = 0;
+    for d in &domains {
+        if d == "gmail.com" || d == "googlemail.com" || crate::autodiscover::mx_provider_domains(d).await.iter().any(|p| p == "google.com") {
+            gmail_domains += 1;
+        }
+    }
+    let gmail = gmail_domains > 0;
+    let rfc = gmail_domains < domains.len();
+
+    let subject = if subject.to_lowercase().starts_with("re:") { subject } else { format!("Re: {subject}") };
+    let references = if refs.trim().is_empty() { message_id.clone() } else { format!("{} {}", refs.trim(), message_id) };
+    let domain = from_email.rsplit('@').next().filter(|d| !d.is_empty()).unwrap_or("localhost");
+    let own_mid = format!("<{}@{}>", uuid::Uuid::new_v4(), domain);
+    let message = smtp_client::build_reaction(&from_email, &from_name, &recipients, &subject, &message_id, &references, &own_mid, emoji, rfc, gmail)
+        .map_err(|e| format!("{:#}", e))?;
+    let raw = message.formatted();
+    smtp_client::send_raw(&settings, &from_email, &recipients, &raw).await.map_err(|e| format!("{:#}", e))?;
+
+    save_to_sent(&settings, account_id, &raw).await;
+    let sent = smtp_client::OutboundEmail {
+        to: recipients,
+        cc: Vec::new(),
+        bcc: Vec::new(),
+        subject,
+        body_html: emoji.to_string(),
+        attachments: Vec::new(),
+        reply_to_email_id: None,
+        in_reply_to: message_id,
+        references,
+    };
+    list_sent_locally(db, account_id, &from_name, &from_email, &own_mid, &sent);
+    if let Ok(conn) = db.lock() {
+        conn.execute("UPDATE emails SET reaction = ?1 WHERE message_id = ?2", rusqlite::params![emoji, own_mid]).ok();
+    }
+    let _ = app.emit("mail:sent", account_id);
+    Ok(())
+}
+
 /// List a message the server has just accepted in Sent at once, from the local copy.
 /// The next sync finds the server copy by Message-ID and attaches its UID to this row,
 /// so no duplicate appears; a row with that Message-ID already there is left alone.

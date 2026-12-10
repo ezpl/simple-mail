@@ -595,6 +595,8 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     let thread_columns_added = conn
         .execute_batch("ALTER TABLE emails ADD COLUMN thread_index TEXT NOT NULL DEFAULT ''")
         .is_ok() || thread_columns_added;
+    // The emoji when a message is a reaction to its In-Reply-To (imap_client::extract_reaction).
+    conn.execute_batch("ALTER TABLE emails ADD COLUMN reaction TEXT NOT NULL DEFAULT ''").ok();
     // List-Unsubscribe (RFC 2369) and its One-Click flag (RFC 8058); stored mail gains them the same way.
     let unsubscribe_columns_added = conn
         .execute_batch("ALTER TABLE emails ADD COLUMN list_unsubscribe TEXT NOT NULL DEFAULT ''")

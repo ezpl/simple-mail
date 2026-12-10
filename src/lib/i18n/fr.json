@@ -118,6 +118,8 @@
     "messageId": "ID du message",
     "auth": "Auth",
     "authWarning": "Avertissement d'authentification : {results}",
+    "react": "Ajouter une réaction",
+    "reactionFailed": "La réaction n'a pas été envoyée : {error}",
     "senderUnverified": "Expéditeur non vérifié",
     "winmailConverted": "Ce message a été converti depuis le format winmail.dat d'Outlook.",
     "winmailAdmin": "L'organisation de l'expéditeur peut demander à son administrateur de messagerie de désactiver winmail.dat (TNEF/format texte enrichi) pour les messages externes sur son serveur.",

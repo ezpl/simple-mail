@@ -225,6 +225,17 @@ pub struct Email {
     /// The sender's rule, if one exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_rule: Option<sorting::RuleValues>,
+    /// Reactions received on this message; the reaction mails themselves are not listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<Reaction>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Reaction {
+    pub emoji: String,
+    pub name: String,
+    pub email: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -2177,8 +2188,8 @@ async fn sync_mail(
                      (id, account_id, from_name, from_email, from_initials, from_color,
                       subject, preview, body, date, is_read, is_starred, is_replied, has_attachment, folder, is_pinned,
                       reply_to, message_id, auth_results, delivered_to, raw_headers, in_reply_to, thread_refs, thread_index,
-                      list_unsubscribe, list_unsubscribe_post)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,0,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)",
+                      list_unsubscribe, list_unsubscribe_post, reaction)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,0,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26)",
                     rusqlite::params![
                         email_id, account_id,
                         env.from_name, env.from_email, initials, color,
@@ -2196,6 +2207,7 @@ async fn sync_mail(
                         env.raw_headers,
                         env.in_reply_to, env.references, env.thread_index,
                         env.list_unsubscribe, env.list_unsubscribe_post as i32,
+                        env.reaction,
                     ],
                 ).ok();
 
@@ -4040,6 +4052,12 @@ async fn send_rsvp(
 }
 
 // ── SMTP send command ───────────────────────────────────
+
+/// Send an emoji reaction to a message; see `mail_service::send_reaction`.
+#[tauri::command]
+async fn send_reaction(state: tauri::State<'_, AppState>, app: tauri::AppHandle, account_id: String, email_id: String, emoji: String) -> Result<(), String> {
+    mail_service::send_reaction(&state.db, &app, &account_id, &email_id, &emoji).await
+}
 
 #[tauri::command]
 async fn send_email(
@@ -6780,7 +6798,7 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
     );
     let mut stmt = conn.prepare(&sql).unwrap();
 
-    stmt.query_map(params.as_slice(), |row| {
+    let emails: Vec<Email> = stmt.query_map(params.as_slice(), |row| {
         let email_id: String = row.get(0)?;
         Ok((email_id, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?,
             row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?,
@@ -6839,9 +6857,36 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
             focus_source,
             ai_verdict,
             sender_rule,
+            reactions: Vec::new(),
         }
     })
-    .collect()
+    .collect();
+    attach_reactions(emails, conn, &format!("SELECT id, in_reply_to, reaction, from_name, from_email FROM emails WHERE account_id = ?1{mailbox_clause} AND reaction != '' ORDER BY date"), params.as_slice())
+}
+
+/// Moves each reaction mail onto the message it answers; one whose message is not here stays listed.
+fn attach_reactions(mut emails: Vec<Email>, conn: &Connection, sql: &str, params: &[&dyn rusqlite::ToSql]) -> Vec<Email> {
+    let rows: Vec<(String, String, Reaction)> = conn
+        .prepare(sql)
+        .and_then(|mut stmt| {
+            stmt.query_map(params, |r| {
+                Ok((r.get(0)?, r.get(1)?, Reaction { emoji: r.get(2)?, name: imap_client::decode_mime_header(&r.get::<_, String>(3)?), email: r.get(4)? }))
+            })?
+            .collect()
+        })
+        .unwrap_or_default();
+    let by_mid: std::collections::HashMap<String, usize> = emails.iter().enumerate().filter(|(_, e)| !e.message_id.is_empty()).map(|(i, e)| (e.message_id.clone(), i)).collect();
+    let mut moved = std::collections::HashSet::new();
+    for (id, target, reaction) in rows {
+        if let Some(&i) = by_mid.get(&target) {
+            // A sender's later reaction replaces the earlier one (RFC 9078).
+            emails[i].reactions.retain(|r| !r.email.eq_ignore_ascii_case(&reaction.email));
+            emails[i].reactions.push(reaction);
+            moved.insert(id);
+        }
+    }
+    emails.retain(|e| !moved.contains(&e.id));
+    emails
 }
 
 /// Recipients for every message matching `in_view`, split into (to, cc) per id.
@@ -8070,6 +8115,7 @@ pub fn run() {
             get_storage_info,
             set_storage_quota,
             get_account_offline_download,
+            send_reaction,
             set_account_offline_download,
             get_offline_download_status,
             update_account,

@@ -118,6 +118,8 @@
     "messageId": "ID Messaggio",
     "auth": "Autenticazione",
     "authWarning": "Avviso di autenticazione: {results}",
+    "react": "Aggiungi una reazione",
+    "reactionFailed": "La reazione non è stata inviata: {error}",
     "senderUnverified": "Mittente non verificato",
     "winmailConverted": "Questo messaggio è stato convertito dal formato winmail.dat di Outlook.",
     "winmailAdmin": "L'organizzazione del mittente può chiedere al proprio amministratore di posta di disattivare winmail.dat (TNEF/formato RTF) per la posta esterna sul proprio server.",

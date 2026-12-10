@@ -108,7 +108,7 @@ fn http_client() -> reqwest::Client {
 /// preferred MX host: each parent of the host with at least two labels, at
 /// most two (aspmx.l.google.com gives l.google.com, google.com), never the
 /// mail domain itself. Empty when the lookup fails.
-async fn mx_provider_domains(domain: &str) -> Vec<String> {
+pub(crate) async fn mx_provider_domains(domain: &str) -> Vec<String> {
     let Ok(builder) = hickory_resolver::Resolver::builder_tokio() else { return Vec::new() };
     let Ok(resolver) = builder.build() else { return Vec::new() };
     let Ok(lookup) = resolver.mx_lookup(format!("{}.", domain)).await else { return Vec::new() };

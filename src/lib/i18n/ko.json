@@ -118,6 +118,8 @@
     "messageId": "메시지 ID",
     "auth": "인증",
     "authWarning": "인증 경고: {results}",
+    "react": "반응 추가",
+    "reactionFailed": "반응을 보내지 못했습니다: {error}",
     "senderUnverified": "발신자가 확인되지 않음",
     "winmailConverted": "이 메시지는 Outlook의 winmail.dat 형식에서 변환되었습니다.",
     "winmailAdmin": "보낸 사람의 조직은 메일 관리자에게 서버에서 외부 메일의 winmail.dat(TNEF/서식 있는 텍스트 형식)를 끄도록 요청할 수 있습니다.",
