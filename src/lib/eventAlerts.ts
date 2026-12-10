@@ -57,6 +57,14 @@ export function rebuildAlertQueue(allEvents: CalendarEvent[]) {
           eventStart: inst.start,
         });
       }
+      // A moved occurrence is not on its original date, so the expansion skips it; it alerts at its new time.
+      for (const c of event.changed ?? []) {
+        const alertTime = c.start.getTime() - event.alertMinutes * 60000;
+        if (alertTime <= now || alertTime > horizon) continue;
+        const key = `${event.id}_moved_${c.date}`;
+        if (firedKeys.has(key)) continue;
+        entries.push({ eventId: event.id, instanceKey: key, title: c.title, location: c.location, alertTime, eventStart: c.start });
+      }
     } else {
       const alertTime = event.start.getTime() - event.alertMinutes * 60000;
       if (alertTime <= now) continue;
