@@ -75,6 +75,7 @@
   import { whenSeen } from '$lib/readDelay';
   import AccountHead from '$lib/components/AccountHead.svelte';
   import { loadLastCalendar } from '$lib/calendarPicker.svelte';
+  import { answerTo, loadAnswers, rememberAnswer } from '$lib/invitationAnswers.svelte';
   import { asOne, groupCopies, primaryFirst, type Held } from '$lib/duplicates';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -2853,8 +2854,8 @@
     return accounts.find((a) => a.id === accountId)?.calendarEvents.find((e) => (e.uid ?? e.id) === uid && (!calendarId || e.calendarId === calendarId));
   }
 
-  function myStatus(attendees: EventAttendee[] | undefined): string | undefined {
-    return attendees?.find((a) => ownAddresses.includes(a.email.toLowerCase()))?.status;
+  function myStatus(attendees: EventAttendee[] | undefined, own = ownAddresses): string | undefined {
+    return attendees?.find((a) => own.includes(a.email.toLowerCase()))?.status;
   }
 
   // Look for an invitation whenever another message with a calendar part is shown.
@@ -2885,6 +2886,7 @@
     sendingRsvp = true;
     try {
       const organizer = await respondToCalendarInvite(accountId, card.emailId, card.attachmentIndex, response);
+      rememberAnswer(accountId, card.invite.uid, response, card.invite.sequence ?? 0);
       const existing = eventWithUid(card.invite.uid, undefined, accountId);
       // A declined meeting leaves the calendar, unless the answer is about one occurrence of a stored series.
       if (response === 'declined' && existing && !(card.invite.recurrenceId && existing.recurrence)) fireDeleteCalendarEvent(accountId, existing.id, existing);
@@ -3004,6 +3006,9 @@
     if (!accountId) return;
     try {
       const organizer = await respondToCalendarEvent(accountId, event.id, response);
+      // The stored meeting's SEQUENCE is not carried here, so a later version is told by what was already answered.
+      const uid = event.uid ?? event.id;
+      rememberAnswer(accountId, uid, response, answerTo(accountId, uid)?.sequence ?? 0);
       const partstat = response.toUpperCase();
       // The card may show one occurrence; the answer is saved on the stored series.
       const stored = accounts.find((a) => a.id === accountId)?.calendarEvents.find((e) => e.id === event.id) ?? event;
@@ -3081,6 +3086,7 @@
     let unlistenDrop: (() => void) | undefined;
     let unlistenMailArg: (() => void) | undefined;
     void loadLastCalendar();
+    void loadAnswers();
     loadLastImportCalendar().then((id) => { if (id) lastImportCalendarId = id; }).catch(() => {});
     launchCalendarFile().then((path) => { if (path) { activeNav = 'calendar'; openCalendarPath(path); } }).catch(() => {});
     listen<string>('calendar:open-file', (e) => { activeNav = 'calendar'; openCalendarPath(e.payload); }).then((u) => (unlistenOpen = u));
@@ -5219,15 +5225,21 @@
 {#snippet invitationCard()}
   {#if inlineInvite}
     {@const card = inlineInvite}
-    {@const existing = eventWithUid(card.invite.uid)}
+    {@const existing = eventWithUid(card.invite.uid, undefined, card.accountId) ?? accounts.flatMap((a) => a.calendarEvents).find((e) => (e.uid ?? e.id) === card.invite.uid)}
+    {@const given = answerTo(card.accountId, card.invite.uid)}
+    {@const stored = myStatus(existing?.attendees, addressesOf(card.accountId))}
+    <!-- A later version of the meeting asks again: a higher SEQUENCE, or another time than the one answered. -->
+    {@const renewed = given ? (card.invite.sequence ?? 0) > given.sequence : !!existing && !existing.recurrence && +new Date(card.invite.start) !== +existing.start}
+    {@const status = renewed ? undefined : stored && stored !== 'NEEDS-ACTION' ? stored : given?.status}
     <InvitePreview
+      answeredAt={given && given.status === status ? new Date(given.at) : undefined}
       invite={card.invite}
       categories={writableCategories}
       {accountGroups}
       currentCalendarId={existing?.calendarId}
       inCalendar={!!existing}
       canRemove={!!existing && cancellationApplies(card.invite, existing, card.from, ownAddresses)}
-      savedStatus={myStatus(existing?.attendees)}
+      savedStatus={status}
       onRespond={handleRespondInvite}
       onRemove={handleRemoveCancelled}
       onSaveAs={() => handleSaveAttachment(card.attachmentIndex, card.invite.filename)}

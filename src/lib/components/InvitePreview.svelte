@@ -11,6 +11,7 @@
   import Select from './Select.svelte';
   import { calendarKey, calendarPickerOptions, preferredCalendar, rememberCalendar } from '$lib/calendarPicker.svelte';
   import { untrack } from 'svelte';
+  import { formatFullDate } from '$lib/utils';
   import { inviteRepeats, inviteWhen } from '$lib/inviteText';
   import { t } from '$lib/i18n/index.svelte';
 
@@ -28,6 +29,8 @@
     accountGroups?: AccountGroup[];
     /** The calendar the meeting is already in. */
     currentCalendarId?: string;
+    /** When the saved answer was given, where known. */
+    answeredAt?: Date;
     /** Take a cancelled meeting out of the calendar. */
     onRemove: () => void;
     onSaveAs: () => void;
@@ -35,7 +38,7 @@
     sending?: boolean;
   }
 
-  let { invite, categories, accountGroups = [], currentCalendarId, savedStatus, inCalendar = false, canRemove = false, onRespond, onRemove, onSaveAs, sending = false }: Props = $props();
+  let { invite, categories, accountGroups = [], currentCalendarId, answeredAt, savedStatus, inCalendar = false, canRemove = false, onRespond, onRemove, onSaveAs, sending = false }: Props = $props();
 
   // An RSVP needs a meeting request and someone to send the answer to.
   let canRespond = $derived(invite.method === 'REQUEST' && !!invite.organizer);
@@ -52,6 +55,15 @@
     rememberCalendar(picked);
     onRespond(response, cat?.id ?? '', cat?.accountId);
   }
+
+  // Once answered, the answer is stated and only a small control changes it.
+  let answered = $derived(['ACCEPTED', 'TENTATIVE', 'DECLINED'].includes(savedStatus ?? '') ? savedStatus!.toLowerCase() : '');
+  let calendarName = $derived(categories.find((c) => c.id === currentCalendarId)?.name ?? '');
+  let answerOptions = $derived([
+    { value: 'accepted', label: t('invite.accept') },
+    { value: 'tentative', label: t('invite.tentative') },
+    { value: 'declined', label: t('invite.decline') },
+  ]);
 
   let datesValid = $derived(!isNaN(new Date(invite.start).getTime()) && !isNaN(new Date(invite.end).getTime()));
   let whenLabel = $derived(inviteWhen(invite));
@@ -131,10 +143,21 @@
         <button class="invite-btn invite-btn-primary" onclick={onRemove}>{t('invite.removeFromCalendar')}</button>
       {/if}
     </div>
+  {:else if canRespond && answered}
+    <p class="invite-note">
+      <strong>{answeredAt ? t(`invite.answeredOn.${answered}`, { when: formatFullDate(answeredAt) }) : t(`invite.answered.${answered}`)}</strong>
+      {#if calendarName}<span class="invite-sub">{t('calendar.calendarLabel')}: {calendarName}</span>{/if}
+    </p>
+    <div class="invite-actions">
+      <div class="invite-change">
+        {#key sending}
+          <Select value={answered} options={answerOptions} disabled={sending} ariaLabel={t('invite.changeAnswer')}
+            onchange={(v) => respond(v as 'accepted' | 'declined' | 'tentative')} />
+        {/key}
+      </div>
+      <button class="invite-btn" onclick={onSaveAs}>{t('readingPane.attachSaveAs')}</button>
+    </div>
   {:else if canRespond}
-    {#if savedStatus}
-      <p class="invite-note"><strong>{t('invite.yourResponse', { status: statusLabel(savedStatus) })}</strong></p>
-    {/if}
     <p class="invite-note">{t('invite.rsvpNote', { organizer: invite.organizer?.email ?? '' })}</p>
     <div class="invite-actions">
       <label class="invite-calendar">
@@ -164,6 +187,7 @@
 </section>
 
 <style>
+  .invite-change { width: 160px; }
   .invite-card {
     margin: 12px 0 4px;
     padding: 14px 16px;

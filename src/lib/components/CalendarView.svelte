@@ -71,12 +71,8 @@
     return e.attendees?.find((a) => ownAddresses.includes(a.email.toLowerCase()))?.status;
   }
 
-  /** Someone else's meeting not yet accepted: unanswered or tentatively accepted. */
-  function isTentative(e: CalendarEvent): boolean {
-    if (!isInvitation(e)) return false;
-    const status = ownStatus(e);
-    return !status || status === 'NEEDS-ACTION' || status === 'TENTATIVE';
-  }
+  const isTentative = (e: CalendarEvent) => isInvitation(e) && ownStatus(e) === 'TENTATIVE';
+  const isUnanswered = (e: CalendarEvent) => isInvitation(e) && (ownStatus(e) ?? 'NEEDS-ACTION') === 'NEEDS-ACTION';
 
   function statusLabel(status?: string): string {
     return t(`invite.status.${status || 'NEEDS-ACTION'}`);
@@ -1608,6 +1604,7 @@
                     class="month-event-pill"
                     class:dragging={drag?.moved && drag.id === event.id}
                     class:tentative={isTentative(event)}
+                    class:unanswered={isUnanswered(event)}
                     onpointerdown={(e) => startDrag(e, event, 'month')}
                     style="background: {event.color}80; color: var(--text-primary); border-left: 4px solid {event.color};"
                     onclick={() => (selectedEvent = event)}
@@ -1653,6 +1650,7 @@
                   class="all-day-event"
                   class:dragging={drag?.moved && drag.id === event.id}
                   class:tentative={isTentative(event)}
+                  class:unanswered={isUnanswered(event)}
                   onpointerdown={(e) => startDrag(e, event, 'allDay')}
                   style="background: {event.color}80; color: var(--text-primary); border-left: 4px solid {event.color};"
                   onclick={() => (selectedEvent = event)}
@@ -1720,6 +1718,7 @@
                       class="event-block"
                       class:dragging={drag?.moved && drag.id === event.id}
                       class:tentative={isTentative(event)}
+                      class:unanswered={isUnanswered(event)}
                       onpointerdown={(e) => startDrag(e, event, 'timed')}
                       style={getEventStyle(event, column, totalColumns, day)}
                       onclick={() => (selectedEvent = event)}
@@ -2681,6 +2680,20 @@
   /* Hatched like a tentative slot; !important because the colour comes inline as the background shorthand. */
   .event-block.tentative, .all-day-event.tentative, .month-event-pill.tentative {
     background-image: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--bg-primary) 55%, transparent) 5px 10px) !important;
+  }
+  /* Unanswered: outline only, with a question mark. */
+  .event-block.unanswered, .all-day-event.unanswered, .month-event-pill.unanswered {
+    background: transparent !important;
+    box-shadow: inset 0 0 0 1px var(--text-tertiary);
+  }
+  .all-day-event.unanswered, .month-event-pill.unanswered { position: relative; }
+  .event-block.unanswered::after, .all-day-event.unanswered::after, .month-event-pill.unanswered::after {
+    content: '?';
+    position: absolute;
+    top: 0;
+    right: 4px;
+    font-weight: 700;
+    color: var(--text-secondary);
   }
   .event-block.dragging, .all-day-event.dragging, .month-event-pill.dragging {
     cursor: grabbing;
