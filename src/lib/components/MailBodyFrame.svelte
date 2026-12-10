@@ -1,6 +1,7 @@
 <script lang="ts">
   // One message body in a sandboxed iframe, sized to its content. The reading
   // pane holds one of these per message shown.
+  import { darkenDocument } from '$lib/darkMail';
   import { beginRenderTrace, DISABLED_TRACE, type RenderTrace } from '$lib/renderTrace';
   import { open } from '@tauri-apps/plugin-shell';
   import { t } from '$lib/i18n/index.svelte';
@@ -89,6 +90,10 @@
     return null;
   }
 
+  function darken(doc: Document | null) {
+    if (doc?.querySelector('meta[name="mail-theme"]')) darkenDocument(doc);
+  }
+
   /** Coalesce every resize trigger onto one measurement per animation frame.
    *
    *  A mail with 79 images fires ~90 triggers while it loads — one per image,
@@ -97,12 +102,8 @@
    *  `scrollHeight`) and then writes `iframe.style.height`, so every trigger
    *  forces a synchronous layout and dirties the one after it.
    *
-   *  Batching collapses that to one measurement per frame. Dark theme benefits
-   *  a little more — `darkCss` filters the iframe root, so each repaint also
-   *  re-runs the invert (measured at +1.2ms per resize on a 79-image digest in
-   *  Chromium) — but the win is mostly the layout thrash, which both themes pay
-   *  equally. This is not a fix for the dark-theme render delay; that cause is
-   *  still unidentified, and the filter is too cheap to account for it. */
+   *  Batching collapses that to one measurement per frame. Dark theme darkens
+   *  what has arrived since the last one first. */
   function makeResizeScheduler(iframe: HTMLIFrameElement) {
     let frame = 0;
     // Retry budget for the initial sizing. A render-blocked document measures
@@ -111,6 +112,7 @@
     let initialRetries = 60;
     const run = () => {
       frame = 0;
+      darken(iframe.contentDocument);
       resizeIframe(iframe);
       if (!iframeInitialized && initialRetries-- > 0) schedule();
     };
@@ -211,7 +213,7 @@
       // replaced the current trace by the time they run.
       const trace = beginRenderTrace({
         darkMode,
-        filtered: html.includes('filter:invert'),
+        filtered: html.includes('name="mail-theme"'),
         docBytes: html.length,
         images: (html.match(/<img/gi) || []).length,
       });
@@ -221,6 +223,7 @@
       doc.close();
       writtenDoc = doc;
       writtenHtml = html;
+      darken(doc);
       applyTextZoom(doc);
       trace.mark('write');
 

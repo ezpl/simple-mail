@@ -22,7 +22,7 @@ export function isHtmlDocument(body: string): boolean {
  *  Rewriting the query to one that can never match pins every message to its
  *  light design, which is the invariant the rest of the pipeline assumes:
  *  `ensureReadableTextColors` culls colours unreadable on white, and dark theme
- *  is an invert of the white rendering. One path, same result on every machine.
+ *  rewrites the colours of the white rendering. One path, same result on every machine.
  *
  *  `[data-ogsc]`/`[data-ogsb]` (Outlook's dark-mode hooks) are left alone —
  *  those attributes only exist if Outlook injects them, so they never match
@@ -79,7 +79,7 @@ export function unwrapHtmlDocument(html: string): string {
  *
  *  Defaults to white, which is the invariant the rest of this pipeline is built
  *  on — `ensureReadableTextColors` culls colours unreadable on white, and dark
- *  theme is an invert of the white rendering. Mail that paints its own canvas
+ *  theme rewrites the colours of the white rendering. Mail that paints its own canvas
  *  from a `<style>` block still overrides this: those rules target our `<body>`
  *  and land later in the cascade. */
 function canvasColor(html: string): string {
@@ -138,15 +138,13 @@ export interface MailDocumentOptions {
 export function buildMailDocument(body: string, opts: MailDocumentOptions = {}): string {
   const { darkMode = false, isJunk = false, allowRemote = false, ensureReadableTextColors = (h: string) => h, font } = opts;
   const unwrapped = stripNavigation(disarmDarkModeQueries(isHtmlDocument(body) ? unwrapHtmlDocument(body) : body));
-  // Colors are authored against white here (dark theme is an invert of the
+  // Colors are authored against white here (dark theme rewrites the colours of the
   // white rendering), so drop inline text colors unreadable on white —
   // e.g. dark-theme-editor pastes. Native-dark mail manages its own colors.
   const content = deferImageLoading(ensureReadableTextColors(unwrapped));
-  // Counter-filter only; the document-wide invert sits on the pane's viewport-sized scroller, because
-  // WebKitGTK stops painting a filtered surface larger than the pane. The two filters are inverses.
-  const darkCss = darkMode ? `
-      img,video,picture,svg,canvas,[style*="background-image"]{filter:invert(0.9) hue-rotate(170deg);}
-    ` : '';
+  // Marks the document for MailBodyFrame, which rewrites its colours (darkMail.ts). No filter, so
+  // that pictures and emoji keep their own colours.
+  const darkMark = darkMode ? '<meta name="mail-theme" content="dark">' : '';
   // CSP is what stops mail from running scripts, and it is emitted before any
   // mail markup is parsed — that ordering is load-bearing, so keep this first
   // in <head>.
@@ -176,7 +174,7 @@ export function buildMailDocument(body: string, opts: MailDocumentOptions = {}):
     `html{color-scheme:light;}html,body{background-color:${canvasColor(body)};}` +
     'body{font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.65;color:#242424;overflow-wrap:break-word;}' +
     (font ? `${font.faces}body{font-family:${font.text};}pre,code{font-family:${font.mono};}` : '') +
-    'img,canvas{max-width:100%;height:auto;}a{color:#0078d4;}' + darkCss;
+    'img,canvas{max-width:100%;height:auto;}a{color:#0078d4;}';
   // The geometry rules repeat AFTER the content. The email's own stylesheets
   // land between the two, so on equal-specificity ties (`body{height:100%
   // !important}` is boilerplate in real mail) source order decides — and
@@ -198,7 +196,7 @@ export function buildMailDocument(body: string, opts: MailDocumentOptions = {}):
   const geometryCss = 'html,body{height:auto!important;min-height:0!important;overflow:visible!important;}' +
     'html.__mailSqueeze table{width:auto!important;max-width:100%!important;}' +
     'html.__mailSqueeze img{width:auto!important;max-width:100vw!important;height:auto!important;}';
-  return '<!DOCTYPE html><html><head><meta charset="utf-8">' + cspMeta +
+  return '<!DOCTYPE html><html><head><meta charset="utf-8">' + cspMeta + darkMark +
     '<style>' + css + '</style></head>' +
     '<body>' + content +
     '<style>' + geometryCss + '</style>' +

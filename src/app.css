@@ -357,12 +357,10 @@ a {
     padding: 0 !important;
   }
 
-  /* The body scroller must not clip, and must not carry the dark-theme invert
-     into the printout — a filter on it would print the page inverted. */
+  /* The body scroller must not clip. */
   .email-scroll {
     display: block !important;
     overflow: visible !important;
-    filter: none !important;
   }
 
   .email-body {

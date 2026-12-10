@@ -3,11 +3,11 @@
  * the app's white-based mail canvas.
  *
  * Mail is rendered on a white background (the dark theme renders the same
- * white-authored document through an invert filter, so "readable on white"
+ * white-authored document with its colours turned round, so "readable on white"
  * is the invariant for both themes). Content pasted from dark-themed apps
  * carries near-white inline colors that assume a dark background the mail
- * doesn't bring along — white-on-white in light theme, dark-on-dark after
- * inversion. This walks inline styles and removes a `color` with hopeless
+ * doesn't bring along — white-on-white in light theme, dark-on-dark in
+ * dark theme. This walks inline styles and removes a `color` with hopeless
  * contrast against white, but only when neither the element nor any ancestor
  * supplies its own background: real light-on-dark mail inlines its
  * backgrounds precisely because mail clients strip everything else.

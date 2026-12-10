@@ -1312,7 +1312,7 @@
             {#if open && showAllHeaders}<div class="card-headers">{@render allHeaders(m)}</div>{/if}
             <div class="card-extras">{#if remoteBlockedOn(m)}{@render remoteControl(m)}{/if}{@render messageExtras(m)}</div>
             {#if m.body && parts}
-              <div class="card-body" class:inverted={darkMode}>
+              <div class="card-body">
                 <MailBodyFrame
                   html={bodySrcdoc(stripped ? visibleBody(m.body, shown, senderOf(m), learned) : m.body, remoteAllowedOn(m))}
                   {darkMode}
@@ -1400,11 +1400,7 @@
       <hr class="divider" />
 
       <!-- Body -->
-      <!-- The scroller, and the element the dark-theme invert hangs on. Its box is
-           viewport-sized, which is the whole point: a filter over the full mail was
-           ~9400px of surface on a 2x display, which WebKitGTK either failed to paint
-           or re-rasterized on every unrelated repaint. See .email-scroll.inverted. -->
-      <div class="email-scroll" bind:this={contentEl} class:inverted={darkMode}>
+      <div class="email-scroll" bind:this={contentEl}>
         <div class="email-body">
           {#if !email.body && (loadingBody || bodyFailed)}
             {@render bodyStatus()}
@@ -1674,11 +1670,6 @@
     left: 0;
   }
 
-  /* The dark-theme invert for one message's body. A short box in a conversation; see .email-scroll.inverted. */
-  .card-body.inverted {
-    filter: invert(0.9) hue-rotate(170deg);
-  }
-
   .card-preview {
     font-size: 13px;
     color: var(--text-secondary);
@@ -1937,9 +1928,6 @@
     .conversation-scroll {
       overflow: visible !important;
     }
-    .card-body.inverted {
-      filter: none !important;
-    }
   }
 
   .email-scroll {
@@ -1947,37 +1935,6 @@
     min-height: 0;
     overflow-y: auto;
     outline: none;
-  }
-
-  /* Dark theme's document-wide invert.
-     It hangs here, on the scroller, and that is load-bearing. A filter applies
-     to the element's painted box, and this box is clipped to the viewport — so
-     however tall the mail is, WebKit only ever filters a screenful. Hung on the
-     mail instead it covers the whole message: a Medium digest is ~4700px, or
-     ~9400px of surface on a 2x display, and past some size WebKitGTK stops
-     painting most of it and never invalidates it — the mail goes blank until
-     something forces a real repaint. Hung on the iframe element from the parent
-     document it paints correctly but is re-rasterized by every unrelated repaint
-     in the app, so hovering the message list visibly blinks the mail. Confirmed
-     in that order on WebKitGTK 2.52; buildMailDocument's darkCss has the detail.
-     The threshold tracks the pane's area, so it appears only when the window is
-     large — alone on a sway workspace, not tiled.
-     Must stay the inverse of the per-image counter-filter darkCss emits inside
-     the document; the pair is what leaves pictures as authored.
-     The backdrop is not affected by a filter, so the pane's own background still
-     shows through unfiltered around the mail. */
-  .email-scroll.inverted {
-    filter: invert(0.9) hue-rotate(170deg);
-  }
-
-  /* The scrollbar is painted as part of the filtered element, so it has to be
-     authored pre-inverted to come out looking like the app's. */
-  .email-scroll.inverted::-webkit-scrollbar-thumb {
-    background: rgba(0, 0, 0, 0.15);
-  }
-
-  .email-scroll.inverted::-webkit-scrollbar-thumb:hover {
-    background: rgba(0, 0, 0, 0.25);
   }
 
   /* ── Header ── */
