@@ -25,7 +25,7 @@
     inCalendar?: boolean;
     /** The cancellation comes from the stored meeting's organiser and names its occurrence. */
     canRemove?: boolean;
-    onRespond: (response: 'accepted' | 'declined' | 'tentative', calendarId: string, accountId?: string) => void;
+    onRespond: (response: 'accepted' | 'declined' | 'tentative', calendarId: string, accountId?: string, comment?: string) => Promise<boolean | undefined>;
     accountGroups?: AccountGroup[];
     /** The calendar the meeting is already in. */
     currentCalendarId?: string;
@@ -50,10 +50,18 @@
 
   let calendarOptions = $derived(calendarPickerOptions(categories, accountGroups, picked));
 
-  function respond(response: 'accepted' | 'declined' | 'tentative') {
+  // Kept when sending fails; each invitation starts empty.
+  let comment = $state('');
+  let inviteUid = $derived(invite.uid);
+  $effect(() => {
+    inviteUid;
+    comment = '';
+  });
+
+  async function respond(response: 'accepted' | 'declined' | 'tentative') {
     const cat = categories.find((c) => calendarKey(c) === picked);
     rememberCalendar(picked);
-    onRespond(response, cat?.id ?? '', cat?.accountId);
+    if (await onRespond(response, cat?.id ?? '', cat?.accountId, comment)) comment = '';
   }
 
   // Once answered, the answer is stated and only a small control changes it.
@@ -83,6 +91,10 @@
     return t(`invite.status.${status || 'NEEDS-ACTION'}`);
   }
 </script>
+
+{#snippet commentField()}
+  <textarea class="invite-comment" rows="2" bind:value={comment} disabled={sending} placeholder={t('invite.comment')} aria-label={t('invite.comment')}></textarea>
+{/snippet}
 
 <section class="invite-card" aria-label={invite.title || methodLabel}>
   <div class="invite-head">
@@ -148,6 +160,7 @@
       <strong>{answeredAt ? t(`invite.answeredOn.${answered}`, { when: formatFullDate(answeredAt) }) : t(`invite.answered.${answered}`)}</strong>
       {#if calendarName}<span class="invite-sub">{t('calendar.calendarLabel')}: {calendarName}</span>{/if}
     </p>
+    {@render commentField()}
     <div class="invite-actions">
       <div class="invite-change">
         {#key sending}
@@ -159,6 +172,7 @@
     </div>
   {:else if canRespond}
     <p class="invite-note">{t('invite.rsvpNote', { organizer: invite.organizer?.email ?? '' })}</p>
+    {@render commentField()}
     <div class="invite-actions">
       <label class="invite-calendar">
         <span>{t('invite.addTo')}</span>
@@ -188,6 +202,19 @@
 
 <style>
   .invite-change { width: 160px; }
+  .invite-comment {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    margin-bottom: 10px;
+    padding: 6px 8px;
+    font: inherit;
+    color: var(--text-primary);
+    background: var(--bg-primary);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    resize: vertical;
+  }
   .invite-card {
     margin: 12px 0 4px;
     padding: 14px 16px;

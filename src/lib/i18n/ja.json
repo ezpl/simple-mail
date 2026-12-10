@@ -823,6 +823,7 @@
     "tentative": "仮承諾",
     "decline": "辞退",
     "sending": "送信中…",
+    "comment": "主催者へのコメント（任意）",
     "rsvpNote": "返信は {organizer} にメールで送信されます。承諾すると、選択したカレンダーにも追加されます。",
     "status.ACCEPTED": "承諾",
     "status.TENTATIVE": "仮承諾",

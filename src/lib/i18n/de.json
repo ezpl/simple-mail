@@ -823,6 +823,7 @@
     "tentative": "Mit Vorbehalt",
     "decline": "Absagen",
     "sending": "Wird gesendet…",
+    "comment": "Kommentar an den Organisator (optional)",
     "rsvpNote": "Ihre Antwort wird per E-Mail an {organizer} gesendet. Bei einer Zusage wird der Termin zusätzlich im ausgewählten Kalender eingetragen.",
     "status.ACCEPTED": "Zugesagt",
     "status.TENTATIVE": "Mit Vorbehalt",

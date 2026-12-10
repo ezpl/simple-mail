@@ -4121,6 +4121,7 @@ async fn respond_to_calendar_invite(
     email_id: String,
     attachment_index: usize,
     response: String,
+    comment: Option<String>,
 ) -> Result<String, String> {
     let (partstat, verb) = rsvp_words(&response)?;
 
@@ -4135,7 +4136,7 @@ async fn respond_to_calendar_invite(
         conn.query_row("SELECT COALESCE(message_id, '') FROM emails WHERE id = ?1", rusqlite::params![email_id], |r| r.get(0))
             .unwrap_or_default()
     };
-    send_rsvp(&app, &state, &account_id, &event, ical_sequence(&ical), partstat, verb, &invitation_id).await
+    send_rsvp(&app, &state, &account_id, &event, ical_sequence(&ical), partstat, verb, &invitation_id, comment.as_deref().unwrap_or_default()).await
 }
 
 /// Change the user's answer to a meeting already in the calendar: mail the
@@ -4148,6 +4149,7 @@ async fn respond_to_calendar_event(
     account_id: String,
     event_id: String,
     response: String,
+    comment: Option<String>,
 ) -> Result<String, String> {
     let (partstat, verb) = rsvp_words(&response)?;
     let (event, sequence) = {
@@ -4185,7 +4187,7 @@ async fn respond_to_calendar_event(
         resource_url: String::new(),
         etag: String::new(),
     };
-    send_rsvp(&app, &state, &account_id, &parsed, sequence, partstat, verb, "").await
+    send_rsvp(&app, &state, &account_id, &parsed, sequence, partstat, verb, "", comment.as_deref().unwrap_or_default()).await
 }
 
 fn rsvp_words(response: &str) -> Result<(&'static str, &'static str), String> {
@@ -4209,7 +4211,9 @@ async fn send_rsvp(
     partstat: &str,
     verb: &str,
     in_reply_to: &str,
+    comment: &str,
 ) -> Result<String, String> {
+    let comment = comment.trim();
     let email_id = &event.uid;
     let (_organizer_name, organizer_email) = event.organizer.clone()
         .ok_or("This invitation names no organiser to reply to.")?;
@@ -4248,13 +4252,16 @@ async fn send_rsvp(
     };
 
     let reply_ics = caldav_client::build_imip_reply(
-        event, sequence, &reply_name, &reply_email, partstat,
+        event, sequence, &reply_name, &reply_email, partstat, comment,
     );
     let subject = format!("{}: {}", verb, event.summary);
-    let html_body = format!(
+    let mut html_body = format!(
         "<p>{} <strong>{}</strong>.</p>",
         verb, event.summary.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
     );
+    if !comment.is_empty() {
+        html_body.push_str(&format!("<p>{}</p>", invitations::html_escape(comment).replace('\n', "<br>")));
+    }
 
     let domain = reply_email.rsplit('@').next().filter(|d| !d.is_empty()).unwrap_or("localhost");
     let message_id = format!("<{}@{}>", uuid::Uuid::new_v4(), domain);
@@ -9009,7 +9016,7 @@ SUMMARY:Planning Review\r\n",
         let event = caldav_client::parse_ical_event_public(&ical, "", "").unwrap();
 
         let reply = caldav_client::build_imip_reply(
-            &event, ical_sequence(&ical), "Shaw Tan", "attendee@consult.example", "ACCEPTED",
+            &event, ical_sequence(&ical), "Shaw Tan", "attendee@consult.example", "ACCEPTED", "",
         );
 
         assert!(reply.contains("METHOD:REPLY"));
@@ -9038,7 +9045,7 @@ SUMMARY:Planning Review\r\n",
             "ORGANIZER;CN=Joe:mailto:joe@example.com\r\nSUMMARY:",
         );
         let event = caldav_client::parse_ical_event_public(&ical, "", "").unwrap();
-        let reply = caldav_client::build_imip_reply(&event, 0, "Shaw", "shaw@example.com", "DECLINED");
+        let reply = caldav_client::build_imip_reply(&event, 0, "Shaw", "shaw@example.com", "DECLINED", "");
 
         assert!(reply.contains("PARTSTAT=DECLINED"));
     }

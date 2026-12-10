@@ -823,6 +823,7 @@
     "tentative": "暂定",
     "decline": "拒绝",
     "sending": "正在发送…",
+    "comment": "给组织者的备注（可选）",
     "rsvpNote": "您的答复将以邮件发送给 {organizer}。接受后还会添加到所选日历。",
     "status.ACCEPTED": "已接受",
     "status.TENTATIVE": "暂定",

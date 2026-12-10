@@ -2930,14 +2930,14 @@
   /** RSVP, then file the meeting with the answer. The reply is real mail to
    *  the organiser, so it goes first: if it fails, nothing is filed. A decline
    *  is filed only when the meeting is already in the calendar. */
-  async function handleRespondInvite(response: 'accepted' | 'declined' | 'tentative', calendarId: string, calendarAccount?: string) {
+  async function handleRespondInvite(response: 'accepted' | 'declined' | 'tentative', calendarId: string, calendarAccount?: string, comment = '') {
     const card = inlineInvite;
     // The account the invitation was read in, whatever is on screen when it is answered.
     const accountId = card?.accountId;
     if (!card || !accountId) return;
     sendingRsvp = true;
     try {
-      const organizer = await respondToCalendarInvite(accountId, card.emailId, card.attachmentIndex, response);
+      const organizer = await respondToCalendarInvite(accountId, card.emailId, card.attachmentIndex, response, comment);
       rememberAnswer(accountId, card.invite.uid, response, card.invite.sequence ?? 0);
       const existing = eventWithUid(card.invite.uid, undefined, accountId);
       // A declined meeting leaves the calendar, unless the answer is about one occurrence of a stored series.
@@ -2945,6 +2945,7 @@
       // A new meeting is filed with the account of the picked calendar.
       else if (existing || response !== 'declined') saveInvitation(card.invite, existing?.calendarId ?? calendarId, existing, response, existing ? accountId : calendarAccount ?? accountId, true, accountId);
       showToast(t(`invite.replySent.${response}`, { organizer: organizer ?? card.invite.organizer?.email ?? '' }));
+      return true;
     } catch (err) {
       console.error('Failed to send invitation reply:', err);
       syncErrors = [String(err)];
@@ -3053,11 +3054,11 @@
   }
 
   /** Change the answer to a meeting in the calendar: reply to the organiser, then save the answer. */
-  async function handleRespondEvent(event: CalendarEvent, response: 'accepted' | 'declined' | 'tentative') {
+  async function handleRespondEvent(event: CalendarEvent, response: 'accepted' | 'declined' | 'tentative', comment = '') {
     const accountId = eventOwner(event.id) ?? activeAccountId;
     if (!accountId) return;
     try {
-      const organizer = await respondToCalendarEvent(accountId, event.id, response);
+      const organizer = await respondToCalendarEvent(accountId, event.id, response, comment);
       // The stored meeting's SEQUENCE is not carried here, so a later version is told by what was already answered.
       const uid = event.uid ?? event.id;
       rememberAnswer(accountId, uid, response, answerTo(accountId, uid)?.sequence ?? 0);
@@ -3067,13 +3068,14 @@
       if (response === 'declined') {
         fireDeleteCalendarEvent(accountId, stored.id, stored);
         showToast(t('invite.replySent.declined', { organizer: organizer ?? event.organizer?.email ?? '' }));
-        return;
+        return true;
       }
       handleSaveEvent({
         ...stored,
         attendees: withOwnAnswer(stored.attendees ?? [], accountId, partstat),
       }, { notify: false, accountId });
       showToast(t(`invite.replySent.${response}`, { organizer: organizer ?? event.organizer?.email ?? '' }));
+      return true;
     } catch (err) {
       console.error('Failed to send invitation reply:', err);
       syncErrors = [String(err)];

@@ -515,11 +515,12 @@ export async function respondToCalendarInvite(
   emailId: string,
   attachmentIndex: number,
   response: 'accepted' | 'declined' | 'tentative',
+  comment = '',
 ): Promise<string | null> {
   if (!isTauri()) return null;
   const inv = await getInvoke();
   if (!inv) return null;
-  return (await inv('respond_to_calendar_invite', { accountId, emailId, attachmentIndex, response })) as string;
+  return (await inv('respond_to_calendar_invite', { accountId, emailId, attachmentIndex, response, comment })) as string;
 }
 
 /** Change the answer to a meeting already in the calendar: mails the
@@ -528,11 +529,12 @@ export async function respondToCalendarEvent(
   accountId: string,
   eventId: string,
   response: 'accepted' | 'declined' | 'tentative',
+  comment = '',
 ): Promise<string | null> {
   if (!isTauri()) return null;
   const inv = await getInvoke();
   if (!inv) return null;
-  return (await inv('respond_to_calendar_event', { accountId, eventId, response })) as string;
+  return (await inv('respond_to_calendar_event', { accountId, eventId, response, comment })) as string;
 }
 
 type Invites = import('$lib/types').CalendarInvite[];

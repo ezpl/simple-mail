@@ -49,7 +49,7 @@
     calInnerPane?: 'none' | 'cal-list-inner' | 'cal-mini-inner' | 'cal-main-inner';
     onFocusPaneRequest?: (pane: 'cal-list-inner'| 'cal-mini-inner' | 'cal-main') => void;
     /** Change the user's answer to someone else's meeting. */
-    onRespondEvent?: (event: CalendarEvent, response: 'accepted' | 'declined' | 'tentative') => void;
+    onRespondEvent?: (event: CalendarEvent, response: 'accepted' | 'declined' | 'tentative', comment?: string) => Promise<boolean | undefined> | void;
     /** A calendar was shown or hidden. */
     onVisibilityChange?: () => void;
     /** The account's own addresses, lower case: an organiser not among them makes an event an invitation. */
@@ -111,6 +111,17 @@
 
   let currentDate = $state(new Date());
   let selectedEvent = $state<CalendarEvent | null>(null);
+  // The note sent with an answer to an invitation; each event starts empty.
+  let rsvpComment = $state('');
+  let rsvpEventId = $derived(selectedEvent?.id);
+  $effect(() => {
+    rsvpEventId;
+    rsvpComment = '';
+  });
+
+  async function respondToSelected(response: 'accepted' | 'declined' | 'tentative') {
+    if (await onRespondEvent?.(selectedEvent!, response, rsvpComment)) rsvpComment = '';
+  }
   let miniCalMonth = $state(new Date().getMonth());
   let miniCalYear = $state(new Date().getFullYear());
 
@@ -362,6 +373,8 @@
       selectedEvent = null;
       return;
     }
+
+    if (e.target instanceof HTMLTextAreaElement) return;
 
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault();
@@ -1866,9 +1879,10 @@
             <p class="event-detail-note">{t('calendar.readOnlyInvitation')}</p>
             <div class="event-detail-respond" role="group" aria-label={t('calendar.yourAnswer')}>
               <span class="event-detail-respond-label">{t('invite.yourResponse', { status: statusLabel(mine) })}</span>
-              <button class="btn btn-secondary" aria-pressed={mine === 'ACCEPTED'} onclick={() => onRespondEvent?.(selectedEvent!, 'accepted')}>{t('invite.accept')}</button>
-              <button class="btn btn-secondary" aria-pressed={mine === 'TENTATIVE'} onclick={() => onRespondEvent?.(selectedEvent!, 'tentative')}>{t('invite.tentative')}</button>
-              <button class="btn btn-secondary" aria-pressed={mine === 'DECLINED'} onclick={() => onRespondEvent?.(selectedEvent!, 'declined')}>{t('invite.decline')}</button>
+              <textarea class="event-detail-comment" rows="2" bind:value={rsvpComment} placeholder={t('invite.comment')} aria-label={t('invite.comment')}></textarea>
+              <button class="btn btn-secondary" aria-pressed={mine === 'ACCEPTED'} onclick={() => respondToSelected('accepted')}>{t('invite.accept')}</button>
+              <button class="btn btn-secondary" aria-pressed={mine === 'TENTATIVE'} onclick={() => respondToSelected('tentative')}>{t('invite.tentative')}</button>
+              <button class="btn btn-secondary" aria-pressed={mine === 'DECLINED'} onclick={() => respondToSelected('declined')}>{t('invite.decline')}</button>
             </div>
           {/if}
           {#if !isTask(selectedEvent)}
@@ -2125,6 +2139,18 @@
   .event-detail-note { margin: 8px 0 4px; font-size: 12px; color: var(--text-secondary); }
   .event-detail-respond { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 8px; }
   .event-detail-respond-label { flex-basis: 100%; font-size: 12px; font-weight: 600; }
+  .event-detail-comment {
+    flex-basis: 100%;
+    box-sizing: border-box;
+    padding: 6px 8px;
+    font: inherit;
+    font-size: 12px;
+    color: var(--text-primary);
+    background: var(--bg-primary);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    resize: vertical;
+  }
   .event-detail-respond button[aria-pressed='true'] { box-shadow: inset 0 0 0 2px var(--accent); }
   .event-detail-card button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 

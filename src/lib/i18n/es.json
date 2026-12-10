@@ -823,6 +823,7 @@
     "tentative": "Provisional",
     "decline": "Rechazar",
     "sending": "Enviando…",
+    "comment": "Comentario para el organizador (opcional)",
     "rsvpNote": "Tu respuesta se envía por correo a {organizer}. Al aceptar, la reunión también se añade al calendario seleccionado.",
     "status.ACCEPTED": "Aceptada",
     "status.TENTATIVE": "Provisional",

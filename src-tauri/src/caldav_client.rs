@@ -1724,6 +1724,7 @@ pub fn build_imip_reply(
     attendee_name: &str,
     attendee_email: &str,
     partstat: &str,
+    comment: &str,
 ) -> String {
     let mut ical = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Mail//CalDAV//EN\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\n");
     ical.push_str(&format!("UID:{}\r\n", event.uid));
@@ -1763,6 +1764,9 @@ pub fn build_imip_reply(
     }
 
     ical.push_str(&format!("SUMMARY:{}\r\n", ical_text(&event.summary)));
+    if !comment.is_empty() {
+        ical.push_str(&format!("COMMENT:{}\r\n", ical_text(comment)));
+    }
     ical.push_str("END:VEVENT\r\nEND:VCALENDAR\r\n");
     ical
 }
