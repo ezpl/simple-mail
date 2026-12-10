@@ -185,8 +185,15 @@ pub async fn judge_new_mail(db: &Arc<Mutex<Connection>>, app: &AppHandle, accoun
     let client = HttpLlmClient::new(&cfg.base_url, &cfg.api_key)?;
     let mut found = 0;
     for c in &list {
-        // A failed request leaves the message unread, to be tried on the next sync.
-        let Some(reading) = read(&client, &cfg.classify_model, c).await else { continue };
+        // A failed request leaves the message unread, tried again on a sync after a pause.
+        let pause_key = format!("code:{}", c.id);
+        if crate::llm_client::failed_lately(&pause_key) {
+            continue;
+        }
+        let Some(reading) = read(&client, &cfg.classify_model, c).await else {
+            crate::llm_client::note_failure(&pause_key);
+            continue;
+        };
         let at = expiry(&reading, c.date);
         let conn = db.lock().map_err(|e| e.to_string())?;
         conn.execute(

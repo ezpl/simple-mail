@@ -45,6 +45,10 @@ struct ChatRequest<'a> {
     temperature: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_format: Option<ResponseFormat>,
+    /// OpenRouter only: no reasoning, so the whole budget goes to the answer. Other services are
+    /// not sent the field, since some refuse arguments they do not know.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -61,13 +65,40 @@ struct ChatResponse {
 
 #[derive(Deserialize)]
 struct ChatChoice {
-    message: ChatChoiceMessage,
+    #[serde(default)]
+    message: Option<ChatChoiceMessage>,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct ChatChoiceMessage {
+    /// Null when a reasoning model spent the whole budget before answering.
     #[serde(default)]
-    content: String,
+    content: Option<String>,
+}
+
+/// The smallest answer budget asked for: a reasoning model can spend a small one before it answers.
+const MIN_TOKENS: i32 = 256;
+/// The budget of the one retry after an answer cut off before any text.
+const RETRY_TOKENS: i32 = 2048;
+
+/// What one reply holds: the answer, or that the budget ran out before any text.
+#[derive(Debug, PartialEq)]
+enum Reply {
+    Text(String),
+    CutOff,
+}
+
+/// Read a reply body. Errors are short sentences, never the body itself, which can quote the mail.
+fn parse_reply(text: &str) -> Result<Reply, String> {
+    let parsed: ChatResponse = serde_json::from_str(text).map_err(|_| "The AI service's answer could not be read.".to_string())?;
+    let choice = parsed.choices.into_iter().next().ok_or("The AI service gave no answer.")?;
+    let content = choice.message.and_then(|m| m.content).unwrap_or_default();
+    if content.trim().is_empty() && choice.finish_reason.as_deref() == Some("length") {
+        return Ok(Reply::CutOff);
+    }
+    Ok(Reply::Text(content))
 }
 
 /// Abstraction over a chat-completion backend so callers (e.g. the
@@ -92,13 +123,36 @@ impl LlmClient for HttpLlmClient {
     }
 }
 
-/// The body of a failed reply, or only the status reason when the body is
-/// an HTML page (a proxy's block page says nothing readable in a note).
+/// A failed reply in one short line: the service's own error message where it gives one, otherwise
+/// the status reason. Never the body, which can be long and can quote the mail.
 pub(crate) fn error_detail(status: reqwest::StatusCode, body: &str) -> String {
-    if body.trim_start().starts_with('<') {
-        status.canonical_reason().unwrap_or("HTML error page").to_string()
-    } else {
-        body.to_string()
+    let message = serde_json::from_str::<serde_json::Value>(body).ok()
+        .and_then(|v| v.pointer("/error/message").and_then(|m| m.as_str()).map(str::to_string));
+    match message {
+        Some(m) if !m.trim().is_empty() => m.chars().take(200).collect(),
+        _ => status.canonical_reason().unwrap_or("error").to_string(),
+    }
+}
+
+/// How long a message whose reading failed is left alone, so a failing service is not asked about it on
+/// every opening or every sync.
+const FAILURE_PAUSE: Duration = Duration::from_secs(30 * 60);
+
+fn failures() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> = std::sync::OnceLock::new();
+    MAP.get_or_init(Default::default)
+}
+
+/// Whether a reading under `key` failed within the pause.
+pub fn failed_lately(key: &str) -> bool {
+    failures().lock().map(|m| m.get(key).is_some_and(|t| t.elapsed() < FAILURE_PAUSE)).unwrap_or(false)
+}
+
+/// Note that a reading under `key` failed now.
+pub fn note_failure(key: &str) {
+    if let Ok(mut m) = failures().lock() {
+        m.retain(|_, t| t.elapsed() < FAILURE_PAUSE);
+        m.insert(key.to_string(), std::time::Instant::now());
     }
 }
 
@@ -124,19 +178,32 @@ impl HttpLlmClient {
         })
     }
 
-    /// Send a chat completion and return the first choice's text content.
+    /// Send a chat completion and return the first choice's text content. An answer cut off before
+    /// any text is asked for once more with a larger budget.
     pub async fn chat(&self, messages: &[ChatMessage], opts: &ChatOptions) -> Result<String, String> {
+        let first = opts.max_tokens.max(MIN_TOKENS);
+        match self.chat_once(messages, opts, first).await? {
+            Reply::Text(t) => Ok(t),
+            Reply::CutOff => match self.chat_once(messages, opts, first.max(RETRY_TOKENS / 2) * 2).await? {
+                Reply::Text(t) => Ok(t),
+                Reply::CutOff => Err("The AI service used its whole answer budget before answering.".into()),
+            },
+        }
+    }
+
+    async fn chat_once(&self, messages: &[ChatMessage], opts: &ChatOptions, max_tokens: i32) -> Result<Reply, String> {
         let url = format!("{}/chat/completions", self.base_url);
         let body = ChatRequest {
             model: &opts.model,
             messages,
-            max_tokens: opts.max_tokens,
+            max_tokens,
             temperature: opts.temperature,
             response_format: if opts.json {
                 Some(ResponseFormat { kind: "json_object".into() })
             } else {
                 None
             },
+            reasoning: self.base_url.contains("openrouter.ai").then(|| serde_json::json!({ "enabled": false })),
         };
 
         let mut req = self.http.post(&url).json(&body);
@@ -145,19 +212,26 @@ impl HttpLlmClient {
             req = req.bearer_auth(&self.api_key);
         }
 
-        let resp = req.send().await.map_err(|e| format!("request failed: {e}"))?;
+        let resp = req.send().await.map_err(|e| format!("The AI service could not be reached: {}", e.without_url()))?;
         let status = resp.status();
-        let text = resp.text().await.map_err(|e| format!("failed to read response: {e}"))?;
+        let text = resp.text().await.map_err(|_| "The AI service's answer could not be read.".to_string())?;
         if !status.is_success() {
-            return Err(format!("LLM API error {}: {}", status.as_u16(), error_detail(status, &text)));
+            return Err(format!("The AI service refused the request ({}): {}", status.as_u16(), error_detail(status, &text)));
         }
-        let parsed: ChatResponse = serde_json::from_str(&text)
-            .map_err(|e| format!("failed to parse LLM response: {e} — body: {text}"))?;
-        parsed
-            .choices
-            .into_iter()
-            .next()
-            .map(|c| c.message.content)
-            .ok_or_else(|| "LLM response had no choices".to_string())
+        parse_reply(&text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reasoning_that_fills_the_budget_is_a_cut_off_not_a_parse_error() {
+        let body = r#"{"id":"x","choices":[{"index":0,"finish_reason":"length","message":{"role":"assistant","content":null,"reasoning":"thinking","reasoning_details":[{"type":"reasoning.text","text":"thinking"}]}}],"usage":{"completion_tokens":400,"completion_tokens_details":{"reasoning_tokens":400}}}"#;
+        assert_eq!(parse_reply(body), Ok(Reply::CutOff));
+        let answered = r#"{"choices":[{"finish_reason":"stop","message":{"content":"yes"}}]}"#;
+        assert_eq!(parse_reply(answered), Ok(Reply::Text("yes".into())));
+        assert_eq!(parse_reply("not json"), Err("The AI service's answer could not be read.".into()));
     }
 }

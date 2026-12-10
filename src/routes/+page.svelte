@@ -5916,7 +5916,9 @@
     border-radius: 6px;
     font-size: 13px;
     color: var(--text-primary);
+    overflow-wrap: anywhere;
   }
+  .calendar-suggestion > span:not(.ai-mark) { flex: 1; min-width: 0; }
   .calendar-suggestion .sync-error-dismiss { margin-left: 0; border-color: var(--border); color: var(--text-primary); }
   .rule-suggestion .sync-error-dismiss { margin-left: 0; border-color: var(--border); color: var(--text-primary); }
   .ai-mark {

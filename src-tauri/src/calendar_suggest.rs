@@ -272,8 +272,8 @@ ONLY a JSON object: {\"event\":true,\"certain\":true,\"kind\":\"trip\",\"title\"
 async fn read(client: &HttpLlmClient, model: &str, date: &str, from: &str, subject: &str, text: &str, limit: usize) -> Result<Reading, String> {
     let body: String = text.chars().take(limit).collect();
     let user = format!("Date: {date}\nFrom: {from}\nSubject: {subject}\n\n{body}");
-    let opts = ChatOptions { model: model.to_string(), max_tokens: 400, temperature: 0.0, json: true };
-    let raw = client.complete(&[ChatMessage::system(SYSTEM), ChatMessage::user(user)], &opts).await.map_err(|e| format!("The AI service did not answer: {e}"))?;
+    let opts = ChatOptions { model: model.to_string(), max_tokens: 1024, temperature: 0.0, json: true };
+    let raw = client.complete(&[ChatMessage::system(SYSTEM), ChatMessage::user(user)], &opts).await?;
     let s = raw.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
     serde_json::from_str(s).map_err(|_| "The AI service's answer could not be read.".to_string())
 }
@@ -364,6 +364,10 @@ where
     let reading = match known {
         Some(r) => r,
         None => {
+            let pause_key = format!("calendar:{email_id}");
+            if crate::llm_client::failed_lately(&pause_key) {
+                return Ok(None);
+            }
             if !in_flight().lock().map_err(|e| e.to_string())?.insert(email_id.to_string()) {
                 return Ok(None);
             }
@@ -390,7 +394,11 @@ where
             };
             in_flight().lock().map_err(|e| e.to_string())?.remove(email_id);
             // A failed request is not kept, so the message is tried again when next opened.
-            let mut r = got.inspect_err(|_| log::info!("calendar suggestion: no answer for {}", email_id))?;
+            // It is then left alone for a while, so a failing service is not asked on every opening.
+            let mut r = got.inspect_err(|_| {
+                crate::llm_client::note_failure(&pause_key);
+                log::info!("calendar suggestion: no answer for {}", email_id);
+            })?;
             let refs = verified_references(&r.references, &full);
             r.references.retain(|x| refs.contains(&x.value.trim().to_string()));
             // A ticket unsure of its time is kept by its verified references alone: it can only join an event.
