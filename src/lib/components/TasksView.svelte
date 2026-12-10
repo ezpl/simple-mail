@@ -5,6 +5,8 @@
   import { REPEATS, completed, today, type Task, type TaskList, type TaskStatus } from '$lib/tasks';
   import DatePicker from './DatePicker.svelte';
   import Select from './Select.svelte';
+  import AccountHead from './AccountHead.svelte';
+  import type { AccountGroup } from '$lib/types';
   import { loadSetting, saveSetting } from '$lib/data/dataService';
 
   interface Props {
@@ -16,9 +18,11 @@
     onSave: (task: Task) => Promise<Task | void>;
     onDelete: (task: Task) => Promise<void>;
     onToggleList: (list: TaskList) => void;
+    /** One header per account above its lists; empty with a single account. */
+    accountGroups?: AccountGroup[];
   }
 
-  let { lists, tasks, error = '', requestNewTask = 0, onSave, onDelete, onToggleList }: Props = $props();
+  let { lists, tasks, error = '', requestNewTask = 0, onSave, onDelete, onToggleList, accountGroups = [] }: Props = $props();
 
   /** '' shows every visible list. */
   let selectedList = $state('');
@@ -82,7 +86,10 @@
     if (draft?.rrule && !(REPEATS as readonly string[]).includes(draft.rrule)) base.push({ value: draft.rrule, label: t('tasks.repeatCustom') });
     return base;
   });
-  const listOptions = $derived(lists.map((l) => ({ value: l.url, label: l.name })));
+  // A saved task stays in its own account; a new one may go to any account's list.
+  const listOptions = $derived(lists
+    .filter((l) => !draft?.id || !draft.accountId || l.accountId === draft.accountId)
+    .map((l) => ({ value: l.url, label: accountGroups.length ? `${l.name} (${accountGroups.find((g) => g.id === l.accountId)?.label ?? ''})` : l.name })));
 
   function priorityLabel(p: number): string {
     if (p >= 1 && p <= 4) return t('tasks.priorityHigh');
@@ -159,7 +166,11 @@
     {#if lists.length > 0}
       <span class="tasks-nav-heading">{t('tasks.listsShown')}</span>
     {/if}
-    {#each lists as list (list.url)}
+    {#each lists as list, i (list.accountId + list.url)}
+      {#if accountGroups.length && list.accountId !== lists[i - 1]?.accountId}
+        {@const group = accountGroups.find((g) => g.id === list.accountId)}
+        {#if group}<AccountHead {group} />{/if}
+      {/if}
       <div class="tasks-nav-list" class:selected={currentList === list.url}>
         <button type="button" class="toggle-switch" class:on={list.visible} style="--toggle-color: {list.color}" aria-pressed={list.visible}
           aria-label={t('calendar.toggle', { name: list.name })} onclick={() => onToggleList(list)}><span class="toggle-knob"></span></button>

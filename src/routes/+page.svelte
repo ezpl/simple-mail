@@ -216,7 +216,7 @@
     | { view: 'calendar'; action: 'deleteEvent'; prevEvent: CalendarEvent }
     | { view: 'calendar'; action: 'createEvent'; eventId: string }
     | { view: 'contacts'; action: 'editContact';   prevContact: FullContact }
-    | { view: 'contacts'; action: 'deleteContact'; prevContact: FullContact }
+    | { view: 'contacts'; action: 'deleteContact'; prevContact: FullContact; accountId: string }
     | { view: 'contacts'; action: 'createContact'; contactId: string };
 
   let activeNav = $state<NavItem>('mail');
@@ -226,36 +226,46 @@
   let newTaskTrigger = $state(0);
   void loadShowInCalendar().then((on) => { tasksInCalendar = on; }).catch(() => {});
 
-  async function refreshTasks(sync: boolean) {
-    const id = activeAccountId;
-    if (!id) return;
-    try {
-      const data = sync ? await syncTasks(id) : await getTasks(id);
-      if (id === activeAccountId) { taskData = data; tasksError = ''; }
-    } catch (e) {
-      if (id === activeAccountId) tasksError = t('tasks.syncFailed', { error: e instanceof Error ? e.message : String(e) });
-    }
+  /** Puts one account's lists and tasks in place of what was shown for it, each marked with the account. */
+  function putTasks(accountId: string, data: TaskData) {
+    const order = accounts.map((a) => a.id);
+    const lists = [...taskData.lists.filter((l) => l.accountId !== accountId), ...data.lists.map((l) => ({ ...l, accountId }))]
+      .sort((a, b) => order.indexOf(a.accountId!) - order.indexOf(b.accountId!));
+    taskData = { lists, tasks: [...taskData.tasks.filter((x) => x.accountId !== accountId), ...data.tasks.map((x) => ({ ...x, accountId }))] };
   }
 
-  $effect(() => {
-    if (activeAccountId && (activeNav === 'tasks' || (activeNav === 'calendar' && tasksInCalendar))) void refreshTasks(activeNav === 'tasks');
-  });
+  async function refreshTasks(sync: boolean) {
+    const failed: string[] = [];
+    await Promise.all(accounts.map(async (a) => {
+      try {
+        putTasks(a.id, sync ? await syncTasks(a.id) : await getTasks(a.id));
+      } catch (e) {
+        failed.push(e instanceof Error ? e.message : String(e));
+      }
+    }));
+    tasksError = failed.length ? t('tasks.syncFailed', { error: failed.join('; ') }) : '';
+  }
+
+
+  /** The account that owns a task list, the list chosen in the task form included. */
+  const taskListOwner = (url: string) => taskData.lists.find((l) => l.url === url)?.accountId ?? activeAccountId;
 
   async function handleSaveTask(task: Task): Promise<Task> {
-    const saved = await saveTask(activeAccountId, task);
+    const accountId = taskListOwner(task.listUrl);
+    const saved = { ...(await saveTask(accountId, task)), accountId };
     taskData = { ...taskData, tasks: [...taskData.tasks.filter((x) => x.id !== saved.id), saved] };
     return saved;
   }
 
   async function handleDeleteTask(task: Task) {
-    await deleteTask(activeAccountId, task.id);
+    await deleteTask(task.accountId ?? taskListOwner(task.listUrl), task.id);
     taskData = { ...taskData, tasks: taskData.tasks.filter((x) => x.id !== task.id) };
   }
 
   function handleToggleTaskList(list: TaskList) {
     const visible = !list.visible;
-    taskData = { ...taskData, lists: taskData.lists.map((l) => (l.url === list.url ? { ...l, visible } : l)) };
-    void setTaskListVisible(activeAccountId, list.url, visible).catch(() => {});
+    taskData = { ...taskData, lists: taskData.lists.map((l) => (l.url === list.url && l.accountId === list.accountId ? { ...l, visible } : l)) };
+    void setTaskListVisible(list.accountId ?? activeAccountId, list.url, visible).catch(() => {});
   }
 
   // Open tasks with a due date, as all-day entries the calendar shows but does not edit.
@@ -288,6 +298,10 @@
   let theme = $state<Theme>('system');
   let accentColor = $state(DEFAULT_ACCENT_ID);
   let accounts = $state<Account[]>([]);
+  const accountKeys = $derived(accounts.map((a) => a.id).join('\n'));
+  $effect(() => {
+    if (accountKeys && (activeNav === 'tasks' || (activeNav === 'calendar' && tasksInCalendar))) void refreshTasks(activeNav === 'tasks');
+  });
 
   // Sync state
   let syncing = $state(false);
@@ -636,7 +650,7 @@
       case 'editEvent': {
         const prev = entry.prevEvent;
         fireSaveCalendarEvent({
-          accountId: activeAccountId,
+          accountId: calendarOwner(prev.calendarId),
           eventId: prev.id,
           title: prev.title,
           start: prev.start instanceof Date ? prev.start.toISOString() : String(prev.start),
@@ -655,7 +669,7 @@
         // user's own and invites everyone. The user's own takes a new UID, as its cancellation raised SEQUENCE.
         const organizer = foreignOrganizer(prev.organizer);
         fireSaveCalendarEvent({
-          accountId: activeAccountId,
+          accountId: calendarOwner(prev.calendarId),
           eventId: prev.id,
           title: prev.title,
           start: prev.start instanceof Date ? prev.start.toISOString() : String(prev.start),
@@ -670,19 +684,20 @@
         break;
       }
       case 'createEvent':
-        fireDeleteCalendarEvent(activeAccountId, entry.eventId, accounts.find((a) => a.id === activeAccountId)?.calendarEvents.find((e) => e.id === entry.eventId));
+        { const owner = eventOwner(entry.eventId) ?? activeAccountId;
+        fireDeleteCalendarEvent(owner, entry.eventId, accounts.find((a) => a.id === owner)?.calendarEvents.find((e) => e.id === entry.eventId)); }
         break;
       // ── Contacts ──
       case 'editContact': {
-        fireSaveContactEntry(activeAccountId, entry.prevContact);
+        fireSaveContactEntry(contactOwner(entry.prevContact.id), entry.prevContact);
         break;
       }
       case 'deleteContact': {
-        fireSaveContactEntry(activeAccountId, entry.prevContact);
+        fireSaveContactEntry(entry.accountId, entry.prevContact);
         break;
       }
       case 'createContact':
-        fireDeleteContactEntry(activeAccountId, entry.contactId);
+        fireDeleteContactEntry(contactOwner(entry.contactId), entry.contactId);
         break;
     }
   }
@@ -1202,7 +1217,7 @@
         const startAccount = accounts.find((a) => a.id === (accountView === 'all' ? lastAccountId : accountView)) ?? accounts[0];
         applyAccountState(startAccount.id, accounts);
         if (lastFolder && (lastFolder === 'outbox' || lastFolder === 'starred' || startAccount.folders.some((f) => f.id === lastFolder))) handleSelectFolder(lastFolder);
-        contactLists = await getContactLists(startAccount.id);
+        contactLists = await allContactLists();
         startupStatus = 'ready';
         launchMailArg().then((arg) => { if (arg) openMailArg(arg, startAccount.id, startAccount.signature ?? ''); }).catch(() => {});
         // Reading-path memory bench (debug builds, opt-in). Drives selection
@@ -1381,6 +1396,29 @@
   /** The name, with the address where another account has the same name. */
   const accountLabel = (a: Account) =>
     accounts.some((b) => b.id !== a.id && accountName(b) === accountName(a)) ? `${accountName(a)} (${a.email})` : accountName(a);
+  /** Calendar, Contacts and Tasks show every account; with one account there is no header. */
+  const accountGroups = $derived(accounts.length > 1
+    ? accounts.map((a) => ({ id: a.id, label: accountLabel(a), email: a.email, color: a.color, initials: a.initials, avatarUrl: a.avatarUrl }))
+    : []);
+
+  /** Every account's calendars, each account's own before its shared ones; a switch already moved keeps its setting. */
+  function allCategories(list = accounts) {
+    const shown = new Map(calendarCategories.map((c) => [`${c.accountId}|${c.id}`, c.visible]));
+    return list.flatMap((a) => [...a.calendarCategories]
+      .sort((x, y) => Number(x.group === 'other') - Number(y.group === 'other'))
+      .map((c) => ({ ...c, accountId: a.id, visible: shown.get(`${a.id}|${c.id}`) ?? c.visible })));
+  }
+  const calendarOwner = (calendarId: string) => calendarCategories.find((c) => c.id === calendarId)?.accountId ?? activeAccountId;
+  const eventOwner = (eventId: string) => accounts.find((a) => a.calendarEvents.some((e) => e.id === eventId))?.id;
+  /** Every account's contact lists, each marked with its account. */
+  async function allContactLists() {
+    return (await Promise.all(accounts.map(async (a) => (await getContactLists(a.id)).map((l) => ({ ...l, accountId: a.id }))))).flat();
+  }
+  const contactOwner = (contactId: string) => accounts.find((a) => a.contacts.some((c) => c.id === contactId))?.id ?? activeAccountId;
+
+  function saveCalendarVisibility() {
+    for (const a of accounts) void saveHiddenCalendars(a.id, calendarCategories.filter((c) => c.accountId === a.id));
+  }
 
   function chooseAccountView(value: string) {
     accountView = value;
@@ -1660,7 +1698,7 @@
 
     activeAccountId = acct.id;
     emails = [...acct.emails];
-    calendarCategories = [...acct.calendarCategories];
+    calendarCategories = allCategories(nextAccounts);
     activeFolder = 'inbox';
     const inboxEmails = acct.emails.filter((e) => e.folder === 'inbox');
     selectedEmailId = inboxEmails[0]?.id ?? '';
@@ -1705,7 +1743,6 @@
     activeDraftId = null;
     composeDraft = null;
     focusedPane = 'rail';
-    contactLists = await getContactLists(accountId);
   }
 
   // ── Sync ──────────────────────────────────────────────
@@ -1766,7 +1803,7 @@
       if (acct) {
         activeAccountId = acct.id;
         emails = [...acct.emails];
-        calendarCategories = [...acct.calendarCategories];
+        calendarCategories = allCategories();
         activeFolder = prevFolder;
         // Keep selected email if it still exists, else pick first in folder
         const folderMails = acct.emails.filter((e) => e.folder === prevFolder);
@@ -1827,7 +1864,7 @@
       if (acct) {
         activeAccountId = acct.id;
         emails = [...acct.emails];
-        calendarCategories = [...acct.calendarCategories];
+        calendarCategories = allCategories();
         activeFolder = prevFolder;
         const folderMails = acct.emails.filter((e) => e.folder === prevFolder);
         selectedEmailId = folderMails.some((e) => e.id === prevSelectedId)
@@ -1880,7 +1917,7 @@
         }
         if (acct.calDavSettings?.url) {
           try { await syncCalendars(acct.id); } catch { /* best-effort */ }
-          try { const data = await syncTasks(acct.id); if (acct.id === activeAccountId) taskData = data; } catch { /* best-effort */ }
+          try { const data = await syncTasks(acct.id); putTasks(acct.id, data); } catch { /* best-effort */ }
         }
         if (acct.cardDavSettings?.url) {
           try { await syncContacts(acct.id); } catch { /* best-effort */ }
@@ -1906,7 +1943,7 @@
       if (acct) {
         activeAccountId = acct.id;
         emails = [...acct.emails];
-        calendarCategories = [...acct.calendarCategories];
+        calendarCategories = allCategories();
         activeFolder = prevFolder;
         const folderMails = acct.emails.filter((e) => e.folder === prevFolder);
         if (folderMails.some((e) => e.id === prevSelectedId)) {
@@ -1960,7 +1997,7 @@
       const acct = refreshed.find((a) => a.id === activeAccountId);
       if (acct) {
         emails = [...acct.emails];
-        calendarCategories = [...acct.calendarCategories];
+        calendarCategories = allCategories();
         activeFolder = prevFolder;
         const folderMails = acct.emails.filter((e) => e.folder === prevFolder);
         selectedEmailId = folderMails.some((e) => e.id === prevSelectedId)
@@ -1983,7 +2020,7 @@
       const refreshed = await loadAccounts();
       accounts = refreshed;
       const acct = refreshed.find((a) => a.id === activeAccountId);
-      if (acct) calendarCategories = [...acct.calendarCategories];
+      if (acct) calendarCategories = allCategories();
     } catch (e) {
       syncErrors = [e instanceof Error ? e.message : String(e)];
     }
@@ -2397,14 +2434,11 @@
   }
 
   function applyContactListUpsertedEcho(ev: ContactListUpsertedEvent) {
-    // Contact lists are scoped to the active account today; we keep them in
-    // the `contactLists` state alongside the active account view.
-    if (ev.accountId !== activeAccountId) return;
     const idx = contactLists.findIndex((l) => l.id === ev.requestedId || l.id === ev.list.id);
     if (idx >= 0) {
-      contactLists = contactLists.map((l, i) => (i === idx ? ev.list : l));
+      contactLists = contactLists.map((l, i) => (i === idx ? { ...ev.list, accountId: ev.accountId } : l));
     } else {
-      contactLists = [...contactLists, ev.list];
+      contactLists = [...contactLists, { ...ev.list, accountId: ev.accountId }];
     }
   }
 
@@ -2429,6 +2463,7 @@
     };
     if (existing) {
       accounts = accounts.map((a) => (a.id === merged.id ? merged : a));
+      calendarCategories = allCategories();
       // Re-hydrate the visible list too when this is the account on screen.
       // The echo can carry a DIFFERENT set of emails than we're rendering —
       // toggling `isMailbox` re-runs the mailbox filter, so mail appears or
@@ -2439,7 +2474,6 @@
       // which is why this only surfaces now.
       if (merged.id === activeAccountId) {
         emails = [...merged.emails];
-        calendarCategories = [...merged.calendarCategories];
         if (selectedEmailId && !merged.emails.some((e) => e.id === selectedEmailId)) {
           selectedEmailId = '';
         }
@@ -2623,6 +2657,8 @@
     return [a?.email, a?.alias].filter((x): x is string => !!x).map((x) => x.toLowerCase());
   }
   let ownAddresses = $derived(addressesOf(activeAccountId));
+  let allOwnAddresses = $derived(accounts.flatMap((a) => addressesOf(a.id)));
+  let allContacts = $derived(accounts.flatMap((a) => a.contacts));
   // Reply All leaves out every address delivered to the same login, not only the active one.
   let loginAddresses = $derived.by(() => {
     const login = activeAccount?.loginId ?? activeAccountId;
@@ -2825,7 +2861,7 @@
 
   /** Change the answer to a meeting in the calendar: reply to the organiser, then save the answer. */
   async function handleRespondEvent(event: CalendarEvent, response: 'accepted' | 'declined' | 'tentative') {
-    const accountId = activeAccountId;
+    const accountId = eventOwner(event.id) ?? activeAccountId;
     if (!accountId) return;
     try {
       const organizer = await respondToCalendarEvent(accountId, event.id, response);
@@ -2893,7 +2929,8 @@
 
   /** Import every selected event into one calendar; an event whose UID is already there is updated. */
   function handleImportEvents(calendarId: string, selected: Invite[]) {
-    for (const invite of selected) saveInvitation(invite, calendarId, eventWithUid(invite.uid, calendarId));
+    const owner = calendarOwner(calendarId);
+    for (const invite of selected) saveInvitation(invite, calendarId, eventWithUid(invite.uid, calendarId, owner), undefined, owner);
     lastImportCalendarId = calendarId;
     saveLastImportCalendar(calendarId).catch(() => {});
     const name = calendarCategories.find((c) => c.id === calendarId)?.name ?? '';
@@ -4203,7 +4240,7 @@
 
   /** `notify: false` files the event without mailing its attendees; `sequence` is a filed invitation's own. */
   function handleSaveEvent(event: CalendarEvent, opts: { notify?: boolean; sequence?: number; dtstamp?: string | null; accountId?: string | null; undo?: boolean } = {}) {
-    const acct = accounts.find((a) => a.id === (opts.accountId ?? activeAccountId));
+    const acct = accounts.find((a) => a.id === (opts.accountId ?? eventOwner(event.id) ?? calendarOwner(event.calendarId)));
     if (!acct) return;
 
     const existing = acct.calendarEvents.findIndex((e) => e.id === event.id);
@@ -4229,7 +4266,7 @@
   }
 
   function handleDeleteEvent(eventId: string, instanceDate?: string, deleteMode?: 'single' | 'future' | 'all') {
-    const acct = accounts.find((a) => a.id === activeAccountId);
+    const acct = accounts.find((a) => a.id === eventOwner(eventId));
     if (!acct) return;
 
     const event = acct.calendarEvents.find((e) => e.id === eventId);
@@ -4279,7 +4316,7 @@
 
   // Contact handlers — network-bearing (CardDAV), no optimistic update.
   function handleSaveContact(contact: FullContact, localOnly = false) {
-    const acct = accounts.find((a) => a.id === activeAccountId);
+    const acct = accounts.find((a) => a.id === contactOwner(contact.id));
     if (!acct) return;
 
     const existing = acct.contacts.findIndex((c) => c.id === contact.id);
@@ -4327,12 +4364,12 @@
   }
 
   function handleDeleteContact(contactId: string) {
-    const acct = accounts.find((a) => a.id === activeAccountId);
+    const acct = accounts.find((a) => a.id === contactOwner(contactId));
     if (!acct) return;
 
     const contactToDelete = acct.contacts.find((c) => c.id === contactId);
     if (contactToDelete) {
-      pushUndo({ view: 'contacts', action: 'deleteContact', prevContact: { ...contactToDelete } }, t('toast.contactDeleted'));
+      pushUndo({ view: 'contacts', action: 'deleteContact', prevContact: { ...contactToDelete }, accountId: acct.id }, t('toast.contactDeleted'));
       // Optimistic removal; restored by the save-failed echo if the DELETE fails.
       pendingContactOps.set(contactId, { accountId: acct.id, prev: { ...contactToDelete } });
       accounts = accounts.map((a) => (a.id === acct.id ? { ...a, contacts: a.contacts.filter((c) => c.id !== contactId) } : a));
@@ -4351,7 +4388,7 @@
     } else {
       contactLists = [...contactLists, list];
     }
-    fireSaveContactList(activeAccountId, list.id, list.name, list.members);
+    fireSaveContactList(list.accountId ?? activeAccountId, list.id, list.name, list.members);
   }
 
   function handleDeleteContactList(listId: string) {
@@ -4696,15 +4733,16 @@
         {:else if activeNav === 'calendar'}
           <CalendarView
             bind:this={calendarViewRef}
-            events={taskEvents.length ? [...activeAccount.calendarEvents, ...taskEvents] : activeAccount.calendarEvents}
+            events={[...accounts.flatMap((a) => a.calendarEvents), ...taskEvents]}
+            {accountGroups}
             categories={calendarCategories}
             viewMode={calendarViewMode}
-            contacts={activeAccount.contacts}
+            contacts={allContacts}
             onSaveEvent={handleSaveEvent}
             onDeleteEvent={handleDeleteEvent}
             onRespondEvent={handleRespondEvent}
-            onVisibilityChange={() => saveHiddenCalendars(activeAccountId, calendarCategories)}
-            {ownAddresses}
+            onVisibilityChange={saveCalendarVisibility}
+            ownAddresses={allOwnAddresses}
             requestNewEvent={newEventTrigger}
             onResetNewEvent={() => (newEventTrigger = 0)}
             {prefillMeeting}
@@ -4733,7 +4771,7 @@
           <div style="display:contents" role="region" onmousedown={() => { if (focusedPane === 'rail') focusedPane = 'folders'; }}>
             <ContactsView
             bind:this={contactsViewRef}
-            contacts={activeAccount.contacts}
+            contacts={allContacts}
             {mutedAddresses}
             onToggleMute={toggleMuteAddress}
             onSaveContact={handleSaveContact}
@@ -4758,9 +4796,8 @@
             }}
             onCallContact={(phone) => { shellOpen(`tel:${phone}`).catch(() => {}); }}
             onToggleFavorite={(contactId, isFavorite) => {
-              const acct = accounts.find((a) => a.id === activeAccountId);
-              if (!acct) return;
-              accounts = accounts.map((a) => a.id === acct.id ? { ...a, contacts: a.contacts.map((c) => c.id === contactId ? { ...c, isFavorite } : c) } : a);
+              const owner = contactOwner(contactId);
+              accounts = accounts.map((a) => a.id === owner ? { ...a, contacts: a.contacts.map((c) => c.id === contactId ? { ...c, isFavorite } : c) } : a);
             }}
             onFocusPaneChange={(p) => { contactsFocusedPane = p; contactsRequestFocusPane = null; }}
             requestFocusPane={contactsRequestFocusPane}
@@ -4780,6 +4817,7 @@
             onSave={handleSaveTask}
             onDelete={handleDeleteTask}
             onToggleList={handleToggleTaskList}
+            {accountGroups}
           />
         {/if}
       </div>

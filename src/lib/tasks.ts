@@ -7,6 +7,8 @@ export interface TaskList {
   name: string;
   color: string;
   visible: boolean;
+  /** The owning account, set where several accounts are shown together. */
+  accountId?: string;
 }
 
 export interface Task {
@@ -22,6 +24,7 @@ export interface Task {
   status: TaskStatus;
   /** RRULE value, or ''. */
   rrule: string;
+  accountId?: string;
 }
 
 export interface TaskData {
