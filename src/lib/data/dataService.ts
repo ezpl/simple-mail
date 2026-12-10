@@ -737,6 +737,19 @@ export async function listDavUsers(): Promise<[string, string][]> {
 import type { ContactList } from '$lib/types';
 
 /** Get all contact lists with members for an account. */
+export interface AddressBook {
+  url: string;
+  name: string;
+  readOnly: boolean;
+}
+
+/** The address books an account shows. */
+export async function listAddressBooks(accountId: string): Promise<AddressBook[]> {
+  const inv = await getInvoke();
+  if (!inv) return [];
+  return (await inv('list_address_books', { accountId })) as AddressBook[];
+}
+
 export async function getContactLists(accountId: string): Promise<ContactList[]> {
   if (!isTauri()) return [];
   const inv = await getInvoke();

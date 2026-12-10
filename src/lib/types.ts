@@ -54,6 +54,8 @@ export interface FullContact extends Contact {
   /** ISO-ish timestamp from vCard REV (e.g. 20140301T221110Z). */
   rev?: string;
   isReadOnly?: boolean;
+  /** The address book holding the contact; '' for one kept only on this computer. */
+  book?: string;
 }
 
 export interface Attachment {
@@ -232,6 +234,14 @@ export interface CalendarCategory {
   isDefault?: boolean;
   /** The account that owns the calendar, set where several accounts are shown together. */
   accountId?: string;
+}
+
+/** An account's address books in the Contacts view, under its header where there are several accounts. */
+export interface BookGroup {
+  group: AccountGroup | null;
+  accountId: string;
+  /** `url` is '' for contacts kept only on this computer. */
+  books: { url: string; name: string; visible: boolean }[];
 }
 
 /** An account's header above its lists where several accounts are shown together. */

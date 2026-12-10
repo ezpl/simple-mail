@@ -47,6 +47,8 @@
     rescheduleOutboxMessage,
     type OutboxEntry,
     getContactLists,
+    listAddressBooks,
+    type AddressBook,
     recordSenderChoice,
     undoSenderChoice,
     type SenderChoiceUndo,
@@ -1220,6 +1222,7 @@
         applyAccountState(startAccount.id, accounts);
         if (lastFolder && (lastFolder === 'outbox' || lastFolder === 'starred' || startAccount.folders.some((f) => f.id === lastFolder))) handleSelectFolder(lastFolder);
         contactLists = await allContactLists();
+        try { hiddenBooks = JSON.parse((await loadSetting('contacts.hiddenBooks')) ?? '{}'); } catch { hiddenBooks = {}; }
         startupStatus = 'ready';
         launchMailArg().then((arg) => { if (arg) openMailArg(arg, startAccount.id, startAccount.signature ?? ''); }).catch(() => {});
         // Reading-path memory bench (debug builds, opt-in). Drives selection
@@ -1415,6 +1418,29 @@
   /** Every account's contact lists, each marked with its account. */
   async function allContactLists() {
     return (await Promise.all(accounts.map(async (a) => (await getContactLists(a.id)).map((l) => ({ ...l, accountId: a.id }))))).flat();
+  }
+  // Address books per account, and those switched off: account id → book URLs, '' for this computer.
+  let addressBooks = $state<Record<string, AddressBook[]>>({});
+  let hiddenBooks = $state<Record<string, string[]>>({});
+  const accountIds = $derived(accounts.map((a) => a.id).join(' '));
+  $effect(() => {
+    if (activeNav !== 'contacts' || !accountIds) return;
+    void Promise.all(accountIds.split(' ').map(async (id) => [id, await listAddressBooks(id)] as const)).then((pairs) => (addressBooks = Object.fromEntries(pairs)));
+  });
+  const bookShown = (accountId: string, book = '') => !hiddenBooks[accountId]?.includes(book);
+  const visibleContacts = $derived(accounts.flatMap((a) => a.contacts.filter((c) => bookShown(a.id, c.book))));
+  const bookGroups = $derived(accounts.map((a) => ({
+    group: accountGroups.find((g) => g.id === a.id) ?? null,
+    accountId: a.id,
+    books: [
+      ...(addressBooks[a.id] ?? []).map((b) => ({ url: b.url, name: b.name })),
+      ...(a.contacts.some((c) => !c.book) || !addressBooks[a.id]?.length ? [{ url: '', name: t('contacts.localBook') }] : []),
+    ].map((b) => ({ ...b, visible: bookShown(a.id, b.url) })),
+  })));
+  function toggleBook(accountId: string, url: string) {
+    const hidden = hiddenBooks[accountId] ?? [];
+    hiddenBooks = { ...hiddenBooks, [accountId]: hidden.includes(url) ? hidden.filter((u) => u !== url) : [...hidden, url] };
+    fireSetSetting('contacts.hiddenBooks', JSON.stringify(hiddenBooks));
   }
   const contactOwner = (contactId: string) => accounts.find((a) => a.contacts.some((c) => c.id === contactId))?.id ?? activeAccountId;
 
@@ -4785,7 +4811,9 @@
           <div style="display:contents" role="region" onmousedown={() => { if (focusedPane === 'rail') focusedPane = 'folders'; }}>
             <ContactsView
             bind:this={contactsViewRef}
-            contacts={allContacts}
+            contacts={visibleContacts}
+            {bookGroups}
+            onToggleBook={toggleBook}
             {mutedAddresses}
             onToggleMute={toggleMuteAddress}
             onSaveContact={handleSaveContact}

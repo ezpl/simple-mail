@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import type { FullContact, ContactList, ContactListMember } from '$lib/types';
+  import type { FullContact, ContactList, ContactListMember, BookGroup } from '$lib/types';
+  import AccountHead from './AccountHead.svelte';
   import { contactColour } from '$lib/contactColour';
   import { initialsOf } from '$lib/initials';
   import { pictureFromBlob, pictureFile, PICTURE_ACCEPT } from '$lib/picture';
@@ -39,9 +40,12 @@
     mutedAddresses: Set<string>;
     /** Toggle an address's muted state. Parent persists and updates the set. */
     onToggleMute: (email: string) => void | Promise<void>;
+    /** Address books per account; each can be switched off. */
+    bookGroups?: BookGroup[];
+    onToggleBook?: (accountId: string, url: string) => void;
   }
 
-  let { contacts, onSaveContact, onDeleteContact, onEmailContact, requestNewContact, requestNewContactList, requestEditContact, requestDeleteContact, onResetContactTriggers, onSelectedContactChange, contactLists = [], onSaveContactList, onDeleteContactList, onListModeChange, onToggleFavorite, onMeetContact, onCallContact, onFocusPaneChange, requestFocusPane = null, searchQuery = '', selectedContactId: selectedContactIdProp = '', onSelectedContactIdChange, selectedListId: selectedListIdProp = '', onSelectedListIdChange, filteredContactsList = $bindable([]), mutedAddresses, onToggleMute }: Props = $props();
+  let { contacts, onSaveContact, onDeleteContact, onEmailContact, requestNewContact, requestNewContactList, requestEditContact, requestDeleteContact, onResetContactTriggers, onSelectedContactChange, contactLists = [], onSaveContactList, onDeleteContactList, onListModeChange, onToggleFavorite, onMeetContact, onCallContact, onFocusPaneChange, requestFocusPane = null, searchQuery = '', selectedContactId: selectedContactIdProp = '', onSelectedContactIdChange, selectedListId: selectedListIdProp = '', onSelectedListIdChange, filteredContactsList = $bindable([]), mutedAddresses, onToggleMute, bookGroups = [], onToggleBook }: Props = $props();
 
   let selectedCategory = $state<'all' | 'lists'>('all');
   let selectedContactId = $state<string>(untrack(() => selectedContactIdProp));
@@ -757,6 +761,16 @@
       {t('contacts.yourContactLists')}
       {#if contactLists.length > 0}<span class="nav-count">{contactLists.length}</span>{/if}
     </button>
+    {#each bookGroups as g (g.accountId)}
+      {#if g.group}<AccountHead group={g.group} />{/if}
+      {#each g.books as book (book.url)}
+        <div class="contacts-nav-book">
+          <button type="button" class="toggle-switch" class:on={book.visible} aria-pressed={book.visible}
+            aria-label={t('calendar.toggle', { name: book.name })} onclick={() => onToggleBook?.(g.accountId, book.url)}><span class="toggle-knob"></span></button>
+          <span class="contacts-nav-book-name" class:hidden-book={!book.visible}>{book.name}</span>
+        </div>
+      {/each}
+    {/each}
   </nav>
 
   <!-- 2nd Level Nav — Contact/List List -->
@@ -1415,6 +1429,44 @@
     border-radius: 4px;
     gap: 2px;
   }
+
+  .contacts-nav-book {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 12px;
+    font-size: 13px;
+    color: var(--text-primary);
+  }
+  .contacts-nav-book-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .contacts-nav-book-name.hidden-book { color: var(--text-tertiary); }
+  /* The same switch as the calendar and task list filters. */
+  .toggle-switch {
+    position: relative;
+    width: 32px;
+    height: 18px;
+    border-radius: 9px;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+    background: var(--border);
+    flex-shrink: 0;
+    transition: background 0.15s;
+    outline: none;
+  }
+  .toggle-switch.on { background: var(--accent); }
+  .toggle-knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: white;
+    transition: transform 0.15s;
+    pointer-events: none;
+  }
+  .toggle-switch.on .toggle-knob { transform: translateX(14px); }
 
   .contacts-nav-title {
     font-size: 16px;

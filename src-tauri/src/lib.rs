@@ -144,6 +144,36 @@ pub struct FullContact {
     pub rev: Option<String>,
     #[serde(default)]
     pub is_read_only: bool,
+    /// The address book holding the contact; '' for one kept only on this computer.
+    #[serde(default)]
+    pub book: String,
+}
+
+/// An address book of a login, as the Contacts view lists it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AddressBook {
+    url: String,
+    name: String,
+    read_only: bool,
+}
+
+/// The address books an account shows.
+#[tauri::command]
+fn list_address_books(state: tauri::State<'_, AppState>, account_id: String) -> Result<Vec<AddressBook>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let view = login::view_of(&conn, &account_id).map_err(|e| e.to_string())?;
+    let sql = format!(
+        "SELECT collection_url, display_name, read_only FROM carddav_collection_state WHERE account_id = ?1{} ORDER BY display_name",
+        login::collection_clause(&view, "carddav", "collection_url", 2),
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let books = stmt
+        .query_map(view.collection_params().as_slice(), |r| Ok(AddressBook { url: r.get(0)?, name: r.get(1)?, read_only: r.get::<_, i32>(2)? != 0 }))
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .collect();
+    Ok(books)
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -7326,7 +7356,7 @@ pub fn query_contacts(conn: &Connection, view: &login::View) -> Vec<FullContact>
                 c.job_title, c.department, c.organization, c.address, c.birthday, c.notes,
                 c.is_favorite, c.photo_url,
                 COALESCE(cs.read_only, 0),
-                c.first_name, c.last_name, c.middle_name, c.prefix, c.suffix, c.rev
+                c.first_name, c.last_name, c.middle_name, c.prefix, c.suffix, c.rev, COALESCE(rs.collection_url, '')
          FROM contacts c
          LEFT JOIN carddav_resource_state rs ON rs.contact_id = c.id AND rs.account_id = c.account_id
          LEFT JOIN carddav_collection_state cs ON cs.collection_url = rs.collection_url AND cs.account_id = c.account_id
@@ -7359,6 +7389,7 @@ pub fn query_contacts(conn: &Connection, view: &login::View) -> Vec<FullContact>
         prefix: Option<String>,
         suffix: Option<String>,
         rev: Option<String>,
+        book: String,
     }
 
     let rows: Vec<Row> = stmt.query_map(view.collection_params().as_slice(), |row| {
@@ -7385,6 +7416,7 @@ pub fn query_contacts(conn: &Connection, view: &login::View) -> Vec<FullContact>
             prefix: row.get::<_, Option<String>>(19).ok().flatten().filter(|s| !s.is_empty()),
             suffix: row.get::<_, Option<String>>(20).ok().flatten().filter(|s| !s.is_empty()),
             rev: row.get::<_, Option<String>>(21).ok().flatten(),
+            book: row.get(22)?,
         })
     }).ok()
     .into_iter()
@@ -7422,6 +7454,7 @@ pub fn query_contacts(conn: &Connection, view: &login::View) -> Vec<FullContact>
             photo_url: r.photo_url,
             rev: r.rev,
             is_read_only: r.is_read_only,
+            book: r.book,
         });
     }
     out
@@ -8217,6 +8250,7 @@ pub fn run() {
             list_dav_users,
             search_recipients,
             get_contact_lists,
+            list_address_books,
             save_contact_list,
             delete_contact_list,
             toggle_contact_favorite,
