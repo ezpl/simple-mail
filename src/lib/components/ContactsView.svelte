@@ -43,9 +43,23 @@
     /** Address books per account; each can be switched off. */
     bookGroups?: BookGroup[];
     onToggleBook?: (accountId: string, url: string) => void;
+    /** The account holding a contact. */
+    contactAccount?: (contactId: string) => string | undefined;
+    /** Saves the form into the chosen account and address book; a saved contact whose book changed moves there. */
+    onSaveContactTo?: (contact: FullContact, accountId: string, book: string) => void;
+    /** A copy of a saved contact, as the form shows it, in the chosen address book. */
+    onCopyContact?: (contact: FullContact, accountId: string, book: string) => void;
   }
 
-  let { contacts, onSaveContact, onDeleteContact, onEmailContact, requestNewContact, requestNewContactList, requestEditContact, requestDeleteContact, onResetContactTriggers, onSelectedContactChange, contactLists = [], onSaveContactList, onDeleteContactList, onListModeChange, onToggleFavorite, onMeetContact, onCallContact, onFocusPaneChange, requestFocusPane = null, searchQuery = '', selectedContactId: selectedContactIdProp = '', onSelectedContactIdChange, selectedListId: selectedListIdProp = '', onSelectedListIdChange, filteredContactsList = $bindable([]), mutedAddresses, onToggleMute, bookGroups = [], onToggleBook }: Props = $props();
+  let { contacts, onSaveContact, onDeleteContact, onEmailContact, requestNewContact, requestNewContactList, requestEditContact, requestDeleteContact, onResetContactTriggers, onSelectedContactChange, contactLists = [], onSaveContactList, onDeleteContactList, onListModeChange, onToggleFavorite, onMeetContact, onCallContact, onFocusPaneChange, requestFocusPane = null, searchQuery = '', selectedContactId: selectedContactIdProp = '', onSelectedContactIdChange, selectedListId: selectedListIdProp = '', onSelectedListIdChange, filteredContactsList = $bindable([]), mutedAddresses, onToggleMute, bookGroups = [], onToggleBook, contactAccount, onSaveContactTo, onCopyContact }: Props = $props();
+
+  // The address book chosen in the form, as "account|book URL"; '' after the bar keeps it on this computer.
+  let ctBookKey = $state('');
+  const bookOptions = $derived(bookGroups.flatMap((g) => g.books.map((b) => ({
+    value: `${g.accountId}|${b.url}`,
+    label: bookGroups.length > 1 && g.group ? `${b.name} (${g.group.label})` : b.name,
+  }))));
+  const ctTarget = () => ({ accountId: ctBookKey.slice(0, ctBookKey.indexOf('|')), book: ctBookKey.slice(ctBookKey.indexOf('|') + 1) });
 
   let selectedCategory = $state<'all' | 'lists'>('all');
   let selectedContactId = $state<string>(untrack(() => selectedContactIdProp));
@@ -322,11 +336,13 @@
     ctEmails = [{ email: '', label: 'work', isDefault: true }];
     ctPhones = [];
     ctAddresses = [];
+    ctBookKey = bookOptions[0]?.value ?? '';
     showContactModal = true;
   }
 
   function openEditContact(contact: FullContact) {
     editingContactId = contact.id;
+    ctBookKey = `${contactAccount?.(contact.id) ?? ''}|${contact.book ?? ''}`;
     ctFirstName = contact.firstName ?? '';
     ctLastName = contact.lastName ?? '';
     ctMiddleName = contact.middleName ?? '';
@@ -416,7 +432,7 @@
     );
   }
 
-  function saveContact() {
+  function saveContact(copy = false) {
     const fullName = buildFullName();
     const cleanedEmails = ctEmails
       .map(e => ({ email: e.email.trim(), label: e.label || 'work', isDefault: false }))
@@ -471,8 +487,11 @@
       isFavorite: ctIsFavorite,
       photoUrl: ctPhotoUrl || undefined,
     };
-    onSaveContact?.(ct);
-    selectedContactId = ct.id;
+    const target = ctTarget();
+    if (copy) onCopyContact?.(ct, target.accountId, target.book);
+    else if (onSaveContactTo && target.accountId) onSaveContactTo(ct, target.accountId, target.book);
+    else onSaveContact?.(ct);
+    if (!copy) selectedContactId = ct.id;
     showContactModal = false;
   }
 
@@ -1308,15 +1327,25 @@
           {/each}
         </div>
 
+        {#if bookOptions.length > 1}
+          <div class="ct-field">
+            <label class="ct-label" for="ct-book">{t('contacts.addressBook')}</label>
+            <Select id="ct-book" bind:value={ctBookKey} options={bookOptions} />
+          </div>
+        {/if}
+
         <div class="ct-field">
           <label class="ct-label" for="ct-notes">{t('contacts.notesLabel')}</label>
           <textarea autocomplete="off" id="ct-notes" class="ct-input ct-textarea" bind:value={ctNotes} placeholder={t('contacts.notes')} rows="3"></textarea>
         </div>
       </div>
       <div class="ct-modal-footer">
+        {#if editingContactId && onCopyContact}
+          <button class="btn btn-secondary" data-tooltip={t('contacts.duplicateHint')} onclick={() => saveContact(true)} disabled={!ctCanSave}>{t('contacts.duplicate')}</button>
+        {/if}
         <div class="ct-footer-spacer"></div>
         <button class="btn btn-secondary" onclick={closeContactModal}>{t('common.cancel')}</button>
-        <button class="btn btn-primary" onclick={saveContact} disabled={!ctCanSave}>{t('common.save')}</button>
+        <button class="btn btn-primary" onclick={() => saveContact()} disabled={!ctCanSave}>{t('common.save')}</button>
       </div>
     </div>
   </div>

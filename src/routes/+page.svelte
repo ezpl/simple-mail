@@ -124,6 +124,8 @@
   import {
     fireSaveContactEntry,
     fireDeleteContactEntry,
+    saveContactEntry,
+    deleteContactEntry,
     fireSaveContactList,
     fireDeleteContactList,
     subscribeContactUpserted,
@@ -4378,8 +4380,34 @@
   }
 
   // Contact handlers — network-bearing (CardDAV), no optimistic update.
-  function handleSaveContact(contact: FullContact, localOnly = false) {
-    const acct = accounts.find((a) => a.id === contactOwner(contact.id));
+  /** The form's save: a new contact goes to the chosen address book, a saved one whose book changed moves there. */
+  function saveContactTo(contact: FullContact, accountId: string, book: string) {
+    const owner = accounts.find((a) => a.contacts.some((c) => c.id === contact.id));
+    const stored = owner?.contacts.find((c) => c.id === contact.id);
+    if (!owner || !stored) { handleSaveContact(contact, book === '', accountId, book); return; }
+    if (owner.id === accountId && (stored.book ?? '') === book) { handleSaveContact(contact); return; }
+    void copyContact(contact, accountId, book, true);
+  }
+
+  /** Stores the contact as a new one in the chosen address book; a move removes the original only once the copy is stored. */
+  async function copyContact(contact: FullContact, accountId: string, book: string, move: boolean) {
+    const owner = contactOwner(contact.id);
+    try {
+      await saveContactEntry(accountId, { ...contact, id: crypto.randomUUID() }, { localOnly: book === '', bookUrl: book, copyFrom: contact.id });
+    } catch (err) {
+      showToast(t('toast.contactCopyFailed', { error: String(err) }));
+      return;
+    }
+    try {
+      if (move) await deleteContactEntry(owner, contact.id);
+      showToast(t(move ? 'toast.contactMoved' : 'toast.contactDuplicated'));
+    } catch (err) {
+      showToast(t('toast.contactOriginalKept', { error: String(err) }));
+    }
+  }
+
+  function handleSaveContact(contact: FullContact, localOnly = false, accountId?: string, book?: string) {
+    const acct = accounts.find((a) => a.id === (accountId ?? contactOwner(contact.id)));
     if (!acct) return;
 
     const existing = acct.contacts.findIndex((c) => c.id === contact.id);
@@ -4403,7 +4431,7 @@
       ? { ...e, from: { ...e.from, photoUrl: contact.photoUrl } } : e));
 
     // Without an address book the backend keeps the contact locally.
-    fireSaveContactEntry(acct.id, contact, localOnly);
+    fireSaveContactEntry(acct.id, contact, localOnly, book);
   }
 
   /** Sends an emoji reaction; the Sent copy shows it once the account reloads. */
@@ -4851,6 +4879,9 @@
             {mutedAddresses}
             onToggleMute={toggleMuteAddress}
             onSaveContact={handleSaveContact}
+            contactAccount={contactOwner}
+            onSaveContactTo={saveContactTo}
+            onCopyContact={(contact, accountId, book) => void copyContact(contact, accountId, book, false)}
             onDeleteContact={handleDeleteContact}
             onEmailContact={handleEmailContact}
             requestNewContact={newContactTrigger}

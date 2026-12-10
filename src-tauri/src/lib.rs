@@ -6223,7 +6223,12 @@ async fn save_contact_entry(
     is_favorite: bool,
     photo_url: Option<String>,
     local_only: Option<bool>,
+    // The address book for a new contact; absent takes the first one, '' keeps it on this computer.
+    book_url: Option<String>,
+    // A contact this one copies: properties the app does not edit come from it.
+    copy_from: Option<String>,
 ) -> Result<String, String> {
+    let local_only = Some(local_only.unwrap_or(false) || book_url.as_deref() == Some(""));
     let seq = state.next_seq();
     let event_account_id = account_id.clone();
     let event_requested_id = contact_id.clone();
@@ -6276,8 +6281,16 @@ async fn save_contact_entry(
     };
     let uid = if uid.is_empty() { contact_id.clone() } else { uid };
 
-    // For new contacts, pick the first address book
-    let book_url = if let Some(dav_settings) = dav_settings.as_ref().filter(|_| existing.is_none()) {
+    // For new contacts, the chosen address book of this login, else the first one
+    let chosen_book = book_url.filter(|u| !u.is_empty()).filter(|u| {
+        state.db.lock().is_ok_and(|conn| conn.query_row(
+            "SELECT 1 FROM carddav_collection_state WHERE account_id = ?1 AND collection_url = ?2",
+            rusqlite::params![account_id, u], |_| Ok(()),
+        ).is_ok())
+    });
+    let book_url = if let (Some(book), None) = (&chosen_book, &existing) {
+        book.clone()
+    } else if let Some(dav_settings) = dav_settings.as_ref().filter(|_| existing.is_none()) {
         let normalized = normalize_url(&dav_settings.url);
         let (_home, books) = carddav_client::discover_address_books(
             &normalized, &dav_settings.username, &dav_settings.password,
@@ -6333,7 +6346,7 @@ async fn save_contact_entry(
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         conn.query_row(
             "SELECT extra_props FROM contacts WHERE id = ?1",
-            rusqlite::params![contact_id],
+            rusqlite::params![copy_from.as_deref().unwrap_or(&contact_id)],
             |row| row.get::<_, Option<String>>(0),
         )
         .ok()
