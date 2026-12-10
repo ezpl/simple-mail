@@ -5081,6 +5081,13 @@
             {/if}
           {/if}
           {#if selectedEmail && !['drafts', 'outbox', 'sent'].includes(selectedEmail.folder)}
+            <!-- The same toggle as the command bar: Not junk only when every target is in Junk. -->
+            {@const allJunk = getActionTargets('single').every((e) => e.folder === 'junk')}
+            <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = false)} onclick={() => { rowMenu = null; handleJunkSelectedEmail(); }}>
+              <span>{allJunk ? t('commandBar.notJunk') : t('commandBar.junk')}</span><span class="row-menu-shortcut">Ctrl+J</span>
+            </button>
+          {/if}
+          {#if selectedEmail && !['drafts', 'outbox', 'sent'].includes(selectedEmail.folder)}
             {@const target = selectedEmail}
             <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = false)}
               onclick={() => { rowMenu = null; openCreateRule({ accountId: ownerOf(target.id) || activeAccountId, fromContains: target.from.email, action: 'move' }); }}>
