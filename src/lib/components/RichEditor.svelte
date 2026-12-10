@@ -106,14 +106,30 @@
     return () => ro.disconnect();
   });
 
-  /** Detect (unless chosen by hand) and colour a code block. With the caret inside, only the label follows. */
+  /** The code and language each block was last coloured for, so an unchanged block is left alone. */
+  const colouredFor = new WeakMap<HTMLElement, string>();
+
+  /** Detect (unless chosen by hand) and colour a code block. With the caret inside, only the label follows.
+   *  The colouring goes through the editing commands as one step, so Ctrl+Z brings the code back. */
   async function colourBlock(pre: HTMLElement, force = false) {
     const code = htmlToPlainText(pre.innerHTML);
     const lang = pre.dataset.langSet ? (pre.dataset.lang || PLAIN) : await detectLanguage(code);
-    const coloured = await highlightCode(code, lang);
+    const coloured = (await highlightCode(code, lang)).replace(/\n/g, '<br>');
     if (!editorEl?.contains(pre)) return;
     pre.dataset.lang = lang;
-    if (force || closestIn(caretRange()?.startContainer, 'pre') !== pre) pre.innerHTML = coloured || '<br>';
+    const key = `${lang}\n${code}`;
+    if (colouredFor.get(pre) !== key && (force || closestIn(caretRange()?.startContainer, 'pre') !== pre)) {
+      const sel = window.getSelection();
+      const back = sel?.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+      editorEl.focus();
+      const r = document.createRange();
+      r.selectNodeContents(pre);
+      sel?.removeAllRanges();
+      sel?.addRange(r);
+      document.execCommand('insertHTML', false, coloured || '<br>');
+      if (back) { sel?.removeAllRanges(); sel?.addRange(back); }
+      colouredFor.set(pre, key);
+    }
     sync();
   }
 
