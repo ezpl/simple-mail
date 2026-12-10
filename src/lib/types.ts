@@ -226,6 +226,9 @@ export interface MailServerSettings {
   smtpPassword: string;
   smtpSecurity: 'ssl' | 'tls' | 'none';
   syncIntervalMinutes: number;
+  inboxPush: boolean;
+  /** The server advertised IDLE at the last sync; set by the backend alone. */
+  idleSupported?: boolean;
 }
 
 export interface CalDavSettings {

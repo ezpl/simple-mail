@@ -154,6 +154,8 @@ pub fn init_sync_tables(conn: &Connection) -> Result<()> {
     conn.execute("ALTER TABLE mail_server_settings ADD COLUMN folder_roles TEXT NOT NULL DEFAULT '{}'", []).ok();
     // The server mailbox a local folder's sync position and UID map belong to.
     conn.execute("ALTER TABLE imap_folder_state ADD COLUMN mailbox TEXT NOT NULL DEFAULT ''", []).ok();
+    conn.execute("ALTER TABLE mail_server_settings ADD COLUMN inbox_push INTEGER NOT NULL DEFAULT 1", []).ok();
+    conn.execute("ALTER TABLE mail_server_settings ADD COLUMN idle_supported INTEGER NOT NULL DEFAULT 0", []).ok();
     Ok(())
 }
 
@@ -179,9 +181,16 @@ pub struct MailServerSettings {
     /// A role left out is found automatically. Written only by `save_folder_roles`.
     #[serde(default)]
     pub folder_roles: std::collections::BTreeMap<String, String>,
+    /// Watch the Inbox over IMAP IDLE when the server supports it.
+    #[serde(default = "default_inbox_push")]
+    pub inbox_push: bool,
+    /// The server advertised IDLE at the last sync. Written only by `save_idle_supported`.
+    #[serde(default)]
+    pub idle_supported: bool,
 }
 
 fn default_sync_interval() -> i32 { 5 }
+fn default_inbox_push() -> bool { true }
 
 pub fn save_mail_settings(conn: &Connection, account_id: &crate::login::LoginId, s: &MailServerSettings) -> Result<()> {
     let enc_incoming = crypto::encrypt_password(&s.incoming_password)
@@ -191,16 +200,21 @@ pub fn save_mail_settings(conn: &Connection, account_id: &crate::login::LoginId,
     conn.execute(
         "INSERT INTO mail_server_settings
          (account_id, protocol, incoming_server, incoming_port, incoming_username, incoming_password, incoming_security,
-          smtp_server, smtp_port, smtp_username, smtp_password, smtp_security, sync_interval_minutes)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+          smtp_server, smtp_port, smtp_username, smtp_password, smtp_security, sync_interval_minutes, inbox_push)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
          ON CONFLICT(account_id) DO UPDATE SET protocol = ?2, incoming_server = ?3, incoming_port = ?4,
            incoming_username = ?5, incoming_password = ?6, incoming_security = ?7, smtp_server = ?8, smtp_port = ?9,
-           smtp_username = ?10, smtp_password = ?11, smtp_security = ?12, sync_interval_minutes = ?13",
+           smtp_username = ?10, smtp_password = ?11, smtp_security = ?12, sync_interval_minutes = ?13, inbox_push = ?14",
         params![account_id, s.protocol, s.incoming_server, s.incoming_port,
                 s.incoming_username, enc_incoming, s.incoming_security,
                 s.smtp_server, s.smtp_port, s.smtp_username, enc_smtp, s.smtp_security,
-                s.sync_interval_minutes],
+                s.sync_interval_minutes, s.inbox_push],
     )?;
+    Ok(())
+}
+
+pub fn save_idle_supported(conn: &Connection, account_id: &crate::login::LoginId, supported: bool) -> Result<()> {
+    conn.execute("UPDATE mail_server_settings SET idle_supported = ?2 WHERE account_id = ?1", params![account_id, supported])?;
     Ok(())
 }
 
@@ -213,7 +227,8 @@ pub fn save_folder_roles(conn: &Connection, account_id: &crate::login::LoginId, 
 pub fn load_mail_settings(conn: &Connection, account_id: &crate::login::LoginId) -> Result<Option<MailServerSettings>> {
     let mut stmt = conn.prepare(
         "SELECT protocol, incoming_server, incoming_port, incoming_username, incoming_password, incoming_security,
-                smtp_server, smtp_port, smtp_username, smtp_password, smtp_security, sync_interval_minutes, folder_roles
+                smtp_server, smtp_port, smtp_username, smtp_password, smtp_security, sync_interval_minutes, folder_roles,
+                inbox_push, idle_supported
          FROM mail_server_settings WHERE account_id = ?1"
     )?;
     let mut rows = stmt.query(params![account_id])?;
@@ -234,6 +249,8 @@ pub fn load_mail_settings(conn: &Connection, account_id: &crate::login::LoginId)
             smtp_security: row.get(10)?,
             sync_interval_minutes: row.get::<_, i32>(11).unwrap_or(5),
             folder_roles: serde_json::from_str(&row.get::<_, String>(12)?).unwrap_or_default(),
+            inbox_push: row.get(13)?,
+            idle_supported: row.get(14)?,
         }))
     } else {
         Ok(None)

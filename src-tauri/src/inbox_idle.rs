@@ -6,6 +6,8 @@
 //!
 //! - One watcher per login, held in `AppState::inbox_watchers`; asking again is
 //!   a no-op while one runs.
+//! - Runs only while the login's inbox push setting is on and its server
+//!   advertises IDLE; asking while either is off stops a running watcher.
 //! - A dropped connection reconnects after a pause that doubles from 30 s to
 //!   5 min and resets once a connection holds.
 //! - The watcher ends when the login has no mail settings any more (account
@@ -31,15 +33,24 @@ const SYNC_WAIT_LIMIT: Duration = Duration::from_secs(120);
 
 pub const INBOX_CHANGED: &str = "mail:inbox-changed";
 
-/// Start watching the Inbox of `account_id`'s login, unless a watcher runs.
+/// Bring the watcher of `account_id`'s login in line with its settings: one runs
+/// while inbox push is on and the server supports IDLE, none otherwise.
 pub fn watch(app: &AppHandle, account_id: &str) -> Result<(), String> {
     let state = app.state::<crate::AppState>();
-    let login_id = {
+    let (login_id, wanted) = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-        login::resolve(&conn, account_id).map_err(|e| e.to_string())?.as_str().to_string()
+        let login = login::resolve(&conn, account_id).map_err(|e| e.to_string())?;
+        let wanted = sync_state::load_mail_settings(&conn, &login)
+            .map_err(|e| e.to_string())?
+            .is_some_and(|s| s.inbox_push && s.idle_supported);
+        (login.as_str().to_string(), wanted)
     };
     let cancel = {
         let mut watchers = state.inbox_watchers.lock().map_err(|e| e.to_string())?;
+        if !wanted {
+            if let Some(token) = watchers.remove(&login_id) { token.cancel(); }
+            return Ok(());
+        }
         if watchers.get(&login_id).is_some_and(|t| !t.is_cancelled()) {
             return Ok(());
         }

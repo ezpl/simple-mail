@@ -268,6 +268,7 @@
     cardDavPassword: '',
     signature: '',
     syncIntervalMinutes: 5,
+    inboxPush: true,
     avatarUrl: '',
   });
 
@@ -599,6 +600,8 @@
   }
 
   let selectedAccount = $derived(accounts.find(a => a.id === selectedAccountId) ?? null);
+  // Unknown until the account's first sync reads the server's capabilities.
+  let idleSupported = $derived(!showAddForm && !!selectedAccount?.serverSettings?.idleSupported);
 
   function selectAccount(account: Account) {
     selectedAccountId = account.id;
@@ -646,6 +649,7 @@
       smtpPassword: ss?.smtpPassword ?? '',
       smtpSecurity: ss?.smtpSecurity ?? 'tls',
       syncIntervalMinutes: ss?.syncIntervalMinutes ?? 5,
+      inboxPush: ss?.inboxPush ?? true,
       calDavUrl: account?.calDavSettings?.url ?? '',
       calDavUsername: account?.calDavSettings?.username ?? '',
       calDavPassword: account?.calDavSettings?.password ?? '',
@@ -724,6 +728,7 @@
       smtpPassword: accountForm.smtpPassword,
       smtpSecurity: accountForm.smtpSecurity,
       syncIntervalMinutes: accountForm.syncIntervalMinutes,
+      inboxPush: accountForm.inboxPush,
     };
     // A server switched off is stored empty, so its old settings stop syncing.
     const cleared = () => ({ url: '', username: '', password: '' });
@@ -755,7 +760,7 @@
     // signature does not wait on the network.
     const saved = existing?.serverSettings;
     const serverChanged = !saved || (Object.keys(serverSettings) as (keyof MailServerSettings)[])
-      .some((k) => k !== 'syncIntervalMinutes' && saved[k] !== serverSettings[k]);
+      .some((k) => k !== 'syncIntervalMinutes' && k !== 'inboxPush' && saved[k] !== serverSettings[k]);
     if (serverChanged) {
       checkingServers = true;
       try {
@@ -2965,6 +2970,72 @@
             </div>
           </section>
 
+          {#if folderChoices && selectedAccount && accountForm.protocol === 'imap'}
+            {@const accountId = selectedAccount.id}
+            <section class="settings-section">
+              <h4 class="section-title">{t('settings.standardFolders')}</h4>
+              <div class="detail-form">
+                {#each STANDARD_ROLES as role (role)}
+                  <label class="form-row">
+                    <span class="form-label">{t(`folders.${role}`)}</span>
+                    <div class="form-select">
+                      <Select
+                        value={chosenFolder(role)}
+                        options={standardFolderOptions(role)}
+                        ariaLabel={t(`folders.${role}`)}
+                        onchange={(v) => chooseStandardFolder(accountId, role, v)}
+                      />
+                    </div>
+                  </label>
+                {/each}
+              </div>
+            </section>
+          {/if}
+
+          <!-- Offline download toggle (per-account; requires app-wide storage quota) -->
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.offlineDownload')}</h4>
+            <p class="dav-description">{t('settings.offlineDownloadDesc')}</p>
+            {#if !selectedAccount}<p class="dav-description">{t('settings.afterSaveNote')}</p>{/if}
+            <div class="detail-form">
+              <div class="form-row toggle-row">
+                <button
+                  type="button"
+                  class="toggle-switch"
+                  class:on={offlineDownloadEnabled}
+                  disabled={offlineDownloadDisabled || !selectedAccount}
+                  aria-pressed={offlineDownloadEnabled}
+                  aria-label={t('settings.offlineDownload')}
+                  onclick={() => selectedAccountId && toggleOfflineDownload(selectedAccountId, !offlineDownloadEnabled)}
+                >
+                  <span class="toggle-knob"></span>
+                </button>
+                <span class="form-label toggle-label">{t('settings.offlineDownload')}</span>
+              </div>
+              {#if !storageInfo || storageInfo.quotaBytes == null}
+                <div class="autodiscover-note">{t('settings.offlineDownloadRequiresQuota')}</div>
+              {/if}
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.synchronisation')}</h4>
+            <div class="detail-form">
+              {#if idleSupported}
+                <label class="form-row toggle-row">
+                  <input type="checkbox" bind:checked={accountForm.inboxPush} />
+                  <span class="form-label toggle-label">{t('settings.activateInboxPush')}</span>
+                </label>
+              {/if}
+              <label class="form-row">
+                <span class="form-label">{t(idleSupported && accountForm.inboxPush ? 'settings.syncIntervalOtherFolders' : 'settings.syncInterval')}</span>
+                <div class="form-select">
+                  <Select bind:value={accountForm.syncIntervalMinutes} options={syncIntervalOptions} />
+                </div>
+              </label>
+            </div>
+          </section>
+
           <!-- Incoming Mail Server -->
           <section class="settings-section">
             <h4 class="section-title">{t('settings.incomingMailServer')}</h4>
@@ -3062,60 +3133,6 @@
                     <div class="autodiscover-note error" role="alert">{googleError}</div>
                   {/if}
                 {/if}
-              {/if}
-              <label class="form-row">
-                <span class="form-label">{t('settings.syncInterval')}</span>
-                <div class="form-select">
-                  <Select bind:value={accountForm.syncIntervalMinutes} options={syncIntervalOptions} />
-                </div>
-              </label>
-            </div>
-          </section>
-
-          {#if folderChoices && selectedAccount && accountForm.protocol === 'imap'}
-            {@const accountId = selectedAccount.id}
-            <section class="settings-section">
-              <h4 class="section-title">{t('settings.standardFolders')}</h4>
-              <div class="detail-form">
-                {#each STANDARD_ROLES as role (role)}
-                  <label class="form-row">
-                    <span class="form-label">{t(`folders.${role}`)}</span>
-                    <div class="form-select">
-                      <Select
-                        value={chosenFolder(role)}
-                        options={standardFolderOptions(role)}
-                        ariaLabel={t(`folders.${role}`)}
-                        onchange={(v) => chooseStandardFolder(accountId, role, v)}
-                      />
-                    </div>
-                  </label>
-                {/each}
-              </div>
-            </section>
-          {/if}
-
-          <!-- Offline download toggle (per-account; requires app-wide storage quota) -->
-          <section class="settings-section">
-            <h4 class="section-title">{t('settings.offlineDownload')}</h4>
-            <p class="dav-description">{t('settings.offlineDownloadDesc')}</p>
-            {#if !selectedAccount}<p class="dav-description">{t('settings.afterSaveNote')}</p>{/if}
-            <div class="detail-form">
-              <div class="form-row toggle-row">
-                <button
-                  type="button"
-                  class="toggle-switch"
-                  class:on={offlineDownloadEnabled}
-                  disabled={offlineDownloadDisabled || !selectedAccount}
-                  aria-pressed={offlineDownloadEnabled}
-                  aria-label={t('settings.offlineDownload')}
-                  onclick={() => selectedAccountId && toggleOfflineDownload(selectedAccountId, !offlineDownloadEnabled)}
-                >
-                  <span class="toggle-knob"></span>
-                </button>
-                <span class="form-label toggle-label">{t('settings.offlineDownload')}</span>
-              </div>
-              {#if !storageInfo || storageInfo.quotaBytes == null}
-                <div class="autodiscover-note">{t('settings.offlineDownloadRequiresQuota')}</div>
               {/if}
             </div>
           </section>

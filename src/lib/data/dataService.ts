@@ -213,6 +213,9 @@ export interface MailServerSettings {
   smtpPassword: string;
   smtpSecurity: 'ssl' | 'tls' | 'none';
   syncIntervalMinutes: number;
+  inboxPush: boolean;
+  /** The server advertised IDLE at the last sync; set by the backend alone. */
+  idleSupported?: boolean;
 }
 
 export interface DavSettings {
@@ -298,7 +301,7 @@ export async function syncMail(accountId: string, folder?: string): Promise<Mail
   return (await inv('sync_mail', { accountId, folder: folder ?? null })) as MailSyncResult;
 }
 
-/** Keep an IMAP IDLE watch on the account's Inbox; a change arrives as `mail:inbox-changed`. */
+/** Start or stop the IMAP IDLE watch on the account's Inbox by its inbox push setting; a change arrives as `mail:inbox-changed`. */
 export async function watchInbox(accountId: string): Promise<void> {
   if (!isTauri()) return;
   const inv = await getInvoke();

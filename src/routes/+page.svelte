@@ -1766,7 +1766,7 @@
     void handleSyncAccount(accountId, 'inbox');
   }
 
-  // Every configured login keeps an IMAP IDLE watch on its Inbox; the backend runs one per login.
+  // The backend runs one Inbox IDLE watch per login whose inbox push is on and whose server supports it.
   $effect(() => {
     for (const acct of accounts) {
       if (isAccountFullyConfigured(acct)) void watchInbox(acct.id).catch((e) => console.warn('Inbox watch failed:', e));

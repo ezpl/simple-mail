@@ -1715,7 +1715,8 @@ fn save_mail_settings(
     account_id: String,
     settings: sync_state::MailServerSettings,
 ) -> Result<(), String> {
-    {
+    // The stored row carries the IDLE support the form does not send.
+    let settings = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         let login = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
         sync_state::save_mail_settings(&conn, &login, &settings).map_err(|e| e.to_string())?;
@@ -1728,7 +1729,10 @@ fn save_mail_settings(
                 account_id, attached
             );
         }
-    }
+        let login = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
+        sync_state::load_mail_settings(&conn, &login).map_err(|e| e.to_string())?.unwrap_or(settings)
+    };
+    inbox_idle::watch(&app, &account_id)?;
     let seq = state.next_seq();
     events::emit_settings_mail_server_saved(&app, events::SettingsMailServerSavedEvent {
         account_id,
@@ -1984,6 +1988,15 @@ async fn sync_mail(
     let is_gmail = imap_client::detect_gmail(&mut session).await;
     if is_gmail {
         log::info!("sync_mail [{}]: server advertises X-GM-EXT-1; will fetch X-GM-LABELS", account_id);
+    }
+    let idle_supported = imap_client::detect_idle(&mut session).await;
+    if idle_supported != settings.idle_supported {
+        {
+            let conn = state.db.lock().map_err(|e| e.to_string())?;
+            sync_state::save_idle_supported(&conn, &login::LoginId::new_unchecked(&account_id), idle_supported)
+                .map_err(|e| e.to_string())?;
+        }
+        inbox_idle::watch(&app, &event_account_id)?;
     }
 
     let mut total_new = 0usize;
@@ -4151,7 +4164,7 @@ fn reschedule_outbox_message(state: tauri::State<'_, AppState>, id: String, dela
     Ok(())
 }
 
-/// Watch the Inbox of the account's login over IMAP IDLE; a no-op while a watch runs.
+/// Start or stop the IMAP IDLE watch on the Inbox of the account's login, by its inbox push setting.
 #[tauri::command]
 async fn watch_inbox(app: tauri::AppHandle, account_id: String) -> Result<(), String> {
     inbox_idle::watch(&app, &account_id)
