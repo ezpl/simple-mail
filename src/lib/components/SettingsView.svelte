@@ -555,9 +555,10 @@
   let pageNotice = $derived.by((): { kind: 'error' | 'notice' | 'status'; message: string; detail: string } | null => {
     if (checkingServers) return { kind: 'status', message: t('settings.checkingServers'), detail: '' };
     if (accountFormError) return { kind: 'error', message: accountFormError, detail: accountFormDetail };
-    const error = aiSaveError || syncError || storageError || davError || agentError || googleError;
+    // A message from the sync dialogue shows in the dialogue, not behind it.
+    const error = aiSaveError || (syncDialog ? '' : syncError) || storageError || davError || agentError || googleError;
     if (error) return { kind: 'error', message: error, detail: '' };
-    return syncNote ? { kind: 'notice', message: syncNote, detail: '' } : null;
+    return syncNote && !syncDialog ? { kind: 'notice', message: syncNote, detail: '' } : null;
   });
 
   function clearPageNotices() {
@@ -2133,6 +2134,9 @@
     if (pass) await copySyncText(pass);
   }
 
+  // A message left in a closed dialogue does not move into the page banner.
+  $effect(() => { if (!syncDialog) { syncError = ''; syncNote = ''; } });
+
   function openSyncDialog(kind: 'create' | 'join') {
     syncError = '';
     syncNote = '';
@@ -3396,6 +3400,7 @@
             </div>
             {/if}
             {#if syncBusy}<div class="autodiscover-note">{t('settingsSync.working')}</div>{/if}
+            {#if syncError || syncNote}<p class="sync-dialog-message" class:error={!!syncError} role={syncError ? 'alert' : 'status'}>{syncError || syncNote}</p>{/if}
           </div>
           </div>
           {:else}
@@ -5344,6 +5349,8 @@
     padding: 4px 10px;
     font-size: 11px;
   }
+  .sync-dialog-message { margin: 8px 0 0; }
+  .sync-dialog-message.error { color: var(--danger); }
   .sync-profile {
     display: flex;
     flex-direction: column;
