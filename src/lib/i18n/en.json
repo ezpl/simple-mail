@@ -685,7 +685,16 @@
     "listName": "List Name",
     "addMember": "Add Member",
     "hideContacts": "Hide Contacts",
-    "pickFromContacts": "Pick from Contacts"
+    "pickFromContacts": "Pick from Contacts",
+    "addSeveral": "Add several",
+    "addSeveralPlaceholder": "Paste addresses from a To or Cc field",
+    "paste.invalid": "Invalid address",
+    "paste.inList": "Already in the list",
+    "paste.repeated": "Duplicate",
+    "addToList": "Add to list ({count})",
+    "createContactsQuestion": "Also create a contact for each address not in the address book ({count})?",
+    "yes": "Yes",
+    "no": "No"
   },
   "calendar": {
     "previousMonth": "Previous month",

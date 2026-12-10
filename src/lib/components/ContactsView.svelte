@@ -9,6 +9,7 @@
   import { t } from '$lib/i18n/index.svelte';
   import { isLikelyEmail } from '$lib/utils';
   import Select from './Select.svelte';
+  import { parseRecipients } from '$lib/recipientPaste';
 
   interface Props {
     contacts: FullContact[];
@@ -521,7 +522,74 @@
   let clNewEmail = $state('');
   let showContactPicker = $state(false);
 
+  // ── Add several: pasted To or Cc text ──
+  let clPaste = $state('');
+  let clAskContacts = $state(false);
+  // Addresses that become contacts when the list is saved, keyed lowercased.
+  let clNewContacts = $state<Map<string, string>>(new Map());
+
+  const pastePreview = $derived.by(() => {
+    const inList = new Set(clMembers.map((m) => m.email.toLowerCase()));
+    const seen = new Set<string>();
+    return parseRecipients(clPaste).map((r) => {
+      const key = r.address.toLowerCase();
+      const status = !isLikelyEmail(r.address) ? 'invalid'
+        : inList.has(key) ? 'inList'
+        : seen.has(key) ? 'repeated'
+        : 'ok';
+      seen.add(key);
+      return { ...r, status };
+    });
+  });
+  const pasteAccepted = $derived(pastePreview.filter((r) => r.status === 'ok'));
+  const unknownAccepted = $derived(pasteAccepted.filter((r) => !contactByEmail(r.address)));
+
+  function resetPaste() {
+    clPaste = '';
+    clAskContacts = false;
+  }
+
+  function addPasted(createContacts: boolean) {
+    if (createContacts) {
+      clNewContacts = new Map([...clNewContacts, ...unknownAccepted.map((r) => [r.address.toLowerCase(), r.name] as const)]);
+    }
+    clMembers = [...clMembers, ...pasteAccepted.map((r) => ({ name: r.name, email: r.address }))];
+    resetPaste();
+  }
+
+  function confirmPaste() {
+    if (unknownAccepted.length) clAskContacts = true;
+    else addPasted(false);
+  }
+
+  function createContact(name: string, email: string) {
+    // "Last, First" is turned round; otherwise the final word is the last name.
+    const [family, given] = name.split(',').map((p) => p.trim());
+    const fullName = (given ? `${given} ${family}` : name) || email;
+    const words = fullName === email ? [email] : fullName.split(/\s+/);
+    const ct: FullContact = {
+      id: crypto.randomUUID(),
+      name: fullName,
+      firstName: given || (words.length > 1 ? words.slice(0, -1).join(' ') : words[0]),
+      lastName: given ? family : words.length > 1 ? words[words.length - 1] : undefined,
+      email,
+      emails: [{ email, label: 'work', isDefault: true }],
+      phones: [],
+      addresses: [],
+      initials: initialsOf(fullName, email),
+      color: contactColour(email),
+      isFavorite: false,
+    };
+    // The same destination the new-contact form preselects.
+    const book = bookOptions[0]?.value ?? '';
+    const bar = book.indexOf('|');
+    if (onSaveContactTo && bar > 0) onSaveContactTo(ct, book.slice(0, bar), book.slice(bar + 1));
+    else onSaveContact?.(ct);
+  }
+
   function openNewList() {
+    resetPaste();
+    clNewContacts = new Map();
     editingListId = null;
     clName = '';
     clMembers = [];
@@ -531,6 +599,8 @@
   }
 
   function openEditList(list: ContactList) {
+    resetPaste();
+    clNewContacts = new Map();
     editingListId = list.id;
     clName = list.name;
     clMembers = [...list.members];
@@ -572,6 +642,10 @@
       accountId: contactLists.find((l) => l.id === editingListId)?.accountId,
     };
     onSaveContactList?.(list);
+    for (const member of clMembers) {
+      const name = clNewContacts.get(member.email.toLowerCase());
+      if (name !== undefined && !contactByEmail(member.email)) createContact(name, member.email);
+    }
     selectedListId = list.id;
     showListModal = false;
     showContactPicker = false;
@@ -1385,6 +1459,36 @@
             {/each}
           </div>
         </div>
+
+        {#if !editingListId}
+          <div class="ct-field">
+            <label class="ct-label" for="cl-paste">{t('contacts.addSeveral')}</label>
+            <textarea id="cl-paste" class="ct-input cl-paste" rows="3" bind:value={clPaste} oninput={() => (clAskContacts = false)} placeholder={t('contacts.addSeveralPlaceholder')}></textarea>
+            {#if pastePreview.length}
+              <ul class="cl-paste-preview">
+                {#each pastePreview as r}
+                  <li class:skipped={r.status !== 'ok'}>
+                    <span>{r.name ? `${r.name} <${r.address}>` : r.address}</span>
+                    {#if r.status !== 'ok'}
+                      <span class="cl-paste-status">{t(`contacts.paste.${r.status}`)}</span>
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+              {#if clAskContacts}
+                <div class="cl-add-row">
+                  <span class="cl-paste-question">{t('contacts.createContactsQuestion', { count: unknownAccepted.length })}</span>
+                  <button class="btn btn-secondary cl-add-btn" onclick={() => addPasted(true)}>{t('contacts.yes')}</button>
+                  <button class="btn btn-secondary cl-add-btn" onclick={() => addPasted(false)}>{t('contacts.no')}</button>
+                </div>
+              {:else}
+                <div>
+                  <button class="btn btn-secondary cl-add-btn" onclick={confirmPaste} disabled={!pasteAccepted.length}>{t('contacts.addToList', { count: pasteAccepted.length })}</button>
+                </div>
+              {/if}
+            {/if}
+          </div>
+        {/if}
 
         <div class="ct-field">
           <div class="ct-label">{t('contacts.addMember')}</div>
@@ -2604,6 +2708,43 @@
   .cl-add-btn {
     flex-shrink: 0;
     white-space: nowrap;
+  }
+
+  .cl-paste {
+    resize: vertical;
+    font-family: inherit;
+  }
+
+  .cl-paste-preview {
+    max-height: 140px;
+    overflow-y: auto;
+    list-style: none;
+    margin: 0;
+    padding: 4px 8px;
+    font-size: 12px;
+    color: var(--text-primary);
+  }
+
+  .cl-paste-preview li {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    overflow-wrap: anywhere;
+  }
+
+  .cl-paste-preview li.skipped {
+    color: var(--text-tertiary);
+  }
+
+  .cl-paste-status {
+    flex-shrink: 0;
+    color: var(--danger, #d13438);
+  }
+
+  .cl-paste-question {
+    flex: 1;
+    font-size: 12px;
+    color: var(--text-primary);
   }
 
   .cl-pick-contacts-btn {
