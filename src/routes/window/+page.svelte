@@ -11,7 +11,8 @@
   import FolderModal from '$lib/components/FolderModal.svelte';
   import type { ComposeDraft, ComposeMode, Contact, Email } from '$lib/types';
   import { attachmentContent, copyAttachment, deleteEmails, deleteOutboxMessage, rescheduleOutboxMessage, fetchEmailBody, flushOutbox, loadAccentColor, loadLocale, loadTheme, openAttachment, queueDelayedEmail, saveAttachment } from '$lib/data/dataService';
-  import { sendDelay, loadSendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
+  import SendCountdownLine from '$lib/components/SendCountdownLine.svelte';
+  import { sendDelay, loadSendDelay, setSendDelay, escCancelsSend, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
   import { loadBlockedTypes } from '$lib/blockedTypes.svelte';
   import { fireDeleteEmail, fireSendEmail } from '$lib/stores/mailStore.svelte';
   import { applyAccent } from '$lib/theme';
@@ -106,7 +107,7 @@
   }
 
   // Delayed send, as in the main window: the message waits in the Outbox while a bar counts down.
-  let delayedSend = $state<{ id: string; remaining: number; mode: ComposeMode; replyTo: Email | null; draft: ComposeDraft | null } | null>(null);
+  let delayedSend = $state<{ id: string; remaining: number; total: number; mode: ComposeMode; replyTo: Email | null; draft: ComposeDraft | null } | null>(null);
   let delayedTimer: ReturnType<typeof setInterval> | null = null;
 
   function stopDelayedTimer() {
@@ -120,7 +121,7 @@
     let id: string;
     try { id = await queueDelayedEmail(accountId, outbound, delay); }
     catch { fireSendEmail(accountId, outbound); win.close(); return; }
-    delayedSend = { id, remaining: delay, ...restore };
+    delayedSend = { id, remaining: delay, total: delay, ...restore };
     compose = null;
     delayedTimer = setInterval(() => {
       if (!delayedSend) return;
@@ -200,8 +201,12 @@
   }
 </script>
 
-<!-- A second Ctrl+Enter during the countdown sends at once. -->
-<svelte:window onkeydown={(e) => { if (delayedSend && !compose && (e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); void sendDelayedNow(); } }} />
+<!-- During the countdown a second Ctrl+Enter sends at once and Esc cancels. -->
+<svelte:window onkeydown={(e) => {
+  if (!delayedSend || compose) return;
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); void sendDelayedNow(); }
+  else if (escCancelsSend(e)) { e.preventDefault(); void cancelDelayedSend(); }
+}} />
 
 <div class="mail-window">
   {#if compose}
@@ -218,7 +223,8 @@
       onSaveDraft={handleSaveDraft}
     />
   {:else if delayedSend}
-    <div class="window-actions" role="status">
+    <div class="window-actions countdown" role="status">
+      <SendCountdownLine total={delayedSend.total} remaining={delayedSend.remaining} />
       <span>{t('sendDelay.sending', { seconds: delayedSend.remaining })}</span>
       <button type="button" class="btn" onclick={cancelDelayedSend}>{t('sendDelay.cancel')}</button>
       <button type="button" class="btn" title={t('sendDelay.sendNowShortcut')} onclick={sendDelayedNow}>{t('sendDelay.sendNow')}</button>
@@ -276,6 +282,8 @@
 {/if}
 
 <style>
+  .countdown { position: relative; }
+
   .send-delay-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); z-index: 10000; }
   .send-delay-dialog { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 10001; width: min(420px, calc(100vw - 32px)); background: var(--bg-primary); color: var(--text-primary); border-radius: 8px; padding: 20px; box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3); }
   .send-delay-dialog h3 { margin: 0 0 8px; font-size: 16px; }

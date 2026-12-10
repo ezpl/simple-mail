@@ -15,6 +15,7 @@
   import { isOverChatReply } from '$lib/composeDrop';
   import { formatDate, formatFullDate, formatRegional, formatTime } from '$lib/utils';
   import { learnedSignature, refreshLearnedSignature } from '$lib/learnedSignatures.svelte';
+  import SendCountdownLine from './SendCountdownLine.svelte';
   import { replySubject, type PendingReply, type QuickReplyOptions } from '$lib/replyBody';
   import { getExtension, isCalendarAttachment, shouldForceSaveAs } from '$lib/utils/attachments';
   import AttachmentPreview from './AttachmentPreview.svelte';
@@ -1244,6 +1245,9 @@
       {#snippet pendingBubbles()}
         {#each shownPending as p (p.id)}
           <article class="message-card sent" class:pending={!p.sent} aria-busy={!p.sent}>
+            {#if p.remaining !== null && p.total}
+              {#key p.total}<SendCountdownLine total={p.total} remaining={p.remaining} />{/key}
+            {/if}
             <div class="card-head">
               <span class="card-who"><span class="bubble-direction">{t('readingPane.directionSent')}</span></span>
               {#if p.remaining !== null}
@@ -1824,6 +1828,7 @@
   }
 
   .message-card.pending {
+    position: relative;
     border-style: dashed;
     border-color: var(--accent);
   }

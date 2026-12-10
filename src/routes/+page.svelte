@@ -200,7 +200,8 @@
   import { groupThreads } from '$lib/threading';
   import { initialsOf } from '$lib/initials';
   import { mailView, loadMailView, setConversationOrder, setConversationView, FLAT_FOLDERS } from '$lib/mailView.svelte';
-  import { sendDelay, loadSendDelay, setSendDelay, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
+  import SendCountdownLine from '$lib/components/SendCountdownLine.svelte';
+  import { sendDelay, loadSendDelay, setSendDelay, escCancelsSend, SEND_DELAY_CHOICES } from '$lib/sendDelay.svelte';
   import { shownSince, loadShownSince, sinceDate } from '$lib/shownSince.svelte';
   import { loadUpdateSettings, installUpdateChecks } from '$lib/updates.svelte';
   import { loadBlockedTypes } from '$lib/blockedTypes.svelte';
@@ -782,6 +783,9 @@
 
       // ── Ctrl+, (Cmd+, on macOS): open Settings from anywhere, compose included ──
       if (mod && e.key === ',') { e.preventDefault(); showSettings = true; return; }
+
+      // ── Escape during a send countdown cancels that send, and nothing else ──
+      if (delayedSend && escCancelsSend(e)) { e.preventDefault(); e.stopPropagation(); void cancelDelayedSend(); return; }
 
       // ── Compose-pane shortcuts (when composing) ──
       // Ctrl+S, Ctrl+Shift+S, Escape are handled by ComposePane's own keydown handler
@@ -1584,14 +1588,14 @@
   }
 
   // ── Delayed send: the message waits in the Outbox while a toast counts down ──
-  type DelayedSend = { id: string; accountId: string; remaining: number; pendingId?: string; restore: { draft: ComposeDraft; mode: ComposeMode | null; replyTo: Email | null; quick?: { pendingId: string; text: string; options: QuickReplyOptions } } | null };
+  type DelayedSend = { id: string; accountId: string; remaining: number; total: number; pendingId?: string; restore: { draft: ComposeDraft; mode: ComposeMode | null; replyTo: Email | null; quick?: { pendingId: string; text: string; options: QuickReplyOptions } } | null };
   let delayedSend = $state<DelayedSend | null>(null);
 
   // Replies from the reply box and the composer, shown in their conversation from the moment they are sent off.
   type PendingQuickReply = { id: string; replyToId: string; text: string; html?: string; from: string; createdAt: number; sent: boolean };
   let pendingQuickReplies = $state<PendingQuickReply[]>([]);
   let pendingReplyViews = $derived<PendingReply[]>(pendingQuickReplies.map((p) => ({
-    ...p, remaining: !p.sent && delayedSend?.pendingId === p.id ? delayedSend.remaining : null,
+    ...p, remaining: !p.sent && delayedSend?.pendingId === p.id ? delayedSend.remaining : null, total: delayedSend?.total,
   })));
   const markPendingSent = (id: string | undefined) => {
     if (id) pendingQuickReplies = pendingQuickReplies.map((p) => (p.id === id ? { ...p, sent: true } : p));
@@ -1614,7 +1618,7 @@
     let id: string;
     try { id = await queueDelayedEmail(accountId, outbound, delay); }
     catch { fireSendEmail(accountId, outbound); markPendingSent(pendingId); return; }
-    delayedSend = { id, accountId, remaining: delay, restore, pendingId };
+    delayedSend = { id, accountId, remaining: delay, total: delay, restore, pendingId };
     void refreshOutbox();
     if (delayedTimer) clearInterval(delayedTimer);
     delayedTimer = setInterval(() => {
@@ -1675,7 +1679,7 @@
     const d = delayedSend;
     if (!d) return;
     if (seconds === 0) { void sendDelayedNow(); return; }
-    d.remaining = seconds;
+    d.remaining = d.total = seconds;
     void rescheduleOutboxMessage(d.id, seconds);
   }
 
@@ -5505,6 +5509,7 @@
     <select class="send-toast-delay" aria-label={t('sendDelay.delay')} value={sendDelay.seconds ?? 0} onchange={(e) => changeSendDelay(Number(e.currentTarget.value))}>
       {#each SEND_DELAY_CHOICES as s (s)}<option value={s}>{delayLabel(s)}</option>{/each}
     </select>
+    {#key `${delayedSend.id}:${delayedSend.total}`}<SendCountdownLine total={delayedSend.total} remaining={delayedSend.remaining} />{/key}
   </div>
 {/if}
 

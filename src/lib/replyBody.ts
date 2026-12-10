@@ -93,6 +93,8 @@ export interface PendingReply {
   createdAt: number;
   sent: boolean;
   remaining: number | null;
+  /** The countdown's full length in seconds. */
+  total?: number;
 }
 
 /** What the reply box sends besides its text: to whom, from which account, with which files. */

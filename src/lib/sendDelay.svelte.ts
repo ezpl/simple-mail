@@ -17,3 +17,14 @@ export function setSendDelay(seconds: number): void {
   sendDelay.seconds = seconds;
   fireSetSetting('sendDelaySeconds', String(seconds));
 }
+
+/** Menus, pickers and dialogs that close on Esc themselves. */
+const ESC_OWNERS = ['[role="menu"]', '[role="listbox"]', '[role="dialog"]', '[role="alertdialog"]', '.context-menu', '.attach-context-menu',
+  '.filter-menu', '.more-menu', '.move-menu', '.row-menu', '.rich-menu', '.quick-reply-menu', '.remote-images-menu', '.link-popover',
+  '.dp-popup', '.tp-popup', '.sel-popup', '.color-picker-popup', '.suggestions-dropdown', '.ev-att-dropdown', '.emoji-picker',
+  '.event-detail-overlay', '.discard-overlay', '.modal-overlay', '.send-delay-overlay'].join(',');
+
+/** Whether Esc is free to cancel a pending send: nothing open claims it. */
+export function escCancelsSend(e: KeyboardEvent): boolean {
+  return e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.isComposing && !document.querySelector(ESC_OWNERS);
+}
