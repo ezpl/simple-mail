@@ -226,6 +226,12 @@
         newSet.add(id);
         need -= el.offsetWidth + 1; // gap is 1px
       }
+      // A More menu never holds a single command: the next one goes with it, or none does.
+      if (newSet.size === 1) {
+        const next = order.find((el) => el.dataset.cmdId && !newSet.has(el.dataset.cmdId));
+        if (next) newSet.add(next.dataset.cmdId!);
+        else newSet.clear();
+      }
       overflowedIds = newSet;
     } finally {
       recalcing = false;
