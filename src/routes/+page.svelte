@@ -2849,7 +2849,8 @@
   // Mail goes to an organiser only from a button press on the card.
 
   type Invite = import('$lib/types').CalendarInvite;
-  let inlineInvite = $state<{ emailId: string; accountId: string; attachmentIndex: number; invite: Invite; from: string } | null>(null);
+  type InlineInvite = { emailId: string; accountId: string; attachmentIndex: number; invite: Invite; from: string };
+  let inlineInvite = $state<InlineInvite | null>(null);
 
   function addressesOf(accountId: string | null | undefined): string[] {
     const a = accounts.find((x) => x.id === accountId);
@@ -2928,18 +2929,37 @@
   }
 
   // Look for an invitation whenever another message with a calendar part is shown.
+  // In a conversation the invitation is looked for in the shown message first, then in the others,
+  // newest first: a conversation opened on the answer already sent still offers to change it.
+  let inviteKey = '';
+  const calendarPart = (m: Email) => m.attachments?.find((a) => isCalendarAttachment(a.filename, a.mimeType))?.index;
   $effect(() => {
     const email = selectedEmail;
-    const accountId = activeAccountId;
-    const idx = email?.attachments?.find((a) => isCalendarAttachment(a.filename, a.mimeType))?.index;
-    if (!email || idx === undefined || !accountId) { inlineInvite = null; return; }
-    if (untrack(() => inlineInvite?.emailId) === email.id) return;
+    // Own messages are left out: an answer sent, or a meeting organised here, offers nothing to change.
+    const others = selectedConversation.filter((m) => m.id !== email?.id && !ownAddresses.includes(m.from.email.toLowerCase())).reverse();
+    const candidates = email ? [email, ...others].filter((m) => calendarPart(m) !== undefined) : [];
+    const key = email ? `${email.id}|${candidates.map((m) => m.id).join(',')}` : '';
+    if (key === inviteKey) return;
+    inviteKey = key;
     inlineInvite = null;
-    previewCalendarAttachment(accountId, email.id, idx).then((invite) => {
-      if (invite && ['REQUEST', 'CANCEL', 'REPLY'].includes(invite.method) && selectedEmailId === email.id) {
-        inlineInvite = { emailId: email.id, accountId, attachmentIndex: idx, invite, from: email.from.email };
+    if (!email || !candidates.length) return;
+    void (async () => {
+      let answerShown: InlineInvite | null = null;
+      for (const m of candidates) {
+        const idx = calendarPart(m)!;
+        const accountId = ownerOf(m.id);
+        const invite = await previewCalendarAttachment(accountId, m.id, idx).catch((err) => {
+          console.error('Failed to read calendar attachment:', err);
+          return null;
+        });
+        if (inviteKey !== key) return;
+        if (!invite) continue;
+        const card = { emailId: m.id, accountId, attachmentIndex: idx, invite, from: m.from.email };
+        if (invite.method === 'REQUEST' || invite.method === 'CANCEL') { inlineInvite = card; return; }
+        if (invite.method === 'REPLY' && m.id === email.id) answerShown = card;
       }
-    }).catch((err) => console.error('Failed to read calendar attachment:', err));
+      inlineInvite = answerShown;
+    })();
   });
 
   let sendingRsvp = $state(false);
@@ -5250,7 +5270,7 @@
                   {/if}
                 </div>
               {/if}
-              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} onMailto={(href) => openMailWindow({ kind: 'compose', accountId: activeAccountId, mode: 'new', mailto: href, signature: activeAccount?.signature ?? '' })} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} calendarLine={calendarReading || calendarError || (calendarSuggest && calendarSuggest.emailId === selectedEmailId) ? calendarLine : undefined} conversation={selectedConversation} threadKey={selectedEmail ? threadKeys.get(selectedEmail.id) ?? '' : ''} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} onSetSenderPicture={setSenderPicture} onReact={sendReaction} onToggleStar={handleToggleStar} onStarMenu={openStarMenu} onReminderDone={(m) => flagTo(m, 'completed')} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} aiDraftEnabled={aiDraftAvailable} aiDraftBusy={aiDraftLoading} onAiDraft={handleReplyBoxAiDraft} /></div>
+              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} onMailto={(href) => openMailWindow({ kind: 'compose', accountId: activeAccountId, mode: 'new', mailto: href, signature: activeAccount?.signature ?? '' })} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite ? invitationCard : undefined} invitationFor={inlineInvite?.emailId} calendarLine={calendarReading || calendarError || (calendarSuggest && calendarSuggest.emailId === selectedEmailId) ? calendarLine : undefined} conversation={selectedConversation} threadKey={selectedEmail ? threadKeys.get(selectedEmail.id) ?? '' : ''} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} onSetSenderPicture={setSenderPicture} onReact={sendReaction} onToggleStar={handleToggleStar} onStarMenu={openStarMenu} onReminderDone={(m) => flagTo(m, 'completed')} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} aiDraftEnabled={aiDraftAvailable} aiDraftBusy={aiDraftLoading} onAiDraft={handleReplyBoxAiDraft} /></div>
             </div>
           {/if}
         {:else if activeNav === 'calendar'}

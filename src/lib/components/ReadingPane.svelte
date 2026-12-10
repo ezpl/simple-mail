@@ -70,6 +70,8 @@
     onLabelClick?: (label: string) => void;
     /** A meeting invitation in this message, shown in place of its .ics attachments. */
     invitationCard?: Snippet;
+    /** The message of the conversation the invitation came in; the card shows on it in the chat view. */
+    invitationFor?: string;
     /** The AI service's calendar suggestion for this message, shown at its top. */
     calendarLine?: Snippet;
     /** Every message of the conversation, oldest first, this one included. */
@@ -123,7 +125,7 @@
     onAiDraft?: (email: Email) => void;
   }
 
-  let { email, onMailto,loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, calendarLine, conversation = [], threadKey = '', newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored, onSetSenderPicture, onReact, onToggleStar, onStarMenu, onReminderDone, aiDraftEnabled = false, aiDraftBusy = false, onAiDraft }: Props = $props();
+  let { email, onMailto,loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, invitationFor, calendarLine, conversation = [], threadKey = '', newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored, onSetSenderPicture, onReact, onToggleStar, onStarMenu, onReminderDone, aiDraftEnabled = false, aiDraftBusy = false, onAiDraft }: Props = $props();
 
   const REACTIONS = ['👍', '❤️', '😆', '😮', '😢', '🎉'];
   // The message whose reaction choices are open.
@@ -564,9 +566,11 @@
     };
   });
 
-  // While the invitation card is shown, the open message's raw .ics parts are not listed as attachments.
+  // The invitation shows on its own message in the chat view, on the message shown otherwise; there
+  // the message's raw .ics parts are not listed as attachments.
+  const cardOn = (m: Email) => m.id === (inConversation ? invitationFor ?? email?.id : email?.id);
   const listedAttachments = (m: Email) =>
-    (m.attachments ?? []).filter((a) => m.id !== email?.id || !invitationCard || !isCalendarAttachment(a.filename, a.mimeType));
+    (m.attachments ?? []).filter((a) => !invitationCard || !cardOn(m) || !isCalendarAttachment(a.filename, a.mimeType));
 
   // The backend starts the body of a message whose winmail.dat it converted with this mark.
   const WINMAIL_CONVERTED = '<!--simple-mail:winmail-converted-->';
@@ -1029,7 +1033,7 @@
     </div>
   {/if}
 
-  {#if open && invitationCard}{@render invitationCard()}{/if}
+  {#if invitationCard && cardOn(m)}{@render invitationCard()}{/if}
 
   {#if m.isReplied}
     {@const repliedDate = m.repliedAt ? new Date(m.repliedAt) : null}

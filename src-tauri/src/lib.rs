@@ -4102,8 +4102,23 @@ async fn preview_calendar_attachment(
 ) -> Result<CalendarInvite, String> {
     let (filename, bytes) = load_attachment_bytes(&state, &account_id, &email_id, attachment_index).await?;
     let mut invite = build_calendar_invite(&String::from_utf8_lossy(&bytes), filename)?;
-    add_recipients_as_attendees(&*state.db.lock().map_err(|e| e.to_string())?, &email_id, &mut invite);
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    add_recipients_as_attendees(&conn, &email_id, &mut invite);
+    add_sender_as_organizer(&conn, &email_id, &mut invite);
     Ok(invite)
+}
+
+/// A request without a usable organiser address (winmail.dat can carry an Exchange path in its
+/// place) is answered to the person who sent it.
+fn add_sender_as_organizer(conn: &Connection, email_id: &str, invite: &mut CalendarInvite) {
+    if invite.method != "REQUEST" || invite.organizer.as_ref().is_some_and(|o| o.email.contains('@')) {
+        return;
+    }
+    let Ok((name, email)) = conn.query_row("SELECT from_name, from_email FROM emails WHERE id = ?1", [email_id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) else { return };
+    if email.contains('@') {
+        invite.organizer = Some(invite_attendee(&name, &email, "required", None));
+    }
 }
 
 /// A meeting converted from winmail.dat often names no attendee: the message's recipients are the
@@ -4266,14 +4281,19 @@ async fn respond_to_calendar_invite(
     let (_filename, bytes) = load_attachment_bytes(&state, &account_id, &email_id, attachment_index).await?;
     let ical = String::from_utf8_lossy(&bytes).to_string();
 
-    let event = caldav_client::parse_ical_event_public(&ical, "", "")
+    let mut event = caldav_client::parse_ical_event_public(&ical, "", "")
         .ok_or("This attachment has no readable calendar event in it.")?;
     // The answer joins the invitation's conversation.
-    let invitation_id: String = {
+    let (invitation_id, sender): (String, Option<(String, String)>) = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-        conn.query_row("SELECT COALESCE(message_id, '') FROM emails WHERE id = ?1", rusqlite::params![email_id], |r| r.get(0))
+        conn.query_row("SELECT COALESCE(message_id, ''), from_name, from_email FROM emails WHERE id = ?1", rusqlite::params![email_id],
+            |r| Ok((r.get(0)?, Some((r.get(1)?, r.get(2)?)))))
             .unwrap_or_default()
     };
+    // As in the preview: no usable organiser address means the answer goes to the sender.
+    if !event.organizer.as_ref().is_some_and(|(_, e)| e.contains('@')) {
+        if let Some(from) = sender.filter(|(_, e)| e.contains('@')) { event.organizer = Some(from); }
+    }
     send_rsvp(&app, &state, &account_id, &event, ical_sequence(&ical), partstat, verb, &invitation_id, comment.as_deref().unwrap_or_default()).await
 }
 
