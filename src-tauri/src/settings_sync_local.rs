@@ -29,6 +29,8 @@ const PER_PC_SETTINGS: &[&str] = &[
 
 fn is_per_pc_setting(key: &str) -> bool {
     PER_PC_SETTINGS.contains(&key) || key.starts_with("offline_download_") || key.starts_with("settings_sync_")
+        // Which folders are open in the tree, per account.
+        || key.starts_with("folderTree.expanded:")
 }
 
 pub fn init_tables(conn: &Connection) -> rusqlite::Result<()> {
@@ -1090,7 +1092,7 @@ mod tests {
         "emails", "email_recipients", "email_attachments", "email_labels", "calendar_events", "event_attendees",
         "contacts", "contact_emails", "contact_phones", "contact_addresses", "contact_lists", "contact_list_members",
         "tasks", "outbox_queue", "invitation_outbox", "filed_meeting_requests", "email_ai_classification",
-        "email_reply_verdict", "sender_signatures",
+        "email_reply_verdict", "sender_signatures", "sender_rules", "sender_corrections", "ai_run_status",
     ];
 
     /// A new table or column is a setting until someone decides otherwise: it must be carried, or named

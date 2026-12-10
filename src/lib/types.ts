@@ -63,6 +63,17 @@ export interface Attachment {
   size: number;
 }
 
+export interface AiVerdict {
+  /** 'junk' | 'priority' | 'regular' | 'none' | '' */
+  action: string;
+  isJunk: boolean;
+  isPriority: boolean;
+  pSpam?: number | null;
+  pPhishing?: number | null;
+  pPriority?: number | null;
+  model: string;
+}
+
 export interface Email {
   id: string;
   from: Contact;
@@ -105,6 +116,12 @@ export interface Email {
   repliedAt?: string;
   /** Compose state stored for draft emails so they can be reopened in ComposePane */
   draftData?: ComposeDraft;
+  /** What decided the Priority value: 'manual', 'sender_priority', 'ai_regular', 'contact', … */
+  focusSource?: string;
+  /** The stored AI verdict, when the message was judged. */
+  aiVerdict?: AiVerdict;
+  /** The sender's rule, when one exists: priority 'priority' | 'regular' | '', junk 'junk' | 'not_junk' | ''. */
+  senderRule?: { priority: string; junk: string };
   /** True while the email is being sent in the background (hidden from the drafts list). */
   isSending?: boolean;
   /** User-visible labels (currently Gmail X-GM-LABELS sans internal markers). */

@@ -600,6 +600,53 @@ export async function testSmtpConnection(settings: MailServerSettings): Promise<
 /** Marks a password field that holds a Google sign-in instead of a password. */
 export const GOOGLE_TOKEN_PREFIX = 'google-oauth:';
 
+// ── Sender rules and the AI overview ──
+
+/** What a recorded sender choice changed, enough to undo it. */
+export type SenderChoiceUndo = { sender: string; previous: { priority: string; junk: string } | null; correctionId: string }[];
+
+/** Remember Move to Priority/Regular, Junk or Not junk as a rule for each sender. */
+export async function recordSenderChoice(accountId: string, senders: string[], choice: 'priority' | 'regular' | 'junk' | 'not_junk'): Promise<SenderChoiceUndo> {
+  if (!isTauri() || senders.length === 0) return [];
+  const inv = await getInvoke();
+  if (!inv) return [];
+  return (await inv('record_sender_choice', { accountId, senders, choice })) as SenderChoiceUndo;
+}
+
+export async function undoSenderChoice(accountId: string, undo: SenderChoiceUndo): Promise<void> {
+  if (!isTauri() || undo.length === 0) return;
+  const inv = await getInvoke();
+  if (!inv) return;
+  await inv('undo_sender_choice', { accountId, undo });
+}
+
+export interface SenderRule { id: string; accountEmail: string; sender: string; priority: string; junk: string }
+
+export async function listSenderRules(): Promise<SenderRule[]> {
+  if (!isTauri()) return [];
+  const inv = await getInvoke();
+  if (!inv) return [];
+  return (await inv('list_sender_rules')) as SenderRule[];
+}
+
+export async function removeSenderRule(id: string): Promise<void> {
+  const inv = await getInvoke();
+  if (!inv) return;
+  await inv('remove_sender_rule', { id });
+}
+
+export interface AiOverview {
+  status: { ranAt: string; accountEmail: string; judged: number; failed: number; lastError: string; lastErrorAt: string } | null;
+  recent: { classifiedAt: string; sender: string; subject: string; action: string; source: string; folder: string; model: string }[];
+}
+
+export async function getAiOverview(): Promise<AiOverview> {
+  if (!isTauri()) return { status: null, recent: [] };
+  const inv = await getInvoke();
+  if (!inv) return { status: null, recent: [] };
+  return (await inv('ai_overview')) as AiOverview;
+}
+
 /** True when a Google client is configured on this computer. */
 export async function googleSignInAvailable(): Promise<boolean> {
   if (!isTauri()) return false;

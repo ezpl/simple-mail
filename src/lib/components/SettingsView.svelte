@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { initialsOf } from '$lib/initials';
 
   // ── Blocked file types ──
@@ -17,6 +17,7 @@
   import appLogo from '../../../src-tauri/icons/128x128.png';
   import type { Account, MailServerSettings, CalDavSettings, CardDavSettings, Theme, AiConfigInput, AccountAiFeatures } from '$lib/types';
   import { standardFolderChoices, setStandardFolder, type StandardFolderChoices } from '$lib/data/dataService';
+  import { getAiOverview, listSenderRules, removeSenderRule, type AiOverview, type SenderRule } from '$lib/data/dataService';
   import { discoverMailSettings, testImapConnection, testSmtpConnection, listCalDavCalendars, discoverDavServices, setCalDavCalendarChoice, type ServerCalendar, googleSignInAvailable, googleSignIn, GOOGLE_TOKEN_PREFIX, userDisplayName } from '$lib/data/dataService';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { mailView, setThreaded, setConversationOrder, type ConversationOrder } from '$lib/mailView.svelte';
@@ -188,7 +189,7 @@
     try {
       await setStandardFolder(accountId, role, (value as string) || null);
     } catch (e) {
-      accountFormError = t('settings.saveFailed', { error: e instanceof Error ? e.message : String(e) });
+      saveFailure(e, false);
     }
     await loadFolderChoices(accountId);
     onFoldersChanged?.(accountId);
@@ -520,13 +521,57 @@
     }
   }
 
+  // Gmail (or Google-hosted mail) with a registration in this build: Sign in with Google leads and the
+  // password fields wait behind "Use an app password instead".
+  let gmailForm = $derived(/(^|\.)gmail\.com$/i.test(accountForm.incomingServer.trim()));
+  let appPasswordChosen = $state(false);
+  let googleFirst = $derived(gmailForm && googleAvailable && !appPasswordChosen && !accountForm.incomingPassword);
+  // Another account, or a new one, starts with Google first again.
+  $effect(() => {
+    void selectedAccountId; void showAddForm;
+    appPasswordChosen = false;
+  });
+
   function useAppPasswordInstead() {
+    appPasswordChosen = true;
     accountForm.incomingPassword = '';
     accountForm.smtpPassword = '';
     if (googleImportCalendars) setGoogleImport('calendars', false);
     if (googleImportContacts) setGoogleImport('contacts', false);
   }
   let accountFormError = $state('');
+  /** The server's own words behind a failed save, shown under Details. */
+  let accountFormDetail = $state('');
+
+  // The page's outcome notices, shown in one banner above the scrolling content.
+  let pageNotice = $derived.by((): { kind: 'error' | 'notice' | 'status'; message: string; detail: string } | null => {
+    if (checkingServers) return { kind: 'status', message: t('settings.checkingServers'), detail: '' };
+    if (accountFormError) return { kind: 'error', message: accountFormError, detail: accountFormDetail };
+    const error = aiSaveError || syncError || storageError || davError || agentError || googleError;
+    if (error) return { kind: 'error', message: error, detail: '' };
+    return syncNote ? { kind: 'notice', message: syncNote, detail: '' } : null;
+  });
+
+  function clearPageNotices() {
+    accountFormError = ''; accountFormDetail = '';
+    aiSaveError = null; syncError = ''; syncNote = ''; storageError = ''; davError = ''; agentError = null; googleError = '';
+  }
+
+  // Another page shown: its predecessor's notices go.
+  $effect(() => {
+    void selectedTab; void selectedAccountId; void showAddForm;
+    untrack(clearPageNotices);
+  });
+
+  /** A failed server check as one plain sentence; the server's text goes to Details. */
+  function saveFailure(e: unknown, checkingLogin: boolean) {
+    const detail = e instanceof Error ? e.message : String(e);
+    accountFormDetail = detail;
+    accountFormError = !checkingLogin ? t('settings.saveFailedPlain')
+      : /auth|login|password|credential|\b53[45]\b|username/i.test(detail) ? t('settings.serverRejectedLogin')
+      : /time.?out|timed out|dns|resolve|lookup|refused|unreachable|no route|host/i.test(detail) ? t('settings.serverUnreachable')
+      : t('settings.saveFailedPlain');
+  }
   let autodiscoverTimer: ReturnType<typeof setTimeout> | null = null;
   let autodiscoverNonce = 0;
   let editPhotoInput = $state<HTMLInputElement | undefined>();
@@ -696,6 +741,7 @@
     const adding = showAddForm;
     const existing = adding ? null : selectedAccount;
     if (!adding && !existing) return;
+    accountFormDetail = '';
     if (requireAccount && !hasRequiredAccountDetails()) {
       accountFormError = t('settings.completeSettings');
       return;
@@ -764,12 +810,25 @@
     const serverChanged = !saved || (Object.keys(serverSettings) as (keyof MailServerSettings)[])
       .some((k) => k !== 'syncIntervalMinutes' && k !== 'inboxPush' && saved[k] !== serverSettings[k]);
     if (serverChanged) {
+      // An empty sign-in field is named before any connection is tried.
+      const imap = serverSettings.protocol === 'imap' && !!serverSettings.incomingServer.trim();
+      const smtp = !!serverSettings.smtpServer.trim();
+      const empty = [
+        [imap && !serverSettings.incomingUsername.trim(), t('settings.incomingMailServer'), t('settings.username')],
+        [imap && !serverSettings.incomingPassword, t('settings.incomingMailServer'), t('settings.password')],
+        [smtp && !serverSettings.smtpUsername.trim(), t('settings.smtpServer'), t('settings.username')],
+        [smtp && !serverSettings.smtpPassword, t('settings.smtpServer'), t('settings.password')],
+      ].find(([missing]) => missing);
+      if (empty) {
+        accountFormError = t('settings.fieldEmpty', { server: String(empty[1]), field: String(empty[2]) });
+        return;
+      }
       checkingServers = true;
       try {
-        if (serverSettings.protocol === 'imap' && serverSettings.incomingServer.trim()) await testImapConnection(serverSettings);
-        if (serverSettings.smtpServer.trim()) await testSmtpConnection(serverSettings);
+        if (imap) await testImapConnection(serverSettings);
+        if (smtp) await testSmtpConnection(serverSettings);
       } catch (e) {
-        if (stillShown()) accountFormError = t('settings.saveFailed', { error: e instanceof Error ? e.message : String(e) });
+        if (stillShown()) saveFailure(e, true);
         return;
       } finally {
         checkingServers = false;
@@ -784,7 +843,7 @@
           initials: fields.initials.trim() || initialsOf(fields.name),
         });
       } catch (e) {
-        accountFormError = t('settings.saveFailed', { error: e instanceof Error ? e.message : String(e) });
+        saveFailure(e, false);
         return;
       }
       // The form stays as typed: it now belongs to the created account.
@@ -799,9 +858,7 @@
       // Storing credentials can be refused outright (no OS secret store to hold
       // the encryption key). Reporting success here would leave the user
       // re-entering a server that never persisted.
-      if (stillShown()) accountFormError = t('settings.saveFailed', {
-        error: e instanceof Error ? e.message : String(e),
-      });
+      if (stillShown()) saveFailure(e, false);
       return;
     }
     if (calendarChoice?.length) {
@@ -827,6 +884,7 @@
   }
 
   function openAddForm() {
+    selectedTab = 'accounts';
     selectedAccountId = null;
     showAddForm = true;
     loadForm(null);
@@ -1517,6 +1575,48 @@
   let aiFeaturesByAccount = $state<Record<string, AccountAiFeatures>>({});
   let aiFeatureBusy = $state<string | null>(null);
 
+  // ── Sorting overview and sender rules, read afresh each time the AI page opens ──
+  let aiOverview = $state<AiOverview>({ status: null, recent: [] });
+  let senderRules = $state<SenderRule[]>([]);
+  $effect(() => {
+    if (selectedTab !== 'ai') return;
+    getAiOverview().then((o) => { aiOverview = o; }).catch(() => {});
+    listSenderRules().then((r) => { senderRules = r; }).catch(() => {});
+  });
+  async function dropSenderRule(id: string) {
+    try {
+      await removeSenderRule(id);
+      senderRules = senderRules.filter((r) => r.id !== id);
+    } catch (e) {
+      aiSaveError = String(e);
+    }
+  }
+  function ruleText(r: SenderRule): string {
+    return [
+      r.priority === 'priority' ? t('settings.ruleAlwaysPriority') : r.priority === 'regular' ? t('settings.ruleAlwaysRegular') : '',
+      r.junk === 'junk' ? t('settings.ruleAlwaysJunk') : r.junk === 'not_junk' ? t('settings.ruleNeverJunk') : '',
+    ].filter(Boolean).join(' · ');
+  }
+  function actionText(action: string): string {
+    switch (action) {
+      case 'junk': return t('settings.aiActionJunk');
+      case 'priority': return t('settings.aiActionPriority');
+      case 'regular': return t('settings.aiActionRegular');
+      default: return t('settings.aiActionNone');
+    }
+  }
+  function sourceText(source: string, folder: string): string {
+    if (folder !== 'inbox') return folder === 'junk' ? t('settings.aiActionJunk') : '';
+    switch (source) {
+      case 'manual': return t('sorting.byHand');
+      case 'sender_priority': case 'sender_regular': return t('settings.aiSourceSender');
+      case 'ai_priority': case 'ai_regular': return t('settings.aiSourceAi');
+      case '': return '';
+      default: return t('settings.aiSourceRule');
+    }
+  }
+  const whenText = (iso: string) => (iso ? new Date(iso).toLocaleString() : '');
+
   // Feature flags for the account currently open in the Accounts tab.
   let selectedAccountAiFeatures = $derived<AccountAiFeatures>(
     (selectedAccountId ? aiFeaturesByAccount[selectedAccountId] : undefined)
@@ -2140,6 +2240,18 @@
         </div>
       </div>
 
+      {#if pageNotice}
+        <div class="settings-banner" class:notice={pageNotice.kind !== 'error'} role={pageNotice.kind === 'error' ? 'alert' : 'status'}>
+          <p>{pageNotice.message}</p>
+          {#if pageNotice.detail}
+            <details class="settings-banner-details"><summary>{t('settings.details')}</summary><p>{pageNotice.detail}</p></details>
+          {/if}
+          {#if pageNotice.kind !== 'status'}
+            <button class="settings-banner-dismiss" aria-label={t('common.close')} title={t('common.close')} onclick={clearPageNotices}>✕</button>
+          {/if}
+        </div>
+      {/if}
+
       <div class="settings-content-body">
         {#snippet regionalRow(key: 'dateFormat' | 'hour12' | 'firstDay' | 'firstWeek', label: string)}
           <div class="form-row">
@@ -2459,9 +2571,6 @@
                       max: formatBytes(info.maxQuotaBytes),
                     })}
                   </div>
-                  {#if storageError}
-                    <div class="autodiscover-note error">{storageError}</div>
-                  {/if}
                   <div class="storage-actions">
                     <button class="btn btn-primary" onclick={saveStorageQuota}>{t('settings.storageSave')}</button>
                     <button class="btn" onclick={cancelEditStorage}>{t('settings.storageCancel')}</button>
@@ -2555,10 +2664,6 @@
                   <span class="form-label">{t('settings.bindAddress')}</span>
                   <input autocomplete="off" class="form-input" type="text" bind:value={davBindAddr} placeholder="127.0.0.1:5232" />
                 </label>
-              {/if}
-
-              {#if davError}
-                <div class="autodiscover-note error">{davError}</div>
               {/if}
             </div>
           </section>
@@ -2752,14 +2857,10 @@
             </div>
             {/if}
             {#if syncBusy}<div class="autodiscover-note">{t('settingsSync.working')}</div>{/if}
-            {#if syncNote}<div class="autodiscover-note">{syncNote}</div>{/if}
-            {#if syncError}<div class="autodiscover-note error" role="alert">{syncError}</div>{/if}
           </div>
           </div>
           {:else}
           {#if syncBusy}<div class="autodiscover-note">{t('settingsSync.working')}</div>{/if}
-          {#if syncNote}<div class="autodiscover-note">{syncNote}</div>{/if}
-          {#if syncError}<div class="autodiscover-note error" role="alert">{syncError}</div>{/if}
           {/if}
 
         {:else if selectedTab === 'ai'}
@@ -2871,7 +2972,6 @@
               </div>
 
               <p class="dav-description" style="margin-top:8px"><strong>{t('settings.aiPrivacyLabel')}</strong> {t('settings.aiPrivacyBody')}</p>
-              {#if aiSaveError}<div class="autodiscover-note error">{aiSaveError}</div>{/if}
               <div class="form-actions">
                 <button class="btn btn-primary btn-sm" onclick={saveAiConfig} disabled={aiSaving}>{aiSaving ? t('settings.aiSaving') : t('settings.aiSave')}</button>
               </div>
@@ -2896,7 +2996,6 @@
               {:else}
                 <p class="dav-description">{t('settings.agentStopped')}</p>
               {/if}
-              {#if agentError}<div class="autodiscover-note error">{agentError}</div>{/if}
 
               <h4 class="section-title" style="margin-top:18px">{t('settings.agentKeys')}</h4>
               <p class="dav-description">{t('settings.agentKeysDesc')}</p>
@@ -2932,6 +3031,52 @@
               {/if}
               <p class="dav-description" style="margin-top:8px">{t('settings.agentAccessNote')}</p>
             </div>
+          </section>
+
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.aiOverview')}</h4>
+            {#if aiOverview.status}
+              {@const s = aiOverview.status}
+              <p class="dav-description">{t('settings.aiLastRun', { time: whenText(s.ranAt), judged: s.judged, failed: s.failed })}</p>
+              {#if s.lastError}
+                <p class="dav-description">{t('settings.aiLastError', { time: whenText(s.lastErrorAt), error: s.lastError })}</p>
+              {/if}
+            {:else}
+              <p class="dav-description">{t('settings.aiNoRunYet')}</p>
+            {/if}
+            <h4 class="section-title" style="margin-top:18px">{t('settings.aiRecentDecisions')}</h4>
+            {#if aiOverview.recent.length === 0}
+              <p class="dav-description">{t('settings.aiNoDecisions')}</p>
+            {:else}
+              <div class="ai-recent">
+                {#each aiOverview.recent as d, i (i)}
+                  <div class="ai-recent-row">
+                    <span class="ai-recent-time">{whenText(d.classifiedAt)}</span>
+                    <span class="ai-recent-sender">{d.sender}</span>
+                    <span class="ai-recent-subject">{d.subject}</span>
+                    <span>{actionText(d.action)}</span>
+                    <span class="ai-recent-source">{sourceText(d.source, d.folder)}</span>
+                    <span class="ai-recent-source">{d.model}</span>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </section>
+
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.senderRules')}</h4>
+            {#if senderRules.length === 0}
+              <p class="dav-description">{t('settings.senderRulesNone')}</p>
+            {:else}
+              {#each senderRules as r (r.id)}
+                <div class="ai-recent-row">
+                  <span class="ai-recent-sender">{r.sender}</span>
+                  <span class="ai-recent-subject">{ruleText(r)}</span>
+                  <span class="ai-recent-source">{r.accountEmail}</span>
+                  <button class="btn btn-secondary btn-sm" onclick={() => dropSenderRule(r.id)}>{t('common.remove')}</button>
+                </div>
+              {/each}
+            {/if}
           </section>
 
         {:else if selectedAccount || showAddForm}
@@ -3190,7 +3335,7 @@
                   {autodiscoverMessage}
                 </div>
               {/if}
-              <label class="form-row" style:display={hidesToken(accountForm.incomingPassword, accountForm.incomingServer) ? 'none' : null}>
+              <label class="form-row" style:display={googleFirst || hidesToken(accountForm.incomingPassword, accountForm.incomingServer) ? 'none' : null}>
                 <span class="form-label">{t('settings.password')}</span>
                 <div class="password-wrapper">
                   {#if showIncomingPassword}
@@ -3216,13 +3361,25 @@
                   </button>
                 </div>
               </label>
-              {#if /(^|\.)gmail\.com$/i.test(accountForm.incomingServer.trim())}
+              {#if gmailForm}
                 {#if isGoogleToken(accountForm.incomingPassword)}
                   <div class="autodiscover-note">{t('settings.googleSignedIn')}</div>
                   <div>
                     <button class="btn btn-secondary btn-sm" onclick={useAppPasswordInstead}>{t('settings.googleUseAppPassword')}</button>
                   </div>
+                {:else if googleFirst}
+                  <div>
+                    <button class="btn btn-primary btn-sm" onclick={signInWithGoogle} disabled={googleSigningIn}>
+                      {googleSigningIn ? t('settings.googleSigningIn') : t('settings.googleSignIn')}
+                    </button>
+                  </div>
+                  <div>
+                    <button class="btn btn-secondary btn-sm" onclick={() => (appPasswordChosen = true)}>{t('settings.googleUseAppPassword')}</button>
+                  </div>
                 {:else}
+                  {#if !googleAvailable}
+                    <div class="autodiscover-note">{t('settings.googleNotInBuild')}</div>
+                  {/if}
                   <div class="autodiscover-note">
                     {t('settings.gmailAppPassword')}
                     <a href={GMAIL_APP_PASSWORD_HELP} onclick={(e) => { e.preventDefault(); shellOpen(GMAIL_APP_PASSWORD_HELP).catch(() => window.open(GMAIL_APP_PASSWORD_HELP, '_blank', 'noopener,noreferrer')); }}>{t('settings.gmailAppPasswordLink')}</a>
@@ -3233,9 +3390,6 @@
                         {googleSigningIn ? t('settings.googleSigningIn') : t('settings.googleSignIn')}
                       </button>
                     </div>
-                  {/if}
-                  {#if googleError}
-                    <div class="autodiscover-note error" role="alert">{googleError}</div>
                   {/if}
                 {/if}
               {/if}
@@ -3272,7 +3426,7 @@
                 <span class="form-label">{t('settings.username')}</span>
                 <input autocomplete="off" class="form-input" type="text" bind:value={accountForm.smtpUsername} oninput={() => propagateField(accountForm.smtpUsername, 'smtp', 'calDavUsername', 'cardDavUsername')} />
               </label>
-              <label class="form-row" style:display={hidesToken(accountForm.smtpPassword, accountForm.smtpServer) ? 'none' : null}>
+              <label class="form-row" style:display={googleFirst || hidesToken(accountForm.smtpPassword, accountForm.smtpServer) ? 'none' : null}>
                 <span class="form-label">{t('settings.password')}</span>
                 <div class="password-wrapper">
                   {#if showSmtpPassword}
@@ -3512,16 +3666,6 @@
 
           {/if}
 
-          {#if accountFormError || checkingServers}
-            <!-- Save sits at the top of a long form; bring its outcome into view. -->
-            <section class="settings-section" {@attach (el) => el.scrollIntoView({ block: 'nearest' })}>
-              {#if checkingServers}
-                <div class="autodiscover-note" role="status">{t('settings.checkingServers')}</div>
-              {:else}
-                <div class="autodiscover-note error" role="alert">{accountFormError}</div>
-              {/if}
-            </section>
-          {/if}
 
         {:else}
           <div class="empty-state">
@@ -3901,6 +4045,34 @@
     background: var(--bg-hover);
     color: var(--text-primary);
   }
+
+  .settings-banner {
+    background: #fde7e9;
+    border-bottom: 1px solid #d13438;
+    color: #a4262c;
+    padding: 6px 24px;
+    font-size: 12px;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+  .settings-banner.notice { background: var(--bg-secondary); border-color: var(--border-light); color: var(--text-primary); }
+  .settings-banner p { margin: 0; flex: 1; min-width: 200px; }
+  .settings-banner-details { flex-basis: 100%; order: 3; }
+  .settings-banner-details summary { cursor: pointer; }
+  .settings-banner-details p { margin-top: 4px; font-family: monospace; white-space: pre-wrap; word-break: break-word; }
+  .settings-banner-dismiss {
+    background: none;
+    border: 1px solid currentColor;
+    color: inherit;
+    border-radius: 4px;
+    padding: 2px 8px;
+    cursor: pointer;
+    font-size: 11px;
+  }
+  :global([data-theme="dark"]) .settings-banner:not(.notice) { background: #442726; border-color: #d13438; color: #f1bbbc; }
 
   .settings-content-body {
     flex: 1;
@@ -4597,6 +4769,23 @@
   }
 
   /* DAV server section */
+  .ai-recent {
+    max-height: 320px;
+    overflow-y: auto;
+  }
+  .ai-recent-row {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    font-size: 12px;
+    padding: 3px 0;
+    border-bottom: 1px solid var(--border-color, rgba(128, 128, 128, 0.15));
+  }
+  .ai-recent-time { flex: 0 0 auto; color: var(--text-secondary); }
+  .ai-recent-sender { flex: 0 1 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ai-recent-subject { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ai-recent-source { flex: 0 0 auto; color: var(--text-secondary); }
+
   .dav-description {
     font-size: 12px;
     color: var(--text-secondary);

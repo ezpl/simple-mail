@@ -21,6 +21,7 @@
   import { escapeHtml, sanitizeMailHtml } from '$lib/sanitizeHtml';
   import { installRenderTraceConsole } from '$lib/renderTrace';
   import { t } from '$lib/i18n/index.svelte';
+  import { sortingLine } from '$lib/sortingLine';
   import { dueOf, formatReminder } from '$lib/starReminders.svelte';
   import { clockNow } from '$lib/clock.svelte';
   import { contactColour } from '$lib/contactColour';
@@ -28,10 +29,13 @@
   import { splitBody, visibleBody, type ShowParts } from '$lib/quoteStrip';
   import { remoteImagesAlwaysAllowed, allowSender, allowDomain, domainOf } from '$lib/remoteImages.svelte';
   import MailBodyFrame from './MailBodyFrame.svelte';
+  import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { unsubscribeTarget } from '$lib/data/dataService';
 
   interface Props {
     email: Email | null;
+    /** A mailto link in a body was clicked; opens this app's compose. */
+    onMailto?: (href: string) => void;
     loadingBody?: boolean;
     /** The last fetch for this message was rejected; nothing will arrive. */
     bodyFailed?: boolean;
@@ -110,7 +114,7 @@
     onAiDraft?: (email: Email) => void;
   }
 
-  let { email, loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], threadKey = '', newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored, onSetSenderPicture, onToggleStar, onStarMenu, onReminderDone, aiDraftEnabled = false, aiDraftBusy = false, onAiDraft }: Props = $props();
+  let { email, onMailto,loadingBody = false, bodyFailed = false, darkMode = false, isJunk = false, focused = false, onFocus, onOpenAttachment, onSaveAttachment, onCopyAttachment, onLoadAttachment, onSaveAllAttachments, onPreviewCalendar, onOpenDraftAttachment, showAllHeaders = $bindable(false), multiSelectCount = 0, onLabelClick, invitationCard, conversation = [], threadKey = '', newestFirst = true, onSelectMessage, onMarkRead, ownAddresses = [], onNeedBody, onQuickReply, onFullReply, onUnsubscribe, onToggleOrder, chatView = true, onToggleView, sendAccounts = [], pendingReplies = [], onUndoPending, onSendPendingNow, restoreReply = null, onReplyRestored, onSetSenderPicture, onToggleStar, onStarMenu, onReminderDone, aiDraftEnabled = false, aiDraftBusy = false, onAiDraft }: Props = $props();
 
   // The sender whose avatar was clicked, waiting for the file picker.
   let pictureInput = $state<HTMLInputElement>(undefined!);
@@ -156,15 +160,27 @@
 
   // A conversation reads as a chat when the user has written in it and the stored choice is chat;
   // the view toggle overrides that per conversation for this session and becomes the stored choice.
-  let thread = $derived(conversation.length > 1 ? conversation : []);
+  // The stored view choice applies to every conversation, a single received message included, so the
+  // first answer can be written in the chat; the toggle overrides it per conversation for this session.
+  let thread = $derived(conversation);
   let isThread = $derived(!!email && thread.some((m) => m.id === email.id));
   let conversationKey = $derived(thread.length > 0 ? threadKey : '');
   const viewChoice = new SvelteMap<string, boolean>();
-  let chatOn = $derived(isThread && (viewChoice.get(conversationKey) ?? (chatView && thread.some(isOwn))));
-  /** True when `m`, opened with `conv` as its conversation, shows as a chat; opening it there marks nothing read. */
+  let chatOn = $derived(isThread && (viewChoice.get(conversationKey) ?? chatView));
+  /** True when `m`, opened with `conv` as its conversation of several messages, shows as a chat; opening it there marks nothing read. */
+  // A link in a pending reply: mailto opens compose, a web link the browser; nothing navigates the app.
+  function pendingLinkClick(evt: MouseEvent) {
+    const anchor = (evt.target as Element)?.closest?.('a');
+    if (!anchor) return;
+    evt.preventDefault();
+    const href = (anchor.getAttribute('href') ?? '').trim();
+    if (/^mailto:/i.test(href)) onMailto?.(href);
+    else if (/^https?:\/\//i.test(href)) void shellOpen(href).catch(() => {});
+  }
+
   export function opensAsChat(m: Email, conv: Email[], key: string): boolean {
     if (conv.length < 2 || !conv.some((c) => c.id === m.id)) return false;
-    return viewChoice.get(key) ?? (chatView && conv.some(isOwn));
+    return viewChoice.get(key) ?? chatView;
   }
   let unreadInThread = $derived(thread.filter((m) => !m.isRead));
 
@@ -868,6 +884,8 @@
 <!-- What a message carries besides its body: warnings, attachments, an invitation and the reply mark. -->
 {#snippet messageExtras(m: Email)}
   {@const open = m.id === email?.id}
+  {@const sorted = sortingLine(m)}
+  {#if sorted}<div class="sorting-line">{sorted}</div>{/if}
   {#if m.authResults && !(open && showAllHeaders) && !isOwn(m)}
     {@const verdict = authVerdict(m.authResults)}
     {#if verdict === 'unverified'}
@@ -1178,7 +1196,8 @@
               {/if}
             </div>
             {#if p.html}
-              <div class="pending-text formatted">{@html sanitizeMailHtml(p.html)}</div>
+              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+              <div class="pending-text formatted" onclick={pendingLinkClick}>{@html sanitizeMailHtml(p.html)}</div>
             {:else}
               <div class="pending-text">{p.text}</div>
             {/if}
@@ -1236,6 +1255,7 @@
                   {darkMode}
                   onFocus={() => onFocus?.()}
                   onHoverLink={(href) => (hoveredLink = href)}
+                  {onMailto}
                 />
               </div>
               {#if open}<div class="print-body">{@html printBody(m.body)}</div>{/if}
@@ -1327,7 +1347,7 @@
             {@render bodyStatus()}
           {:else}
             {#if email.body}
-              <MailBodyFrame html={bodySrcdoc(email.body, remoteAllowed)} {darkMode} onFocus={() => onFocus?.()} onHoverLink={(href) => (hoveredLink = href)} />
+              <MailBodyFrame html={bodySrcdoc(email.body, remoteAllowed)} {darkMode} onFocus={() => onFocus?.()} onHoverLink={(href) => (hoveredLink = href)} {onMailto} />
             {/if}
             <!-- Print-only: render body directly in DOM so it paginates correctly
                  (iframes can't break across pages). Hidden on screen, visible in print. -->
@@ -1904,6 +1924,12 @@
     flex-direction: column;
     gap: 15px;
     padding: 16px 32px;
+  }
+
+  .sorting-line {
+    font-size: 12px;
+    color: var(--text-tertiary, var(--text-secondary));
+    margin: 2px 0 6px;
   }
 
   .email-subject-row {

@@ -6,6 +6,8 @@
   import { folderDisplayName } from '$lib/folderName';
   import { FOLDER_COLOURS, type FolderColour } from '$lib/folderColours.svelte';
   import { folderDrag, setFolderDropTarget, beginFolderDrag, type FolderDragKind } from '$lib/folderDrag.svelte';
+  import { loadSetting } from '$lib/data/dataService';
+  import { fireSetSetting } from '$lib/stores/settingsStore.svelte';
 
   interface Props {
     folders: Folder[];
@@ -30,6 +32,8 @@
     onMarkFolderRead?: (id: string) => void;
     /** Starred messages whose reminder is due, shown beside Starred. */
     dueCount?: number;
+    /** The account whose expanded folders are remembered on this PC. */
+    accountKey?: string;
   }
 
   let {
@@ -49,6 +53,7 @@
     onDropMessages,
     onMarkFolderRead,
     dueCount = 0,
+    accountKey = '',
   }: Props = $props();
 
   // ── Inline name field: a new folder under `parent`, or a new name for `id` ──
@@ -171,8 +176,38 @@
 
   let sortedFolders = $derived(flattenFolders(folders, folderDisplayName));
 
-  // Collapsed by default; session only.
+  // Collapsed by default; kept per account on this PC.
   let expanded = $state(new Set<string>());
+  let expandedLoadedFor = $state('');
+  const expandedKey = (account: string) => `folderTree.expanded:${account}`;
+
+  $effect(() => {
+    const account = accountKey;
+    if (!account) return;
+    loadSetting(expandedKey(account)).catch(() => null).then((v) => {
+      if (account !== accountKey) return;
+      let ids: string[] = [];
+      try { ids = JSON.parse(v ?? '[]'); } catch { ids = []; }
+      const parentOf = new Map(untrack(() => sortedFolders).map((r) => [r.folder.id, r.parent]));
+      for (let p = parentOf.get(untrack(() => selectedFolder)) ?? ''; p; p = parentOf.get(p) ?? '') ids.push(p);
+      expanded = new Set(ids);
+      expandedLoadedFor = account;
+    });
+  });
+
+  // Only folders that exist are written; an empty tree (not yet loaded) writes nothing.
+  $effect(() => {
+    const ids = [...expanded].filter((id) => folders.some((f) => f.id === id));
+    if (folders.length === 0 || !accountKey || expandedLoadedFor !== accountKey) return;
+    fireSetSetting(expandedKey(accountKey), JSON.stringify(ids));
+  });
+
+  /** A renamed or moved folder keeps its own and its subfolders' expanded state under the new id. */
+  export function folderRenamed(oldId: string, newId: string) {
+    if (!newId || oldId === newId) return;
+    expanded = new Set([...expanded].map((id) =>
+      id === oldId ? newId : id.startsWith(oldId) && /[^\p{L}\p{N}]/u.test(id.charAt(oldId.length)) ? newId + id.slice(oldId.length) : id));
+  }
 
   let visibleRows = $derived.by(() => {
     const parentOf = new Map(sortedFolders.map((r) => [r.folder.id, r.parent]));

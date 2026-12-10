@@ -129,8 +129,12 @@ Respond with ONLY a JSON object, no prose, of exactly this shape:
 {\"results\":[{\"id\":\"<id>\",\"is_junk\":false,\"is_phishing\":false,\"is_priority\":false,\"reason\":\"<=8 words\"}]}
 Return exactly one entry per input email, echoing its id verbatim.";
 
+/// Decision-model probability at or below which mail is marked Regular; between this and
+/// `PRIORITY_P` the rules decide.
+const REGULAR_P: f64 = 0.3;
+
 /// One inbox email awaiting a verdict.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct Candidate {
     id: String,
     from_name: String,
@@ -141,10 +145,14 @@ struct Candidate {
     snippet: String,
     raw_headers: String,
     auth_results: String,
+    /// The sender's rule; a question it answers is not asked.
+    rule: crate::sorting::RuleValues,
+    /// Local counts for the sender, decision model only.
+    history: Option<crate::sorting::SenderHistory>,
 }
 
 /// A model verdict for a single email.
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Deserialize)]
 struct Verdict {
     id: String,
     #[serde(default)]
@@ -153,8 +161,25 @@ struct Verdict {
     is_phishing: bool,
     #[serde(default)]
     is_priority: bool,
+    /// Confidently not priority; the decision model only.
+    #[serde(default)]
+    is_regular: bool,
     #[serde(default)]
     reason: String,
+    #[serde(skip)]
+    p_spam: Option<f64>,
+    #[serde(skip)]
+    p_phishing: Option<f64>,
+    #[serde(skip)]
+    p_priority: Option<f64>,
+}
+
+/// Counts of one classification run.
+struct RunCounts {
+    applied: usize,
+    judged: usize,
+    failed: usize,
+    error: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -191,12 +216,25 @@ pub async fn classify_new_mail(
         return Ok(0);
     }
 
-    if cfg.has_decision_model() {
-        let client = DecisionClient::new(cfg.decision_url(), &cfg.decision_api_key, &cfg.decision_model)?;
-        return classify_with_decision(db, app, account_id, &client, &cfg, features, candidates).await;
+    let total = candidates.len();
+    let result = if cfg.has_decision_model() {
+        match DecisionClient::new(cfg.decision_url(), &cfg.decision_api_key, &cfg.decision_model) {
+            Ok(client) => classify_with_decision(db, app, account_id, &client, &cfg, features, candidates).await,
+            Err(e) => Err(e),
+        }
+    } else {
+        match HttpLlmClient::new(&cfg.base_url, &cfg.api_key) {
+            Ok(client) => classify_with(db, app, account_id, &client, &cfg, features, candidates).await,
+            Err(e) => Err(e),
+        }
+    };
+    if let Ok(conn) = db.lock() {
+        match &result {
+            Ok(r) => crate::sorting::record_run(&conn, account_id, r.judged, r.failed, r.error.as_deref()),
+            Err(e) => crate::sorting::record_run(&conn, account_id, 0, total, Some(e)),
+        }
     }
-    let client = HttpLlmClient::new(&cfg.base_url, &cfg.api_key)?;
-    classify_with(db, app, account_id, &client, &cfg, features, candidates).await
+    result.map(|r| r.applied)
 }
 
 #[derive(serde::Serialize)]
@@ -212,6 +250,9 @@ struct Party {
 #[derive(serde::Serialize)]
 struct ClassificationState {
     sender: Party,
+    /// Counts only: how the recipient has handled this sender's earlier mail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sender_history: Option<crate::sorting::SenderHistory>,
     recipients: String,
     subject: String,
     summary: String,
@@ -221,6 +262,7 @@ struct ClassificationState {
 fn classification_state(c: &Candidate) -> ClassificationState {
     ClassificationState {
         sender: Party { name: c.from_name.clone(), address: c.from_email.clone() },
+        sender_history: c.history.clone(),
         recipients: c.to.clone(),
         subject: c.subject.clone(),
         summary: c.snippet.replace('\n', " "),
@@ -238,31 +280,39 @@ struct ReplyState {
     headers: String,
 }
 
-/// The three independent triage questions, asked together over one state.
-fn classification_questions() -> HashMap<String, Question> {
-    HashMap::from([
-        ("spam".to_string(), Question::noul(
+/// The independent triage questions, asked together over one state. A question a sender rule
+/// already answers is left out: `junk` drops spam and phishing, `priority` drops priority.
+fn classification_questions(junk: bool, priority: bool) -> HashMap<String, Question> {
+    let mut q = HashMap::new();
+    if junk {
+        q.insert("spam".to_string(), Question::noul(
             "Is this email spam: unsolicited bulk marketing, a scam, or mail the recipient never asked for? \
              Receipts, subscribed newsletters, account notices and real correspondence are not spam. \
-             Use `headers` as evidence: authentication results, the Received chain, and List-* headers.",
+             Use `headers` as evidence: authentication results, the Received chain, and List-* headers. \
+             `sender_history` counts how the recipient has handled earlier mail from this sender.",
             "Unsolicited bulk, scam, or unwanted marketing mail.",
             "Mail the recipient plausibly wants: correspondence, receipts, notices, or subscribed content.",
-        )),
-        ("phishing".to_string(), Question::noul(
+        ));
+        q.insert("phishing".to_string(), Question::noul(
             "Is this email a phishing attempt: does `sender` impersonate a trusted party to obtain credentials, \
              payment, or personal data (look-alike domain, urgent account threat, login or payment request)? \
              In `headers`, failing SPF/DKIM/DMARC, a Return-Path or Received chain from an unrelated domain, \
-             or a Reply-To elsewhere are strong evidence.",
+             or a Reply-To elsewhere are strong evidence. A familiar address in `sender_history` does not prove \
+             the sender: an address can be forged, and `headers` decides.",
             "Impersonates a trusted party to extract credentials, money, or personal data.",
             "A genuine message from who `sender` claims to be, or ordinary mail with no such lure.",
-        )),
-        ("priority".to_string(), Question::noul(
+        ));
+    }
+    if priority {
+        q.insert("priority".to_string(), Question::noul(
             "Does this email need the recipient's personal attention or a timely response: a real person writing \
-             to them, a security or account alert, a deadline, or a time-sensitive request?",
+             to them, a security or account alert, a deadline, or a time-sensitive request? \
+             `sender_history` counts how the recipient has handled earlier mail from this sender.",
             "Needs the recipient's personal attention or a timely response.",
             "Routine automated, promotional, or informational mail that can wait.",
-        )),
-    ])
+        ));
+    }
+    q
 }
 
 /// Ask the same questions about several states, a few requests at a time.
@@ -286,16 +336,21 @@ async fn ask_each<S: serde::Serialize + Send + Sync>(
 
 /// Map decision probabilities to a verdict. Pure, for tests.
 fn verdict_from_probabilities(id: &str, p: &HashMap<String, f64>) -> Verdict {
-    let spam = p.get("spam").copied().unwrap_or(0.0);
-    let phishing = p.get("phishing").copied().unwrap_or(0.0);
-    let priority = p.get("priority").copied().unwrap_or(0.0);
-    let is_phishing = phishing >= JUNK_P;
+    let spam = p.get("spam").copied();
+    let phishing = p.get("phishing").copied();
+    let priority = p.get("priority").copied();
+    let is_phishing = phishing.is_some_and(|x| x >= JUNK_P);
+    let shown = |x: Option<f64>| x.map_or("-".to_string(), |x| format!("{x:.2}"));
     Verdict {
         id: id.to_string(),
-        is_junk: is_phishing || spam >= JUNK_P,
+        is_junk: is_phishing || spam.is_some_and(|x| x >= JUNK_P),
         is_phishing,
-        is_priority: priority >= PRIORITY_P,
-        reason: format!("spam {spam:.2} · phishing {phishing:.2} · priority {priority:.2}"),
+        is_priority: priority.is_some_and(|x| x >= PRIORITY_P),
+        is_regular: priority.is_some_and(|x| x <= REGULAR_P),
+        reason: format!("spam {} · phishing {} · priority {}", shown(spam), shown(phishing), shown(priority)),
+        p_spam: spam,
+        p_phishing: phishing,
+        p_priority: priority,
     }
 }
 
@@ -309,12 +364,26 @@ async fn classify_with_decision(
     client: &DecisionClient,
     cfg: &AiConfig,
     features: AccountAiFeatures,
-    candidates: Vec<Candidate>,
-) -> Result<usize, String> {
-    let questions = classification_questions();
+    mut candidates: Vec<Candidate>,
+) -> Result<RunCounts, String> {
+    {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        let login = crate::login::resolve(&conn, account_id).map_err(|e| e.to_string())?;
+        for c in candidates.iter_mut() {
+            c.history = Some(crate::sorting::sender_history(&conn, login.as_str(), &c.from_email, &c.id).unwrap_or_default());
+        }
+    }
     let started = std::time::Instant::now();
-    let states = candidates.iter().map(|c| (c.id.clone(), classification_state(c))).collect();
-    let results = ask_each(client, &questions, states).await;
+    // Candidates are grouped by the questions their sender rules leave open.
+    let mut groups: HashMap<(bool, bool), Vec<(String, ClassificationState)>> = HashMap::new();
+    for c in &candidates {
+        let key = (c.rule.junk.is_empty(), c.rule.priority.is_empty());
+        groups.entry(key).or_default().push((c.id.clone(), classification_state(c)));
+    }
+    let mut results = Vec::new();
+    for ((junk, priority), states) in groups {
+        results.extend(ask_each(client, &classification_questions(junk, priority), states).await);
+    }
 
     let mut verdicts = Vec::new();
     let mut last_err = None;
@@ -336,7 +405,8 @@ async fn classify_with_decision(
             return Err(e);
         }
     }
-    apply_verdicts(db, app, account_id, &candidates, &verdicts, &cfg.decision_model, features)
+    let applied = apply_verdicts(db, app, account_id, &candidates, &verdicts, &cfg.decision_model, features)?;
+    Ok(RunCounts { applied, judged: verdicts.len(), failed: candidates.len() - verdicts.len(), error: last_err })
 }
 
 /// Core classification flow, generic over the LLM backend for testability.
@@ -348,7 +418,7 @@ async fn classify_with(
     cfg: &AiConfig,
     features: AccountAiFeatures,
     candidates: Vec<Candidate>,
-) -> Result<usize, String> {
+) -> Result<RunCounts, String> {
     let messages = build_messages(&candidates);
     let opts = ChatOptions {
         model: cfg.classify_model.clone(),
@@ -366,8 +436,9 @@ async fn classify_with(
     );
 
     let verdicts = parse_verdicts(&raw)?;
+    let judged = verdicts.iter().filter(|v| candidates.iter().any(|c| c.id == v.id)).count();
     let applied = apply_verdicts(db, app, account_id, &candidates, &verdicts, &cfg.classify_model, features)?;
-    Ok(applied)
+    Ok(RunCounts { applied, judged, failed: candidates.len().saturating_sub(judged), error: None })
 }
 
 /// Select inbox emails **visible to `account_id`** that have no verdict yet,
@@ -396,6 +467,10 @@ fn select_candidates(conn: &Connection, account_id: &str, limit: i64) -> Result<
            AND folder = 'inbox'
            AND NOT EXISTS (
                SELECT 1 FROM email_ai_classification c WHERE c.email_id = emails.id
+           )
+           AND NOT EXISTS (
+               SELECT 1 FROM sender_rules r WHERE r.account_id = emails.account_id
+                 AND r.sender = lower(emails.from_email) AND r.priority != '' AND r.junk != ''
            ){}
          ORDER BY date DESC
          LIMIT ?2",
@@ -417,11 +492,15 @@ fn select_candidates(conn: &Connection, account_id: &str, limit: i64) -> Result<
             to: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
             raw_headers: row.get(6)?,
             auth_results: row.get(7)?,
+            ..Default::default()
         }),
     ).map_err(|e| e.to_string())?;
+    let rules = crate::sorting::rules_for_login(conn, &login_id).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for r in rows {
-        out.push(r.map_err(|e| e.to_string())?);
+        let mut c = r.map_err(|e| e.to_string())?;
+        c.rule = rules.get(&c.from_email.to_lowercase()).cloned().unwrap_or_default();
+        out.push(c);
     }
     Ok(out)
 }
@@ -470,10 +549,23 @@ fn strip_code_fence(s: &str) -> &str {
 enum Action {
     /// Move to the Junk folder.
     Junk,
-    /// Flip `is_focused` on (subject to the manual-override guard).
-    Focus,
-    /// Record the verdict only; take no mailbox action.
+    /// Sort into Priority (the sweep applies it, under the manual and sender-rule guards).
+    Priority,
+    /// Sort into Regular, likewise.
+    Regular,
+    /// Record the verdict only; the rules decide.
     RecordOnly,
+}
+
+impl Action {
+    fn stored(self) -> &'static str {
+        match self {
+            Action::Junk => "junk",
+            Action::Priority => "priority",
+            Action::Regular => "regular",
+            Action::RecordOnly => "none",
+        }
+    }
 }
 
 /// Pure decision: map a verdict + the account's enabled features to an action.
@@ -482,23 +574,34 @@ fn plan_action(v: &Verdict, features: AccountAiFeatures) -> Action {
     if features.junk_filter && (v.is_junk || v.is_phishing) {
         Action::Junk
     } else if features.priority_detect && v.is_priority {
-        Action::Focus
+        Action::Priority
+    } else if features.priority_detect && v.is_regular {
+        Action::Regular
     } else {
         Action::RecordOnly
     }
 }
 
-/// Flip focus on for a priority email, but never override a user's manual focus
-/// choice (`is_focused_manual = 1`) and skip rows already focused. `changes`-row
-/// count tells the caller whether to emit an echo.
-const FOCUS_UPDATE_SQL: &str =
-    "UPDATE emails SET is_focused = 1
-     WHERE id = ?1 AND account_id = ?2 AND is_focused_manual = 0 AND is_focused = 0";
+/// The action once the sender's rule has had its say: "never junk" blocks Junk, and a
+/// Priority/Regular rule leaves sorting to the rule.
+fn gated_action(v: &Verdict, rule: &crate::sorting::RuleValues, features: AccountAiFeatures) -> Action {
+    let mut v = v.clone();
+    if !rule.junk.is_empty() {
+        v.is_junk = false;
+        v.is_phishing = false;
+    }
+    if !rule.priority.is_empty() {
+        v.is_priority = false;
+        v.is_regular = false;
+    }
+    plan_action(&v, features)
+}
 
-/// Apply verdicts that match this run's candidates: record each verdict, move
-/// junk to the Junk folder, and flip `is_focused` for priority mail (only when
-/// the user hasn't manually set focus). Per-account feature toggles gate which
-/// actions run. Returns how many emails had an action applied.
+/// Apply verdicts that match this run's candidates: record each verdict and the
+/// action taken, move junk to the Junk folder, then re-sort the Inbox so a Priority or
+/// Regular verdict takes effect (never over a manual choice or a sender rule).
+/// Per-account feature toggles gate which actions run. Returns how many emails
+/// had an action applied.
 fn apply_verdicts(
     db: &Arc<Mutex<Connection>>,
     app: &AppHandle,
@@ -515,45 +618,46 @@ fn apply_verdicts(
     for v in verdicts {
         // Only act on ids we actually sent this round (guards against the model
         // inventing or duplicating ids).
-        if !candidates.iter().any(|c| c.id == v.id) {
+        let Some(candidate) = candidates.iter().find(|c| c.id == v.id) else {
             continue;
-        }
+        };
+        let action = gated_action(v, &candidate.rule, features);
 
         let row_seq = state.next_seq();
         {
             let conn = db.lock().map_err(|e| e.to_string())?;
             conn.execute(
                 "INSERT OR REPLACE INTO email_ai_classification
-                   (email_id, account_id, is_junk, is_phishing, is_priority, reason, model, classified_at, seq)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                   (email_id, account_id, is_junk, is_phishing, is_priority, reason, model, classified_at, seq,
+                    p_spam, p_phishing, p_priority, action)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 rusqlite::params![
                     v.id, account_id, (v.is_junk || v.is_phishing) as i32, v.is_phishing as i32,
-                    v.is_priority as i32, v.reason, model, classified_at, row_seq as i64
+                    v.is_priority as i32, v.reason, model, classified_at, row_seq as i64,
+                    v.p_spam, v.p_phishing, v.p_priority, action.stored()
                 ],
             ).map_err(|e| e.to_string())?;
         }
 
-        match plan_action(v, features) {
-            Action::Junk => {
-                let seq = state.next_seq();
-                match mail_service::move_email(db, app, seq, account_id, &v.id, "junk") {
-                    Ok(()) => { applied += 1; }
-                    Err(e) => log::error!("ai classify: junk move failed for {}: {}", v.id, e),
-                }
+        if action == Action::Junk {
+            let seq = state.next_seq();
+            match mail_service::move_email(db, app, seq, account_id, &v.id, "junk") {
+                Ok(()) => { applied += 1; }
+                Err(e) => log::error!("ai classify: junk move failed for {}: {}", v.id, e),
             }
-            Action::Focus => {
-                let changed = {
-                    let conn = db.lock().map_err(|e| e.to_string())?;
-                    conn.execute(FOCUS_UPDATE_SQL, rusqlite::params![v.id, account_id])
-                        .map_err(|e| e.to_string())?
-                };
-                if changed > 0 {
-                    let seq = state.next_seq();
-                    events::emit_email_flag_changed(app, account_id, &v.id, "focused", true, seq);
-                    applied += 1;
-                }
-            }
-            Action::RecordOnly => {}
+        }
+    }
+
+    // Mail is keyed by the login, so the sort runs on the login and the echo goes to this account.
+    let changed = {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        let login = crate::login::resolve(&conn, account_id).map_err(|e| e.to_string())?;
+        crate::sorting::sort_inbox(&conn, login.as_str()).map_err(|e| e.to_string())?
+    };
+    for (id, value) in changed {
+        events::emit_email_flag_changed(app, account_id, &id, "focused", value, state.next_seq());
+        if candidates.iter().any(|c| c.id == id) {
+            applied += 1;
         }
     }
 
@@ -1257,7 +1361,7 @@ mod tests {
     }
 
     fn verdict(id: &str, junk: bool, prio: bool) -> Verdict {
-        Verdict { id: id.into(), is_junk: junk, is_phishing: false, is_priority: prio, reason: String::new() }
+        Verdict { id: id.into(), is_junk: junk, is_priority: prio, ..Default::default() }
     }
 
     fn features(junk: bool, prio: bool) -> AccountAiFeatures {
@@ -1277,8 +1381,8 @@ mod tests {
 
     #[test]
     fn plan_priority_when_junk_feature_off() {
-        // junk_filter off → a junk+priority email falls through to Focus.
-        assert_eq!(plan_action(&verdict("a", true, true), features(false, true)), Action::Focus);
+        // junk_filter off → a junk+priority email falls through to Priority.
+        assert_eq!(plan_action(&verdict("a", true, true), features(false, true)), Action::Priority);
     }
 
     #[test]
@@ -1286,34 +1390,6 @@ mod tests {
         assert_eq!(plan_action(&verdict("a", true, true), features(false, false)), Action::RecordOnly);
         // priority verdict but priority_detect off → no action.
         assert_eq!(plan_action(&verdict("a", false, true), features(true, false)), Action::RecordOnly);
-    }
-
-    #[test]
-    fn focus_update_respects_manual_override() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE emails (id TEXT PRIMARY KEY, account_id TEXT,
-                 is_focused INTEGER, is_focused_manual INTEGER);
-             -- auto, currently regular → should flip to focused
-             INSERT INTO emails VALUES ('auto','a',0,0);
-             -- user manually set to regular → must NOT be touched
-             INSERT INTO emails VALUES ('manual','a',0,1);
-             -- already focused → no-op
-             INSERT INTO emails VALUES ('already','a',1,0);",
-        ).unwrap();
-
-        let changed_auto = conn.execute(FOCUS_UPDATE_SQL, rusqlite::params!["auto", "a"]).unwrap();
-        let changed_manual = conn.execute(FOCUS_UPDATE_SQL, rusqlite::params!["manual", "a"]).unwrap();
-        let changed_already = conn.execute(FOCUS_UPDATE_SQL, rusqlite::params!["already", "a"]).unwrap();
-
-        assert_eq!(changed_auto, 1, "auto-regular email should be focused");
-        assert_eq!(changed_manual, 0, "manual override must be preserved");
-        assert_eq!(changed_already, 0, "already-focused email is a no-op");
-
-        let manual_focus: i32 = conn
-            .query_row("SELECT is_focused FROM emails WHERE id = 'manual'", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(manual_focus, 0, "manual email stays regular");
     }
 
     #[test]
@@ -1554,6 +1630,7 @@ mod tests {
         let c = Candidate {
             id: "a".into(), from_name: "N".into(), from_email: "n@x".into(), to: "me@x".into(),
             subject: "S".into(), snippet: "body".into(), raw_headers: "Received: x".into(), auth_results: String::new(),
+            ..Default::default()
         };
         let wire = serde_json::to_string(&classification_state(&c)).unwrap();
         let pos = |k: &str| wire.find(&format!("\"{k}\"")).unwrap();

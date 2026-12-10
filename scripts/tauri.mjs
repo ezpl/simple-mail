@@ -17,9 +17,17 @@ const signing = existsSync(join(keyDir, "simple-mail-updater.key"))
     }
   : {};
 
+// The Google sign-in registration, compiled into the program; never printed.
+const googleFile = join(homedir(), "Nextcloud", "Projects", "simple-mail", "google-oauth", "google-oauth-client.json");
+const google = {};
+if (existsSync(googleFile)) {
+  const { clientId, clientSecret } = JSON.parse(readFileSync(googleFile, "utf8"));
+  if (clientId) Object.assign(google, { GOOGLE_OAUTH_CLIENT_ID: clientId, GOOGLE_OAUTH_CLIENT_SECRET: clientSecret ?? "" });
+}
+
 const result = spawnSync("tauri", process.argv.slice(2), {
   stdio: "inherit",
-  env: { NO_STRIP: "true", ...signing, ...process.env },
+  env: { NO_STRIP: "true", ...signing, ...google, ...process.env },
   shell: process.platform === "win32",
 });
 if (result.error) {

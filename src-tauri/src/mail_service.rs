@@ -466,13 +466,13 @@ pub fn list_sent_locally(
     let inserted = tx.execute(
         "INSERT INTO emails (id, account_id, from_name, from_email, from_initials, from_color,
                              subject, preview, body, date, is_read, is_starred, is_pinned,
-                             is_focused, has_attachment, folder, message_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, 0, 0, 1, ?11, 'sent', ?12)",
+                             is_focused, has_attachment, folder, message_id, in_reply_to, thread_refs)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, 0, 0, 1, ?11, 'sent', ?12, ?13, ?14)",
         rusqlite::params![
             id, login.as_str(), from_name, from_email,
             crate::make_initials(from_name, from_email), crate::make_avatar_color(from_email),
             email.subject, preview, email.body_html, chrono::Utc::now().to_rfc3339(),
-            !email.attachments.is_empty() as i32, message_id,
+            !email.attachments.is_empty() as i32, message_id, email.in_reply_to, email.references,
         ],
     );
     if inserted.is_err() {

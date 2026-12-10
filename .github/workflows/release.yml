@@ -99,10 +99,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # The Google sign-in registration compiled into the program; empty secrets build without it.
+          GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 'Simple Mail ${{ github.ref_name }}'
-          releaseBody: 'See the [changelog](https://github.com/ezpl/simple-mail/blob/main/CHANGELOG.md) for details.'
+          # GitHub writes the notes from the merged changes; the update dialogue shows them.
+          generateReleaseNotes: true
           releaseDraft: false
           prerelease: false
           uploadUpdaterJson: true
