@@ -25,6 +25,7 @@ mod decision_client;
 mod reply_policy;
 mod mail_service;
 mod search_text;
+mod mentions;
 mod bench;
 mod regional;
 mod ical_zone;
@@ -201,6 +202,9 @@ pub struct Email {
     /// HTML itself stays in SQLite until the message is opened.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub search_text: String,
+    /// Lowercased addresses of the Outlook @-mentions in the stored body.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<String>,
     pub date: String,
     pub is_read: bool,
     pub is_starred: bool,
@@ -7152,6 +7156,7 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
         let mut label_folders = label_folders_by_email.remove(&id).unwrap_or_default();
         label_folders.retain(|f| *f != folder);
         let search_text = search_text::build(&body);
+        let mentions = mentions::mentioned(&body);
         let (focus_source, ai_verdict) = sorting_by_email.remove(&id).unwrap_or_default();
         let sender_rule = sender_rules.get(&fe.to_lowercase()).cloned();
         let no_reply = reply_verdicts
@@ -7167,6 +7172,7 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
             preview: prev,
             body: String::new(),
             search_text,
+            mentions,
             date,
             is_read: read != 0,
             is_starred: star & 1 != 0,

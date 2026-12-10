@@ -12,6 +12,7 @@
   import { sortingLine } from '$lib/sortingLine';
   import { mailView, setThreadPreview, type ThreadPreview } from '$lib/mailView.svelte';
   import { firstDayOfWeek } from '$lib/regional.svelte';
+  import { isCalendarAttachment } from '$lib/utils/attachments';
 
   interface Props {
     emails: Email[];
@@ -59,7 +60,18 @@
   let { emails, selectedEmail, currentFolder, folderName, onSelectEmail, onOpenDraft, onOpenWindow, onToggleStar, onTogglePin, onToggleFocused, onDeleteEmail, onClearSelection, onContextMenu, onPreviewMissing, visibleList = $bindable([]), active = false, checkedIds = $bindable(new Set<string>()), threaded = false, conversationOf = (e: Email) => [e], ownAddresses = [], folderLabel = (id: string) => id, threadRowIds = $bindable(new Set<string>()), onFocusList, onDragMessages, order, onStarMenu, accountsOf }: Props = $props();
 
   let activeTab = $state<'focused' | 'other'>('focused');
-  let filterSort = $state<'date' | 'starred' | 'unread'>('date');
+  /** Quick filters, as in Outlook's filter menu. */
+  const FILTERS = {
+    all: () => true,
+    unread: (e: Email) => !e.isRead,
+    flagged: (e: Email) => e.isStarred,
+    toMe: (e: Email) => e.to.some((c) => ownAddresses.includes(c.email.toLowerCase())),
+    files: (e: Email) => e.hasAttachment,
+    mentions: (e: Email) => !!e.mentions?.some((a) => ownAddresses.includes(a)),
+    invites: (e: Email) => !!e.attachments?.some((a) => isCalendarAttachment(a.filename, a.mimeType)),
+  };
+  type Filter = keyof typeof FILTERS;
+  let filter = $state<Filter>('all');
   let showFilterMenu = $state(false);
 
   let isInbox = $derived(currentFolder === 'inbox');
@@ -95,11 +107,7 @@
     let list = isInbox
       ? (activeTab === 'focused' ? focusedEmails : otherEmails)
       : emails;
-    if (filterSort === 'starred') {
-      list = list.filter(e => e.isStarred);
-    } else if (filterSort === 'unread') {
-      list = list.filter(e => !e.isRead);
-    }
+    list = list.filter(FILTERS[filter]);
     list = [...list].sort(order ?? ((a, b) => {
       if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
       return new Date(b.date).getTime() - new Date(a.date).getTime();
@@ -432,31 +440,16 @@
     {/if}
     <div class="tab-spacer"></div>
     <div class="filter-wrapper">
-      <button class="filter-btn" class:filter-active={filterSort !== 'date'} data-tooltip="Filter" aria-label="Filter" onclick={(e) => { e.stopPropagation(); showFilterMenu = !showFilterMenu; }}>
+      <button class="filter-btn" class:filter-active={filter !== 'all'} data-tooltip="Filter" aria-label="Filter" onclick={(e) => { e.stopPropagation(); showFilterMenu = !showFilterMenu; }}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="1" /><circle cx="12" cy="5" r="1" /><circle cx="12" cy="19" r="1" />
         </svg>
       </button>
       {#if showFilterMenu}
         <div class="filter-menu" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
-          <button class="filter-option" class:active={filterSort === 'date'} onclick={() => { filterSort = 'date'; showFilterMenu = false; }}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="4" width="18" height="18" rx="2" /><line x1="16" y1="2" x2="16" y2="6" /><line x1="8" y1="2" x2="8" y2="6" /><line x1="3" y1="10" x2="21" y2="10" />
-            </svg>
-            {t('messageList.allByDate')}
-          </button>
-          <button class="filter-option" class:active={filterSort === 'starred'} onclick={() => { filterSort = 'starred'; showFilterMenu = false; }}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-            </svg>
-            {t('messageList.starredOnly')}
-          </button>
-          <button class="filter-option" class:active={filterSort === 'unread'} onclick={() => { filterSort = 'unread'; showFilterMenu = false; }}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="2" y="4" width="20" height="16" rx="2" /><circle cx="18" cy="6" r="4" fill="currentColor" stroke="none" />
-            </svg>
-            {t('messageList.unreadOnly')}
-          </button>
+          {#each (Object.keys(FILTERS) as Filter[]) as value (value)}
+            <button class="filter-option" class:active={filter === value} onclick={() => { filter = value; showFilterMenu = false; }}>{t(`messageList.filter_${value}`)}</button>
+          {/each}
           {#if threaded}
             <div class="filter-heading">{t('messageList.conversationPreview')}</div>
             {#each [['latest', 'messageList.previewLatest'], ['latestReceived', 'messageList.previewLatestReceived'], ['firstUnread', 'messageList.previewFirstUnread']] as [value, label] (value)}
@@ -648,7 +641,7 @@
           <rect x="2" y="4" width="20" height="16" rx="2" />
           <path d="M2 7l10 6 10-6" />
         </svg>
-        <p>{filterSort === 'starred' ? t('messageList.noStarred') : filterSort === 'unread' ? t('messageList.noUnread') : t('messageList.noMessages')}</p>
+        <p>{filter === 'all' ? t('messageList.noMessages') : t('messageList.noMatch')}</p>
       </div>
     {/if}
   </div>

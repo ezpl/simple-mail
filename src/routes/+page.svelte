@@ -189,6 +189,7 @@
   import type { Email, Folder, Contact, NavItem, CalendarViewMode, ComposeMode, Theme, Account, CalendarEvent, EventAttendee, FullContact, ComposeDraft, ContactList } from '$lib/types';
   import { NAV_ITEMS } from '$lib/types';
   import { parseSearchQuery, emailMatchesQuery, buildSearchText } from '$lib/searchQuery';
+  import { mentionedAddresses } from '$lib/mentions';
   import { retainBody, releaseBody } from '$lib/bodyRetention';
   import { groupThreads } from '$lib/threading';
   import { initialsOf } from '$lib/initials';
@@ -781,6 +782,7 @@
         return {
           ...e,
           searchText: buildSearchText(u.body),
+          mentions: mentionedAddresses(u.body),
           preview: u.preview || e.preview,
           authResults: u.authResults || e.authResults,
           hasAttachment: u.hasAttachment,
@@ -2319,6 +2321,7 @@
           ...e,
           body: ev.body,
           searchText: buildSearchText(ev.body),
+          mentions: mentionedAddresses(ev.body),
           preview: e.preview || ev.preview,
           authResults: ev.authResults || e.authResults,
           hasAttachment: ev.hasAttachment ?? e.hasAttachment,
@@ -2460,6 +2463,7 @@
       return {
         ...e,
         searchText: u.body ? buildSearchText(u.body) : e.searchText,
+        mentions: u.body ? mentionedAddresses(u.body) : e.mentions,
         preview: u.preview || e.preview,
         authResults: u.authResults ?? e.authResults,
         hasAttachment: u.hasAttachment ?? e.hasAttachment,
@@ -5016,7 +5020,7 @@
                 onDeleteEmail={(email) => handleDeleteEmail(email)}
                 threaded={threadedList}
                 {conversationOf}
-                {ownAddresses}
+                ownAddresses={unified ? allOwnAddresses : ownAddresses}
                 folderLabel={(id) => folderTitle(activeAccount?.folders, id)}
                 bind:threadRowIds
                 onClearSelection={() => { checkedEmailIds = new Set(); selectedEmailId = ''; }}

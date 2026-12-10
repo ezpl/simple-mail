@@ -132,6 +132,8 @@ export interface Email {
   isSending?: boolean;
   /** User-visible labels (currently Gmail X-GM-LABELS sans internal markers). */
   labels?: string[];
+  /** Lowercased addresses of the Outlook @-mentions in the body; known once the body has been fetched. */
+  mentions?: string[];
 }
 
 export interface Folder {
