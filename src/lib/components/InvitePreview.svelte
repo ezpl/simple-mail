@@ -135,7 +135,7 @@
             <li class="invite-attendee" title={a.email}>
               <span class="invite-avatar" style="background:{contactColour(a.email)}">{a.initials}</span>
               <span>{a.name}{#if a.role === 'optional'}<span class="invite-optional">{t('invite.optional')}</span>{/if}</span>
-              <span class="invite-status" data-status={a.status ?? 'NEEDS-ACTION'}>{statusLabel(a.status)}</span>
+              {#if a.status && a.status !== 'NEEDS-ACTION'}<span class="invite-status" data-status={a.status}>{statusLabel(a.status)}</span>{/if}
             </li>
           {/each}
         </ul>

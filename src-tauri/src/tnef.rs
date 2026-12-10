@@ -28,6 +28,7 @@ const PR_ATTACH_MIME_TAG: u16 = 0x370E;
 const PR_ATTACH_CONTENT_ID: u16 = 0x3712;
 const MAX_ATTACHMENTS: usize = 500;
 const MAX_RECIPIENTS: u32 = 1000;
+const MAX_DESCRIPTION_CHARS: usize = 20_000;
 
 const PSETID_APPOINTMENT: [u8; 16] = [0x02, 0x20, 0x06, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46];
 const PSETID_MEETING: [u8; 16] = [0x90, 0xDA, 0xD8, 0x6E, 0x0B, 0x45, 0x1B, 0x10, 0x98, 0xDA, 0x00, 0xAA, 0x00, 0x3F, 0x13, 0x05];
@@ -169,7 +170,13 @@ pub fn decode(input: &[u8]) -> Result<TnefMessage, TnefError> {
             _ => {}
         }
     }
+    let plain = body.plain.clone().filter(|p| !p.trim().is_empty());
     let mut html = body.html();
+    // The agenda is the message body; the event takes it as plain text.
+    meeting.description = plain
+        .or_else(|| html.as_deref().map(|h| crate::imap_client::decode_entities(&crate::smtp_client::html_to_text(h))))
+        .map(|d| d.replace("\r\n", "\n").trim().chars().take(MAX_DESCRIPTION_CHARS).collect::<String>())
+        .filter(|d| !d.is_empty());
     let mut files = Vec::new();
     // \objattph placeholders follow the attachments placed in the text, in order.
     let mut placed = 0usize;
@@ -270,6 +277,7 @@ struct Meeting {
     start: Option<u64>,
     end: Option<u64>,
     location: Option<String>,
+    description: Option<String>,
     goid: Option<Vec<u8>>,
     clean_goid: Option<Vec<u8>>,
     sequence: Option<u32>,
@@ -288,7 +296,8 @@ impl Meeting {
                 (Some((PSETID_APPOINTMENT, 0x820E)), ..) => self.end = ft(),
                 (Some((PSETID_APPOINTMENT, 0x8208)), ..) => self.location = p.text().or(self.location.take()),
                 (Some((PSETID_APPOINTMENT, 0x8201)), _, 0x0003) => self.sequence = p.u32(),
-                (Some((PSETID_MEETING, 0x0002)), ..) if self.location.is_none() => self.location = p.text(),
+                // PidLidWhere, and PidLidLocation, which Outlook sets on the appointment.
+                (Some((PSETID_MEETING, 0x0002)), ..) | (Some((PSETID_APPOINTMENT, 0x8208)), ..) if self.location.is_none() => self.location = p.text(),
                 (Some((PSETID_MEETING, 0x0003)), _, 0x0102) => self.goid = Some(p.value.to_vec()),
                 (Some((PSETID_MEETING, 0x0023)), _, 0x0102) => self.clean_goid = Some(p.value.to_vec()),
                 (Some(_), ..) => {}
@@ -360,6 +369,7 @@ impl Meeting {
         ];
         if let Some(s) = self.subject.as_deref().filter(|s| !s.is_empty()) { lines.push(format!("SUMMARY:{}", ics_text(s))) }
         if let Some(l) = self.location.as_deref().filter(|l| !l.is_empty()) { lines.push(format!("LOCATION:{}", ics_text(l))) }
+        if let Some(d) = self.description.as_deref() { lines.push(format!("DESCRIPTION:{}", ics_text(d))) }
         // A request or cancellation comes from the organiser; an answer from the attendee.
         let (from_name, from_addr) = (self.organiser.0.clone().or(self.sender.0.clone()), self.organiser.1.clone().or(self.sender.1.clone()));
         match (partstat, from_addr) {

@@ -63,6 +63,12 @@
 
   let { events, categories, viewMode, contacts = [], onSaveEvent, onDuplicateEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest, onRespondEvent, onVisibilityChange, ownAddresses = [], accountGroups = [], loadLinkedMail, onOpenLinkedAttachment }: Props = $props();
 
+  /** Another person's missing answer to someone else's meeting is unknown, not "no answer yet". */
+  function statusKnown(a: { email: string; status?: string }): boolean {
+    const e = selectedEvent ?? searchSelectedEvent;
+    return a.status !== 'NEEDS-ACTION' || !e || !isInvitation(e) || ownAddresses.includes(a.email.toLowerCase());
+  }
+
   /** Someone else organised it: only the user's own answer can change. */
   function isInvitation(e: CalendarEvent): boolean {
     return !!e.organizer && !ownAddresses.includes(e.organizer.email.toLowerCase());
@@ -1869,7 +1875,7 @@
                     <span class="event-attendee-avatar" style="background: {contactColour(a.email)}">{a.initials}</span>
                   {/if}
                   <span>{a.name}</span>
-                  {#if a.status}<span class="event-attendee-status" data-status={a.status}>{statusLabel(a.status)}</span>{/if}
+                  {#if a.status && statusKnown(a)}<span class="event-attendee-status" data-status={a.status}>{statusLabel(a.status)}</span>{/if}
                 </div>
               {/each}
             </div>
@@ -3005,6 +3011,11 @@
   }
 
   .event-detail-desc {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 240px;
+    overflow-y: auto;
+    flex-shrink: 0;
     font-size: 13px;
     color: var(--text-primary);
     line-height: 1.5;

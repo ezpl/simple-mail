@@ -2602,6 +2602,9 @@ async fn sync_mail(
             if let Err(e) = rsvp_replies::run_on_new_mail(&db, &app_for_ai, &acct).await {
                 log::error!("invitation replies [{}] failed: {}", acct, e);
             }
+            if let Err(e) = repair_converted_meetings(&app_for_ai, &acct).await {
+                log::error!("meeting repair [{}] failed: {}", acct, e);
+            }
             // The owner's mail rules first; what they move is out of the Inbox before AI sorting looks.
             match mail_rules::run_on_new_mail(&db, &app_for_ai, &acct).await {
                 Ok(n) if n > 0 => log::info!("mail rules [{}]: moved {} message(s)", acct, n),
@@ -4035,7 +4038,74 @@ async fn preview_calendar_attachment(
     attachment_index: usize,
 ) -> Result<CalendarInvite, String> {
     let (filename, bytes) = load_attachment_bytes(&state, &account_id, &email_id, attachment_index).await?;
-    build_calendar_invite(&String::from_utf8_lossy(&bytes), filename)
+    let mut invite = build_calendar_invite(&String::from_utf8_lossy(&bytes), filename)?;
+    add_recipients_as_attendees(&*state.db.lock().map_err(|e| e.to_string())?, &email_id, &mut invite);
+    Ok(invite)
+}
+
+/// A meeting converted from winmail.dat often names no attendee: the message's recipients are the
+/// ones invited. Their answers are unknown.
+fn add_recipients_as_attendees(conn: &Connection, email_id: &str, invite: &mut CalendarInvite) {
+    if invite.filename != tnef::MEETING_FILENAME || invite.method != "REQUEST" || !invite.attendees.is_empty() {
+        return;
+    }
+    let Ok(mut stmt) = conn.prepare("SELECT name, email, type FROM email_recipients WHERE email_id = ?1") else { return };
+    let Ok(rows) = stmt.query_map([email_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))) else { return };
+    invite.attendees = rows
+        .filter_map(|r| r.ok())
+        .map(|(name, email, kind)| invite_attendee(&name, &email, if kind == "cc" { "optional" } else { "required" }, None))
+        .collect();
+}
+
+/// Fill in meetings filed from winmail.dat without their agenda, place or attendees, from the mail
+/// they came in. Only empty fields are written, locally; nothing is sent. Each message is read once.
+async fn repair_converted_meetings(app: &tauri::AppHandle, account_id: &str) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let (login_id, list): (String, Vec<(String, i64)>) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS meeting_repair_seen (email_id TEXT PRIMARY KEY)").map_err(|e| e.to_string())?;
+        let login_id = login::resolve(&conn, account_id).map_err(|e| e.to_string())?.as_str().to_string();
+        let mut stmt = conn
+            .prepare(
+                "SELECT e.id, a.idx FROM emails e JOIN email_attachments a ON a.email_id = e.id
+                 WHERE e.account_id = ?1 AND a.filename = ?2 AND NOT EXISTS (SELECT 1 FROM meeting_repair_seen s WHERE s.email_id = e.id)
+                   AND EXISTS (SELECT 1 FROM calendar_events c WHERE c.account_id = ?1 AND c.organizer_email IS NOT NULL AND COALESCE(c.description, '') = '')
+                 LIMIT 10",
+            )
+            .map_err(|e| e.to_string())?;
+        let list = stmt
+            .query_map(rusqlite::params![login_id, tnef::MEETING_FILENAME], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| r.ok())
+            .collect();
+        (login_id, list)
+    };
+    for (email_id, idx) in list {
+        // A failed fetch is tried again after the next sync.
+        let Ok((filename, bytes)) = load_attachment_bytes(&state, account_id, &email_id, idx.max(0) as usize).await else { continue };
+        let invite = build_calendar_invite(&String::from_utf8_lossy(&bytes), filename);
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.execute("INSERT OR IGNORE INTO meeting_repair_seen (email_id) VALUES (?1)", [&email_id]).map_err(|e| e.to_string())?;
+        let Ok(mut invite) = invite else { continue };
+        add_recipients_as_attendees(&conn, &email_id, &mut invite);
+        let view = login::view_of(&conn, account_id).map_err(|e| e.to_string())?;
+        let Some(event) = query_events(&conn, &view).into_iter().find(|e| e.uid.as_deref() == Some(invite.uid.as_str())) else { continue };
+        conn.execute(
+            "UPDATE calendar_events SET description = COALESCE(NULLIF(description, ''), ?3), location = COALESCE(NULLIF(location, ''), ?4)
+             WHERE id = ?1 AND account_id = ?2",
+            rusqlite::params![event.id, login_id, invite.description, invite.location],
+        )
+        .map_err(|e| e.to_string())?;
+        let known = event.attendees.unwrap_or_default();
+        if known.len() <= 1 {
+            let missing: Vec<(String, String, String, String)> = invite.attendees.iter()
+                .filter(|a| !known.iter().any(|k| k.email.eq_ignore_ascii_case(&a.email)))
+                .map(|a| (a.name.clone(), a.email.clone(), a.role.clone(), String::new()))
+                .collect();
+            insert_attendees(&conn, &event.id, &missing);
+        }
+    }
+    Ok(())
 }
 
 /// Inbox messages of the account already looked at for a meeting request to file.

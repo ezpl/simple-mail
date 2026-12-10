@@ -2109,7 +2109,7 @@ pub(crate) fn preview_of_html(html: &str) -> Option<String> {
 
 /// Named and numeric HTML character references as the characters they stand for. The result is
 /// plain text; anything that is not a complete, known reference stays as written.
-fn decode_entities(text: &str) -> String {
+pub(crate) fn decode_entities(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('&') {
