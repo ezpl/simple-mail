@@ -1,6 +1,6 @@
 //! calendar_suggest.rs — An event suggested from a message by the AI service, with its tickets.
 //!
-//! With the setting on (`ai_calendar_target` holds the chosen calendar as "account|calendar") and a
+//! With the setting on for the account (`ai_calendar_target:<account>` holds the chosen calendar) and a
 //! language model configured, a message opened in the reading pane is read by the AI service once: does it
 //! describe a meeting, trip, appointment or deadline, when, where, and which references does it label. The
 //! answer is kept per message, so each message is sent once. Only mail with one of the owner's own addresses
@@ -21,6 +21,12 @@ use crate::llm_client::{ChatMessage, ChatOptions, HttpLlmClient, LlmClient};
 
 /// Settings key: the target calendar as "account|calendar"; '' or absent when off.
 pub const SETTING: &str = "ai_calendar_target";
+
+/// The account's chosen calendar as "account|calendar", '' when suggestions are off for it.
+fn target_of(conn: &Connection, account_id: &str) -> rusqlite::Result<String> {
+    let key = format!("{SETTING}:{account_id}");
+    Ok(conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()?.unwrap_or_default())
+}
 /// Text characters sent per message.
 const TEXT_CHARS: usize = 4000;
 
@@ -293,8 +299,8 @@ struct Message {
 
 /// The message to read, or None where no suggestion applies: setting off, no language model, not addressed
 /// to the owner in To, a calendar invitation attached, already linked to an event, or no body yet.
-fn eligible(conn: &Connection, email_id: &str) -> Result<Option<(String, Message)>, String> {
-    let target: String = conn.query_row("SELECT value FROM settings WHERE key = ?1", [SETTING], |r| r.get(0)).optional().map_err(|e| e.to_string())?.unwrap_or_default();
+fn eligible(conn: &Connection, account_id: &str, email_id: &str) -> Result<Option<(String, Message)>, String> {
+    let target = target_of(conn, account_id).map_err(|e| e.to_string())?;
     if target.is_empty() {
         return Ok(None);
     }
@@ -346,13 +352,13 @@ fn events(conn: &Connection) -> Vec<EventRow> {
 
 /// The suggestion for an opened message, reading it with the AI service the first time.
 /// `documents` fetches the text of the message's PDFs; it is called only for a confirmation that needs them.
-pub async fn suggestion<F>(db: &Arc<Mutex<Connection>>, email_id: &str, documents: impl FnOnce() -> F) -> Result<Option<Suggestion>, String>
+pub async fn suggestion<F>(db: &Arc<Mutex<Connection>>, account_id: &str, email_id: &str, documents: impl FnOnce() -> F) -> Result<Option<Suggestion>, String>
 where
     F: std::future::Future<Output = Vec<(String, String)>>,
 {
     let (target, msg, known, cfg) = {
         let conn = db.lock().map_err(|e| e.to_string())?;
-        let Some((target, msg)) = eligible(&conn, email_id)? else { return Ok(None) };
+        let Some((target, msg)) = eligible(&conn, account_id, email_id)? else { return Ok(None) };
         (target, msg, cached(&conn, email_id)?, ai_config::load_ai_config(&conn).map_err(|e| e.to_string())?)
     };
     let reading = match known {
@@ -447,10 +453,10 @@ pub struct Source {
 
 /// One event from the selected messages, asked for by hand: no recipient rule, nothing cached and
 /// nothing created. The error says why there is none.
-pub async fn from_messages(db: &Arc<Mutex<Connection>>, sources: &[Source]) -> Result<Suggestion, String> {
+pub async fn from_messages(db: &Arc<Mutex<Connection>>, account_id: &str, sources: &[Source]) -> Result<Suggestion, String> {
     let (target, cfg) = {
         let conn = db.lock().map_err(|e| e.to_string())?;
-        let target: String = conn.query_row("SELECT value FROM settings WHERE key = ?1", [SETTING], |r| r.get(0)).optional().map_err(|e| e.to_string())?.unwrap_or_default();
+        let target = target_of(&conn, account_id).map_err(|e| e.to_string())?;
         (target, ai_config::load_ai_config(&conn).map_err(|e| e.to_string())?)
     };
     if !cfg.enabled || !cfg.has_language_model() {
@@ -619,5 +625,17 @@ mod tests {
         assert_eq!(match_event(&probe(&["ZZ99ZZ"], "2027-03-01T15:00", "Harbour hotel stay"), &events), Match::Uncertain("e2".into()));
         assert_eq!(match_event(&probe(&[], "2027-02-04T08:00", "Train North"), &events), Match::None, "another time");
         assert_eq!(match_event(&probe(&[], "2027-02-04T07:16", "Dentist"), &events), Match::None, "nothing in common");
+    }
+
+    #[test]
+    fn suggestions_are_on_only_for_an_account_with_its_own_calendar() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO settings VALUES ('ai_calendar_target:a', 'a|cal'), ('ai_calendar_target', 'a|cal');",
+        )
+        .unwrap();
+        assert_eq!(target_of(&conn, "a").unwrap(), "a|cal");
+        assert_eq!(target_of(&conn, "b").unwrap(), "");
     }
 }

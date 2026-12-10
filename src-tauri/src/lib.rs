@@ -1922,12 +1922,8 @@ fn dismiss_mail_rule_suggestion(state: tauri::State<'_, AppState>, account_id: S
 
 /// An event the AI service finds in an opened message, read once per message (calendar_suggest.rs).
 #[tauri::command]
-async fn calendar_suggestion(state: tauri::State<'_, AppState>, email_id: String) -> Result<Option<calendar_suggest::Suggestion>, String> {
-    let account_id: String = {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        conn.query_row("SELECT account_id FROM emails WHERE id = ?1", [&email_id], |r| r.get(0)).unwrap_or_default()
-    };
-    calendar_suggest::suggestion(&state.db, &email_id, || async {
+async fn calendar_suggestion(state: tauri::State<'_, AppState>, account_id: String, email_id: String) -> Result<Option<calendar_suggest::Suggestion>, String> {
+    calendar_suggest::suggestion(&state.db, &account_id, &email_id, || async {
         pdf_texts(&state, &account_id, &email_id).await.unwrap_or_else(|e| {
             log::warn!("calendar suggestion: PDFs of {} not read: {}", email_id, e);
             Vec::new()
@@ -1989,7 +1985,8 @@ async fn calendar_from_messages(app: tauri::AppHandle, messages: Vec<MessageRef>
         let documents = pdf_texts(&state, &m.account_id, &m.email_id).await?;
         sources.push(calendar_suggest::Source { date, from, subject, body, documents });
     }
-    calendar_suggest::from_messages(&state.db, &sources).await
+    let account_id = messages.first().map(|m| m.account_id.as_str()).unwrap_or_default();
+    calendar_suggest::from_messages(&state.db, account_id, &sources).await
 }
 
 /// Link a mail and its tickets to an event; returns the title with the mail's references appended.

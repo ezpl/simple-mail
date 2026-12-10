@@ -4801,7 +4801,7 @@
   let suggestAsked = '';
   $effect(() => {
     const m = selectedEmail;
-    const accountId = activeAccountId;
+    const accountId = m ? ownerOf(m.id) || activeAccountId : activeAccountId;
     // Read once the body is there; the backend answers from its stored reading after the first time.
     const key = m && m.body && accountId ? m.id : '';
     if (key === suggestAsked) return;
@@ -4812,7 +4812,7 @@
     if (!m || !key || !accountId) return;
     // Answers from the store and messages that are not read come back at once; only a real read shows.
     const slow = setTimeout(() => { if (selectedEmailId === m.id) calendarReading = true; }, 400);
-    calendarSuggestion(m.id)
+    calendarSuggestion(accountId, m.id)
       .then((s) => { if (s && selectedEmailId === m.id) calendarSuggest = { emailId: m.id, accountId, s }; })
       .catch((err) => { if (selectedEmailId === m.id) calendarError = { emailId: m.id, text: String(err) }; })
       .finally(() => { clearTimeout(slow); if (selectedEmailId === m.id) calendarReading = false; });

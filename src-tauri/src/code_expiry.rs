@@ -1,6 +1,6 @@
 //! code_expiry.rs — One-time code mail moved to Deleted when its code expires.
 //!
-//! With the setting on (`ai_code_expiry_since` holds when it was switched on) and a language model
+//! With the setting on for the account (`ai_code_expiry_since:<account>` holds when) and a language model
 //! configured, new Inbox mail dated after that moment is read by the AI service once: is it a one-time
 //! or sign-in code, and what lifetime does it state? The expiry, counted from the message date, is stored
 //! and survives a restart. While the app is open, a message whose expiry has passed moves to Deleted,
@@ -19,7 +19,7 @@ use crate::ai_config;
 use crate::llm_client::{ChatMessage, ChatOptions, HttpLlmClient, LlmClient};
 use crate::{events, mail_service};
 
-/// Settings key: the moment the setting was switched on (RFC 3339), '' or absent when off.
+/// Settings key, followed by ":<account>": when the account switched it on (RFC 3339), '' or absent when off.
 pub const SETTING: &str = "ai_code_expiry_since";
 /// A stated lifetime longer than this is not a one-time code's.
 const MAX_LIFETIME_HOURS: i64 = 24;
@@ -101,9 +101,10 @@ fn parse_date(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&Utc))
 }
 
-/// When the setting was switched on, if it is on.
-fn enabled_since(conn: &Connection) -> Option<DateTime<Utc>> {
-    let v: Option<String> = conn.query_row("SELECT value FROM settings WHERE key = ?1", [SETTING], |r| r.get(0)).optional().ok().flatten();
+/// When the account switched the setting on, if it is on. Its mail goes to the AI service only then.
+fn enabled_since(conn: &Connection, account_id: &str) -> Option<DateTime<Utc>> {
+    let key = format!("{SETTING}:{account_id}");
+    let v: Option<String> = conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional().ok().flatten();
     parse_date(v.as_deref().unwrap_or(""))
 }
 
@@ -171,7 +172,7 @@ async fn read(client: &HttpLlmClient, model: &str, c: &Candidate) -> Option<Read
 pub async fn judge_new_mail(db: &Arc<Mutex<Connection>>, app: &AppHandle, account_id: &str) -> Result<usize, String> {
     let (cfg, list) = {
         let conn = db.lock().map_err(|e| e.to_string())?;
-        let Some(since) = enabled_since(&conn) else { return Ok(0) };
+        let Some(since) = enabled_since(&conn, account_id) else { return Ok(0) };
         let cfg = ai_config::load_ai_config(&conn).map_err(|e| e.to_string())?;
         if !cfg.enabled || !cfg.has_language_model() {
             return Ok(0);
@@ -206,9 +207,6 @@ pub fn sweep(db: &Arc<Mutex<Connection>>, app: &AppHandle) {
     let now = Utc::now();
     let rows: Vec<(String, String, String, String, bool, bool)> = {
         let Ok(conn) = db.lock() else { return };
-        if enabled_since(&conn).is_none() {
-            return;
-        }
         let Ok(mut stmt) = conn.prepare(
             "SELECT c.email_id, c.account_id, c.expires_at, e.folder, e.is_starred, e.is_replied
              FROM code_expiry c JOIN emails e ON e.id = c.email_id WHERE c.state = 'pending'",
@@ -216,7 +214,7 @@ pub fn sweep(db: &Arc<Mutex<Connection>>, app: &AppHandle) {
         let Ok(rows) = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, i64>(4)? != 0, r.get::<_, i64>(5)? != 0))) else {
             return;
         };
-        rows.filter_map(|r| r.ok()).collect()
+        rows.filter_map(|r| r.ok()).filter(|r: &(String, String, String, String, bool, bool)| enabled_since(&conn, &r.1).is_some()).collect()
     };
     let state = app.state::<crate::AppState>();
     for (id, account, expires_at, folder, flagged, replied) in rows {
@@ -259,6 +257,18 @@ mod tests {
 
     fn code(minutes: Option<f64>, expires_at: Option<&str>) -> Reading {
         Reading { one_time_code: true, certain: true, lifetime_minutes: minutes, expires_at: expires_at.map(str::to_string) }
+    }
+
+    #[test]
+    fn mail_is_read_only_for_an_account_that_switched_it_on() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO settings VALUES ('ai_code_expiry_since:a', '2026-12-10T10:00:00Z'), ('ai_code_expiry_since', '2026-12-10T10:00:00Z');",
+        )
+        .unwrap();
+        assert!(enabled_since(&conn, "a").is_some());
+        assert!(enabled_since(&conn, "b").is_none());
     }
 
     #[test]

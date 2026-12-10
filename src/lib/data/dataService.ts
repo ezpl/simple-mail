@@ -852,10 +852,10 @@ export interface LinkedMail {
   attachments: { index: number; filename: string }[];
 }
 
-export async function calendarSuggestion(emailId: string): Promise<CalendarSuggestion | null> {
+export async function calendarSuggestion(accountId: string, emailId: string): Promise<CalendarSuggestion | null> {
   const inv = isTauri() ? await getInvoke() : null;
   if (!inv) return null;
-  return (await inv('calendar_suggestion', { emailId })) as CalendarSuggestion | null;
+  return (await inv('calendar_suggestion', { accountId, emailId })) as CalendarSuggestion | null;
 }
 
 /** One event from the selected messages and their PDF text, by the AI service. Rejects with why not. */

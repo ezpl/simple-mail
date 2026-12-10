@@ -593,7 +593,15 @@
     "serverSettings": "Server settings",
     "font": "Font",
     "fontSystem": "System font",
-    "fontSyne": "Syne headings + Geist text"
+    "fontSyne": "Syne headings + Geist text",
+    "aiJunkFilterDescription": "Moves junk and phishing mail to Junk.",
+    "aiJunkFilterStatement": "Sends sender, subject and start of text of new Inbox mail.",
+    "aiPriorityDetectDescription": "Marks mail that matters as Priority.",
+    "aiPriorityDetectStatement": "Sends sender, subject and start of text of new Inbox mail.",
+    "aiReplyDetectDescription": "Marks mail that a reply cannot reach.",
+    "aiReplyDetectStatement": "Sends sender, subject, headers and start of text of received mail.",
+    "aiExternalAccessDescription": "Lets an agent with an app key use this account.",
+    "aiExternalAccessStatement": "The agent can read this account's mail."
   },
   "contacts": {
     "toggleMuted": "Toggle muted contacts",
@@ -1189,19 +1197,17 @@
   "codeExpiry": {
     "movedTooltip": "A one-time code that has expired, moved to Deleted by the AI service's reading of its lifetime",
     "title": "One-time codes",
-    "description": "Sign-in and verification code mail moves to Deleted when its code expires, as the message states it (\"expires in 10 minutes\" or a time). Only mail that arrives after this is switched on; mail without a stated expiry, flagged or replied to, moved out of the Inbox or brought back by hand stays. Expired codes are moved only while Simple Mail is open.",
-    "enable": "Move expired one-time codes to Deleted",
+    "description": "Moves code mail to Deleted when its code expires. Flagged, replied or moved mail stays.",
     "needsLanguageModel": "Needs a language model under Model API.",
-    "aiStatement": "The sender, subject, date and the start of the text of each new Inbox message are sent to the AI service to recognise a one-time code and its lifetime."
+    "aiStatement": "Sends sender, subject, date and start of text of new Inbox mail."
   },
   "calendarSuggest": {
     "title": "Add to calendar",
-    "description": "A message with one of the accounts' own addresses in To is read by the AI service when it is opened, once per message. A meeting, trip, appointment or deadline found in it is offered at the top of the message; a click opens the event filled in and still editable, and nothing is added until it is saved. Tickets in the same or a later mail join the event, and a booking reference the mail labels goes in the event title. Mail carrying a calendar invitation is left out.",
-    "enable": "Suggest calendar events from mail",
+    "description": "Offers an event found in opened mail. Nothing is added until it is saved.",
     "calendar": "Calendar",
     "chooseCalendar": "Choose a calendar",
     "needsCalendar": "Suggestions start once a calendar is chosen.",
-    "aiStatement": "The sender, subject, date and the start of the text of each opened message addressed to one of the accounts' own addresses are sent to the AI service, once per message, to find an event with its time, place and labelled references. For a booking or ticket confirmation whose time is only in its PDF attachments, the text of those PDFs (up to 5 MB each) is sent too.",
+    "aiStatement": "Sends sender, subject, date and start of text of opened mail addressed to you; for booking confirmations, PDF text too.",
     "found": "{title}, {when}",
     "addToCalendar": "Add to calendar",
     "belongs": "Belongs to {event}",

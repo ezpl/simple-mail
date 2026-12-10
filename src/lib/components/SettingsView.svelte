@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { onMount, untrack } from 'svelte';
   import { initialsOf } from '$lib/initials';
 
@@ -1679,18 +1680,6 @@
     void loadMailRules();
   });
 
-  // ── One-time codes: the moment the setting was switched on, '' when off ──
-  const CODE_EXPIRY_KEY = 'ai_code_expiry_since';
-  let codeExpirySince = $state('');
-  $effect(() => {
-    if (selectedTab !== 'ai') return;
-    loadSetting(CODE_EXPIRY_KEY).then((v) => { codeExpirySince = v ?? ''; }).catch(() => {});
-  });
-  function toggleCodeExpiry() {
-    codeExpirySince = codeExpirySince ? '' : new Date().toISOString();
-    fireSetSetting(CODE_EXPIRY_KEY, codeExpirySince);
-  }
-
   // ── Invitation replies: the moment the setting was switched on, '' when off ──
   const INVITE_REPLIES_KEY = 'invite_replies_since';
   let inviteRepliesSince = $state('');
@@ -1703,15 +1692,28 @@
     fireSetSetting(INVITE_REPLIES_KEY, inviteRepliesSince);
   }
 
-  // ── Calendar suggestions: the target calendar as "account|calendar", '' when off ──
-  const CALENDAR_SUGGEST_KEY = 'ai_calendar_target';
+  // ── Per account: one-time codes (when switched on) and calendar suggestions (the target calendar
+  // as "account|calendar"), each '' when off ──
+  const codeExpiryKey = (accountId: string) => `ai_code_expiry_since:${accountId}`;
+  const calendarSuggestKey = (accountId: string) => `ai_calendar_target:${accountId}`;
+  let codeExpirySince = $state('');
   let calendarTarget = $state('');
   /** Switched on and waiting for a calendar: nothing is stored until one is chosen. */
   let calendarChoosing = $state(false);
   $effect(() => {
-    if (selectedTab !== 'ai') return;
-    loadSetting(CALENDAR_SUGGEST_KEY).then((v) => { calendarTarget = v ?? ''; }).catch(() => {});
+    const id = selectedAccountId;
+    codeExpirySince = '';
+    calendarTarget = '';
+    calendarChoosing = false;
+    if (!id) return;
+    loadSetting(codeExpiryKey(id)).then((v) => { if (selectedAccountId === id) codeExpirySince = v ?? ''; }).catch(() => {});
+    loadSetting(calendarSuggestKey(id)).then((v) => { if (selectedAccountId === id) calendarTarget = v ?? ''; }).catch(() => {});
   });
+  function toggleCodeExpiry() {
+    if (!selectedAccountId) return;
+    codeExpirySince = codeExpirySince ? '' : new Date().toISOString();
+    fireSetSetting(codeExpiryKey(selectedAccountId), codeExpirySince);
+  }
   let calendarTargetOptions = $derived(calendarPickerOptions(
     accounts.flatMap((a) => a.calendarCategories.filter((c) => c.group !== 'other').map((c) => ({ ...c, accountId: a.id }))),
     accounts.length > 1 ? accounts.map((a) => ({ id: a.id, label: a.email, name: a.name, email: a.email, color: a.color, initials: a.initials })) : [],
@@ -1721,7 +1723,7 @@
     if (calendarTarget || calendarChoosing) {
       calendarTarget = '';
       calendarChoosing = false;
-      fireSetSetting(CALENDAR_SUGGEST_KEY, '');
+      if (selectedAccountId) fireSetSetting(calendarSuggestKey(selectedAccountId), '');
     } else {
       calendarChoosing = true;
     }
@@ -1729,7 +1731,7 @@
   function chooseCalendarTarget(v: unknown) {
     calendarTarget = String(v ?? '');
     calendarChoosing = !calendarTarget;
-    fireSetSetting(CALENDAR_SUGGEST_KEY, calendarTarget);
+    if (selectedAccountId) fireSetSetting(calendarSuggestKey(selectedAccountId), calendarTarget);
   }
 
   // ── Mail rules ──
@@ -2229,6 +2231,30 @@
           {#snippet copyIcon()}
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
           {/snippet}
+
+{#snippet aiFeature(title: string, description: string, statement: string, on: boolean, disabled: boolean, toggle: () => void, extra?: Snippet)}
+  <section class="settings-section">
+    <h4 class="section-title"><span class="ai-mark">AI</span> {t(title)}</h4>
+    <p class="dav-description">{t(description)}</p>
+    <div class="detail-form">
+      <div class="form-row toggle-row">
+        <button type="button" class="toggle-switch" class:on aria-pressed={on} aria-label={t(title)} {disabled} onclick={toggle}>
+          <span class="toggle-knob"></span>
+        </button>
+      </div>
+      {@render extra?.()}
+      <p class="dav-description"><strong>{t('settings.aiPrivacyLabel')}</strong> {t(statement)}</p>
+    </div>
+  </section>
+{/snippet}
+
+{#snippet calendarPicker()}
+  <div class="form-row">
+    <label class="form-label" for="calendar-suggest-target">{t('calendarSuggest.calendar')}</label>
+    <Select id="calendar-suggest-target" value={calendarTarget} options={calendarTargetOptions} placeholder={t('calendarSuggest.chooseCalendar')} onchange={chooseCalendarTarget} />
+  </div>
+  {#if calendarChoosing}<p class="dav-description">{t('calendarSuggest.needsCalendar')}</p>{/if}
+{/snippet}
 
 <div class="settings-overlay" onmousedown={(e) => { backdropPressed = e.target === e.currentTarget; }} onclick={(e) => { if (backdropPressed && e.target === e.currentTarget) onClose(); }} role="presentation">
   <div class="settings-panel" bind:this={settingsPanelEl} onclick={(e) => e.stopPropagation()} onkeydown={handleSettingsKeydown} role="dialog" tabindex="-1">
@@ -3478,47 +3504,6 @@
             </div>
           </section>
 
-          {#if aiForm.enabled}
-            <section class="settings-section">
-              <h4 class="section-title"><span class="ai-mark">AI</span> {t('codeExpiry.title')}</h4>
-              <p class="dav-description">{t('codeExpiry.description')}</p>
-              <div class="detail-form">
-                <div class="form-row toggle-row">
-                  <button type="button" class="toggle-switch" class:on={!!codeExpirySince} aria-pressed={!!codeExpirySince} aria-label={t('codeExpiry.enable')}
-                    disabled={!aiForm.baseUrl.trim()} onclick={toggleCodeExpiry}>
-                    <span class="toggle-knob"></span>
-                  </button>
-                  <span class="form-label toggle-label">{t('codeExpiry.enable')}</span>
-                </div>
-                {#if !aiForm.baseUrl.trim()}<p class="dav-description">{t('codeExpiry.needsLanguageModel')}</p>{/if}
-                <p class="dav-description"><strong>{t('settings.aiPrivacyLabel')}</strong> {t('codeExpiry.aiStatement')}</p>
-              </div>
-            </section>
-
-            <section class="settings-section">
-              <h4 class="section-title"><span class="ai-mark">AI</span> {t('calendarSuggest.title')}</h4>
-              <p class="dav-description">{t('calendarSuggest.description')}</p>
-              <div class="detail-form">
-                <div class="form-row toggle-row">
-                  <button type="button" class="toggle-switch" class:on={!!calendarTarget || calendarChoosing} aria-pressed={!!calendarTarget || calendarChoosing} aria-label={t('calendarSuggest.enable')}
-                    disabled={!aiForm.baseUrl.trim()} onclick={toggleCalendarSuggest}>
-                    <span class="toggle-knob"></span>
-                  </button>
-                  <span class="form-label toggle-label">{t('calendarSuggest.enable')}</span>
-                </div>
-                {#if calendarTarget || calendarChoosing}
-                  <div class="form-row">
-                    <label class="form-label" for="calendar-suggest-target">{t('calendarSuggest.calendar')}</label>
-                    <Select id="calendar-suggest-target" value={calendarTarget} options={calendarTargetOptions} placeholder={t('calendarSuggest.chooseCalendar')} onchange={chooseCalendarTarget} />
-                  </div>
-                  {#if calendarChoosing}<p class="dav-description">{t('calendarSuggest.needsCalendar')}</p>{/if}
-                {/if}
-                {#if !aiForm.baseUrl.trim()}<p class="dav-description">{t('codeExpiry.needsLanguageModel')}</p>{/if}
-                <p class="dav-description"><strong>{t('settings.aiPrivacyLabel')}</strong> {t('calendarSuggest.aiStatement')}</p>
-              </div>
-            </section>
-          {/if}
-
           <section class="settings-section">
             <h4 class="section-title">{t('settings.aiModelApi')}</h4>
             <p class="dav-description">{t('settings.aiModelApiDesc')}</p>
@@ -4150,25 +4135,17 @@
           <section class="settings-section">
             <h4 class="section-title">{t('settings.ai')}</h4>
             <p class="dav-description">{t('settings.aiAccountFeaturesDesc')}</p>
-            <div class="detail-form">
-              {#each AI_FEATURE_ROWS as row}
-                <div class="form-row toggle-row">
-                  <button
-                    type="button"
-                    class="toggle-switch"
-                    class:on={selectedAccountAiFeatures[row.key]}
-                    disabled={!selectedAccount || aiFeatureBusy === selectedAccountId}
-                    aria-pressed={selectedAccountAiFeatures[row.key]}
-                    aria-label={t(row.labelKey)}
-                    onclick={() => selectedAccountId && toggleAiFeature(selectedAccountId, row.key)}
-                  >
-                    <span class="toggle-knob"></span>
-                  </button>
-                  <span class="form-label toggle-label">{t(row.labelKey)}</span>
-                </div>
-              {/each}
-            </div>
+            {#if !aiForm.baseUrl.trim()}<p class="dav-description">{t('codeExpiry.needsLanguageModel')}</p>{/if}
           </section>
+
+          {#each AI_FEATURE_ROWS as row}
+            {@render aiFeature(row.labelKey, row.labelKey + 'Description', row.labelKey + 'Statement', selectedAccountAiFeatures[row.key],
+              !selectedAccount || aiFeatureBusy === selectedAccountId, () => selectedAccountId && toggleAiFeature(selectedAccountId, row.key))}
+          {/each}
+          {@render aiFeature('codeExpiry.title', 'codeExpiry.description', 'codeExpiry.aiStatement', !!codeExpirySince,
+            !selectedAccount || (!codeExpirySince && !aiForm.baseUrl.trim()), toggleCodeExpiry)}
+          {@render aiFeature('calendarSuggest.title', 'calendarSuggest.description', 'calendarSuggest.aiStatement', !!calendarTarget || calendarChoosing,
+            !selectedAccount || (!calendarTarget && !aiForm.baseUrl.trim()), toggleCalendarSuggest, calendarTarget || calendarChoosing ? calendarPicker : undefined)}
 
           {/if}
 
