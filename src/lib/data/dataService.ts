@@ -178,6 +178,13 @@ export async function getAccountOfflineDownload(accountId: string): Promise<bool
   return (await inv('get_account_offline_download', { accountId })) as boolean;
 }
 
+/** Copies a saved event, whole, into any account's calendar; `move` then removes the original. Resolves the copy's id. */
+export async function copyCalendarEvent(accountId: string, eventId: string, targetAccountId: string, targetCalendarId: string, move: boolean): Promise<string> {
+  const inv = await getInvoke();
+  if (!inv) throw new Error('Not available');
+  return (await inv('copy_calendar_event', { accountId, eventId, targetAccountId, targetCalendarId, removeSource: move })) as string;
+}
+
 /** Sends an emoji reaction to a stored message; rejects with the reason it was not sent. */
 export async function sendReaction(accountId: string, emailId: string, emoji: string): Promise<void> {
   const inv = await getInvoke();

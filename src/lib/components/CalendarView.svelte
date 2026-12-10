@@ -31,7 +31,10 @@
     categories: CalendarCategory[];
     viewMode: CalendarViewMode;
     contacts?: FullContact[];
-    onSaveEvent?: (event: CalendarEvent) => void;
+    /** `accountId` is the chosen calendar's account; a saved event whose calendar changed moves there. */
+    onSaveEvent?: (event: CalendarEvent, accountId?: string) => void;
+    /** A copy of a saved event in the chosen calendar, of any account. */
+    onDuplicateEvent?: (eventId: string, accountId: string | undefined, calendarId: string) => void;
     onDeleteEvent?: (eventId: string, instanceDate?: string, deleteMode?: 'single' | 'future' | 'all') => void;
     requestNewEvent?: number;
     onResetNewEvent?: () => void;
@@ -51,7 +54,7 @@
     accountGroups?: AccountGroup[];
   }
 
-  let { events, categories, viewMode, contacts = [], onSaveEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest, onRespondEvent, onVisibilityChange, ownAddresses = [], accountGroups = [] }: Props = $props();
+  let { events, categories, viewMode, contacts = [], onSaveEvent, onDuplicateEvent, onDeleteEvent, requestNewEvent, onResetNewEvent, prefillMeeting = null, onResetPrefillMeeting, searchQuery = '', calFocusedPane = 'none', calInnerPane = 'none', onFocusPaneRequest, onRespondEvent, onVisibilityChange, ownAddresses = [], accountGroups = [] }: Props = $props();
 
   /** Someone else organised it: only the user's own answer can change. */
   function isInvitation(e: CalendarEvent): boolean {
@@ -728,7 +731,11 @@
   });
   let evLocation = $state('');
   let evDescription = $state('');
-  let evCalendarId = $state('');
+  // The chosen calendar as "account|calendar": two accounts may use the same calendar id.
+  let evCalendarKey = $state('');
+  const calendarKey = (c: CalendarCategory | undefined) => (c ? `${c.accountId ?? ''}|${c.id}` : '');
+  let evCalendarId = $derived(evCalendarKey.slice(evCalendarKey.indexOf('|') + 1));
+  let evCalendarAccount = $derived(evCalendarKey.slice(0, Math.max(0, evCalendarKey.indexOf('|'))) || undefined);
   let evIsAllDay = $state(false);
   let evIsOnline = $state(false);
   let evMeetingUrl = $state('');
@@ -821,11 +828,9 @@
     { value: 'yearly',  label: t('calendar.years') },
   ]);
 
-  // A saved event stays in its own account; a new one may go to any account's calendar.
-  let evAccountId = $state<string | undefined>();
+  // Any account's calendar, for a new event and for moving or duplicating a saved one.
   let calendarOptions = $derived(categories
-    .filter((c) => !evAccountId || c.accountId === evAccountId)
-    .map((c) => ({ value: c.id, label: accountGroups.length ? `${calendarDisplayName(c)} (${accountGroups.find((g) => g.id === c.accountId)?.label ?? ''})` : calendarDisplayName(c) })));
+    .map((c) => ({ value: calendarKey(c), label: accountGroups.length ? `${calendarDisplayName(c)} (${accountGroups.find((g) => g.id === c.accountId)?.label ?? ''})` : calendarDisplayName(c) })));
 
   let showDeleteRecurDialog = $state(false);
   let pendingDeleteEvent = $state<CalendarEvent | null>(null);
@@ -906,8 +911,7 @@
     evTitle = '';
     evLocation = '';
     evDescription = '';
-    evCalendarId = categories[0]?.id ?? '';
-    evAccountId = undefined;
+    evCalendarKey = calendarKey(categories[0]);
     evIsAllDay = false;
     evIsOnline = false;
     evMeetingUrl = '';
@@ -937,8 +941,7 @@
     evTitle = event.title;
     evLocation = event.location ?? '';
     evDescription = event.description ?? '';
-    evCalendarId = event.calendarId;
-    evAccountId = categories.find((c) => c.id === event.calendarId)?.accountId;
+    evCalendarKey = calendarKey(categories.find((c) => c.id === event.calendarId));
     evIsAllDay = event.isAllDay;
     evIsOnline = event.isOnlineMeeting ?? false;
     evMeetingUrl = event.meetingUrl ?? '';
@@ -1007,7 +1010,7 @@
     const endDays = evIsAllDay && evEndDays > 0 && eh === 0 && em === 0 ? evEndDays - 1 : evEndDays;
     const end = new Date(y, m - 1, d + endDays, evIsAllDay ? 23 : eh, evIsAllDay ? 59 : em);
     if (end < start) { document.getElementById('ev-end')?.focus(); return; }
-    const cat = categories.find((c) => c.id === evCalendarId);
+    const cat = categories.find((c) => calendarKey(c) === evCalendarKey);
 
     // Auto-set yearly recurrence for birthday/anniversary calendars
     const catName = (cat?.name ?? '').toLowerCase();
@@ -1039,7 +1042,7 @@
       alertMinutes: evAlertMinutes ?? undefined,
     };
 
-    onSaveEvent?.(ev);
+    onSaveEvent?.(ev, evCalendarAccount);
     if (!editingEventId) selection = null;
     showEventModal = false;
   }
@@ -1917,7 +1920,7 @@
 
         <div class="ev-field">
           <label class="ev-label" for="ev-calendar">{t('calendar.calendarLabel')}</label>
-          <Select id="ev-calendar" bind:value={evCalendarId} options={calendarOptions} />
+          <Select id="ev-calendar" bind:value={evCalendarKey} options={calendarOptions} />
         </div>
 
         <div class="ev-field">
@@ -1984,6 +1987,10 @@
       <div class="ev-modal-footer">
         {#if editingEventId}
           <button class="btn btn-danger" onclick={deleteEvent}>{t('common.delete')}</button>
+          {#if onDuplicateEvent}
+            <button class="btn btn-secondary" data-tooltip={t('calendar.duplicateHint')}
+              onclick={() => { if (editingEventId) onDuplicateEvent(editingEventId, evCalendarAccount, evCalendarId); closeEventModal(); }}>{t('calendar.duplicate')}</button>
+          {/if}
         {/if}
         <div class="ev-footer-spacer"></div>
         <button class="btn btn-secondary" onclick={closeEventModal}>{t('common.cancel')}</button>

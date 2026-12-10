@@ -66,6 +66,7 @@
     saveLastImportCalendar,
     getOfflineDownloadStatus,
     sendReaction as sendReactionCommand,
+    copyCalendarEvent,
     addIgnoredAddress,
     removeIgnoredAddress,
     getIgnoredAddresses,
@@ -4269,9 +4270,9 @@
   }
 
   /** `notify: false` files the event without mailing its attendees; `sequence` is a filed invitation's own. */
-  function handleSaveEvent(event: CalendarEvent, opts: { notify?: boolean; sequence?: number; dtstamp?: string | null; accountId?: string | null; undo?: boolean } = {}) {
+  function handleSaveEvent(event: CalendarEvent, opts: { notify?: boolean; sequence?: number; dtstamp?: string | null; accountId?: string | null; undo?: boolean } = {}): Promise<boolean> {
     const acct = accounts.find((a) => a.id === (opts.accountId ?? eventOwner(event.id) ?? calendarOwner(event.calendarId)));
-    if (!acct) return;
+    if (!acct) return Promise.resolve(false);
 
     const existing = acct.calendarEvents.findIndex((e) => e.id === event.id);
     if (opts.undo === false) {
@@ -4282,7 +4283,7 @@
       pushUndo({ view: 'calendar', action: 'createEvent', eventId: event.id }, t('toast.eventCreated'));
     }
 
-    fireSaveCalendarEvent({
+    return fireSaveCalendarEvent({
       accountId: acct.id, eventId: event.id, title: event.title,
       start: event.start.toISOString(), end: event.end.toISOString(),
       location: event.location, description: event.description,
@@ -4293,6 +4294,38 @@
       organizer: foreignOrganizer(event.organizer, addressesOf(acct.id)), uid: event.uid,
       notify: opts.notify, sequence: opts.sequence, sourceTzid: event.sourceTzid, dtstamp: opts.dtstamp,
     });
+  }
+
+  /** What an edit can change besides the calendar. */
+  const eventFields = (e: CalendarEvent) => JSON.stringify([e.title, +e.start, +e.end, e.location ?? '', e.description ?? '', e.isAllDay,
+    !!e.isOnlineMeeting, e.meetingUrl ?? '', e.alertMinutes ?? null, (e.attendees ?? []).map((a) => `${a.email} ${a.role}`),
+    e.recurrence ? [e.recurrence.freq, e.recurrence.interval, e.recurrence.endDate ?? '', e.recurrence.byDay ?? ''] : null]);
+
+  /** The form's save. A saved event whose calendar changed keeps its edits in its own calendar, then moves whole, to any account. */
+  async function saveOrMoveEvent(event: CalendarEvent, accountId?: string) {
+    const owner = eventOwner(event.id);
+    const stored = accounts.find((a) => a.id === owner)?.calendarEvents.find((e) => e.id === event.id);
+    if (!owner || !stored) { void handleSaveEvent(event, { accountId: accountId ?? null }); return; }
+    const target = accountId ?? owner;
+    if (target === owner && stored.calendarId === event.calendarId) { void handleSaveEvent(event); return; }
+    if (eventFields(stored) !== eventFields(event) && !(await handleSaveEvent({ ...event, calendarId: stored.calendarId }))) return;
+    try {
+      await copyCalendarEvent(owner, event.id, target, event.calendarId, true);
+      showToast(t('toast.eventMoved'));
+    } catch (err) {
+      showToast(t('toast.eventCopyFailed', { error: String(err) }));
+    }
+  }
+
+  async function duplicateEvent(eventId: string, accountId: string | undefined, calendarId: string) {
+    const owner = eventOwner(eventId);
+    if (!owner) return;
+    try {
+      await copyCalendarEvent(owner, eventId, accountId ?? owner, calendarId, false);
+      showToast(t('toast.eventDuplicated'));
+    } catch (err) {
+      showToast(t('toast.eventCopyFailed', { error: String(err) }));
+    }
   }
 
   function handleDeleteEvent(eventId: string, instanceDate?: string, deleteMode?: 'single' | 'future' | 'all') {
@@ -4778,7 +4811,8 @@
             categories={calendarCategories}
             viewMode={calendarViewMode}
             contacts={allContacts}
-            onSaveEvent={handleSaveEvent}
+            onSaveEvent={saveOrMoveEvent}
+            onDuplicateEvent={duplicateEvent}
             onDeleteEvent={handleDeleteEvent}
             onRespondEvent={handleRespondEvent}
             onVisibilityChange={saveCalendarVisibility}

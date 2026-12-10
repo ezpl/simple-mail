@@ -5821,6 +5821,195 @@ async fn delete_calendar_event(
     result
 }
 
+/// Copies an event, whole, into any account's calendar and returns the copy's id; with
+/// `remove_source` it is a move, and the original goes only once the copy is stored.
+///
+/// The server's own iCalendar text is copied, so the rule, its exceptions and properties
+/// the app does not edit travel unchanged; an event without a server copy is written from
+/// what the app stores. A move keeps the UID, a duplicate gets a new one. Nobody is mailed:
+/// no invitation for the copy, no cancellation for the original.
+#[tauri::command]
+async fn copy_calendar_event(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    event_id: String,
+    target_account_id: String,
+    target_calendar_id: String,
+    remove_source: bool,
+) -> Result<String, String> {
+    let seq = state.next_seq();
+    let (src_login, src_dav, src_res, stored, online) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let login = login::resolve(&conn, &account_id).map_err(|e| e.to_string())?;
+        let dav = sync_state::load_caldav_settings(&conn, &login).map_err(|e| e.to_string())?;
+        let res: Option<(String, String, String)> = conn.query_row(
+            "SELECT collection_url, resource_url, etag FROM caldav_resource_state WHERE account_id = ?1 AND event_id = ?2",
+            rusqlite::params![login.as_str(), event_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).ok();
+        let online: (i32, Option<String>) = conn.query_row(
+            "SELECT is_online_meeting, meeting_url FROM calendar_events WHERE id = ?1",
+            rusqlite::params![event_id], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).map_err(|_| "The event is no longer stored".to_string())?;
+        (login.as_str().to_string(), dav, res, stored_event(&conn, &event_id), online)
+    };
+    let (dst_login, dst_dav) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let login = login::resolve(&conn, &target_account_id).map_err(|e| e.to_string())?;
+        if !calendar_belongs(&conn, login.as_str(), &target_calendar_id) {
+            return Err("The chosen calendar is not one of that account's.".to_string());
+        }
+        (login.as_str().to_string(), sync_state::load_caldav_settings(&conn, &login).map_err(|e| e.to_string())?)
+    };
+
+    let server_copy = match (&src_dav, &src_res) {
+        (Some(d), Some((coll, res, _))) if res.starts_with("http") => caldav_client::multiget_raw(coll, &d.username, &d.password, std::slice::from_ref(res))
+            .await
+            .map_err(|e| format!("Couldn't read the event from the server: {e:#}"))?
+            .into_iter()
+            .next()
+            .map(|(_, _, ical)| ical),
+        _ => None,
+    };
+    let ical = match server_copy {
+        Some(ical) => ical,
+        None => caldav_client::build_ical_event_public(&stored.ok_or("The event is no longer stored")?),
+    };
+    let new_id = uuid::Uuid::new_v4().to_string();
+    let ical = if remove_source { ical } else { with_uid(&ical, &new_id) };
+
+    let create = async {
+        let on_server = target_calendar_id.starts_with("http://") || target_calendar_id.starts_with("https://");
+        let (res, etag) = match (&dst_dav, on_server) {
+            (Some(d), true) => {
+                let res = format!("{}/{}.ics", target_calendar_id.trim_end_matches('/'), new_id);
+                let etag = caldav_client::put_ical(&res, &d.username, &d.password, ical.clone())
+                    .await
+                    .map_err(|e| format!("Couldn't store the event in the chosen calendar: {e:#}"))?;
+                (res, etag)
+            }
+            (None, true) => return Err("The chosen calendar's account has no calendar server".to_string()),
+            (_, false) => (format!("local://{new_id}.ics"), String::new()),
+        };
+        let evt = caldav_client::parse_ical_event_public(&ical, &res, &etag).ok_or("The event could not be read")?;
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let color: String = conn.query_row(
+            "SELECT color FROM caldav_collection_state WHERE account_id = ?1 AND collection_url = ?2",
+            rusqlite::params![dst_login, target_calendar_id], |r| r.get(0),
+        ).unwrap_or_else(|_| "#0078d4".to_string());
+        let (org_name, org_email) = evt.organizer.clone().unzip();
+        conn.execute(
+            "INSERT INTO calendar_events (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, meeting_url, rrule, exdates, alert_minutes, organizer_name, organizer_email, sequence, source_tzid)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+            rusqlite::params![
+                new_id, dst_login, evt.summary, evt.dtstart, evt.dtend, color, evt.location, evt.description,
+                evt.is_all_day as i32, target_calendar_id, online.0, online.1, evt.rrule,
+                evt.exdates.as_ref().map(|v| v.join(",")), evt.alert_minutes, org_name, org_email, evt.sequence,
+                iana_zone(evt.source_tzid.as_deref()),
+            ],
+        ).map_err(|e| e.to_string())?;
+        insert_attendees(&conn, &new_id, &evt.attendees);
+        conn.execute(
+            "INSERT OR REPLACE INTO caldav_resource_state (account_id, collection_url, resource_url, etag, event_id, uid) VALUES (?1,?2,?3,?4,?5,?6)",
+            rusqlite::params![dst_login, target_calendar_id, res, etag, new_id, evt.uid],
+        ).map_err(|e| e.to_string())?;
+        Ok(new_id.clone())
+    };
+    let remove = || async {
+        if !remove_source {
+            return Ok(());
+        }
+        if let (Some(d), Some((_, res, etag))) = (&src_dav, &src_res) {
+            if res.starts_with("http") {
+                caldav_client::delete_event(res, &d.username, &d.password, etag).await.map_err(|e| format!("{e:#}"))?;
+            }
+        }
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM calendar_events WHERE id = ?1", rusqlite::params![event_id]).ok();
+        conn.execute("DELETE FROM caldav_resource_state WHERE account_id = ?1 AND event_id = ?2", rusqlite::params![src_login, event_id]).ok();
+        Ok(())
+    };
+    let result = create_then_remove(create, remove).await;
+
+    // The copy shows even when the original could not be removed.
+    let copy: Option<CalendarEvent> = state.db.lock().ok().and_then(|conn| {
+        login::view_of(&conn, &target_account_id).ok().and_then(|v| query_events(&conn, &v).into_iter().find(|e| e.id == new_id))
+    });
+    if let Some(event) = copy {
+        events::emit_calendar_event_upserted(&app, events::CalendarEventUpsertedEvent {
+            account_id: target_account_id.clone(), requested_id: new_id.clone(), event, seq,
+        });
+    }
+    if result.is_ok() && remove_source {
+        events::emit_calendar_event_removed(&app, &account_id, &event_id, state.next_seq());
+    }
+    result
+}
+
+/// Makes `create`, then runs `remove` only once `create` succeeded: a copy that fails never
+/// costs the original. A failed `remove` leaves both.
+async fn create_then_remove<T, F, Fut>(create: impl std::future::Future<Output = Result<T, String>>, remove: F) -> Result<T, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    let made = create.await?;
+    remove().await.map_err(|e| format!("The copy was made, but the original could not be removed: {e}"))?;
+    Ok(made)
+}
+
+/// The iCalendar text with every UID set to `uid`; a folded UID line is replaced whole.
+fn with_uid(ical: &str, uid: &str) -> String {
+    let mut out = Vec::new();
+    let mut in_uid = false;
+    for line in ical.split_inclusive('\n') {
+        if in_uid && (line.starts_with(' ') || line.starts_with('\t')) {
+            continue;
+        }
+        in_uid = line.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("UID:"));
+        if in_uid {
+            let ending = &line[line.trim_end_matches(['\r', '\n']).len()..];
+            out.push(format!("UID:{uid}{}", if ending.is_empty() { "\r\n" } else { ending }));
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    out.concat()
+}
+
+/// An event as the app stores it, for one without a server copy.
+fn stored_event(conn: &Connection, event_id: &str) -> Option<caldav_client::ParsedEvent> {
+    type Row = (String, String, String, Option<String>, Option<String>, i32, Option<String>, Option<String>, Option<i32>, Option<String>, Option<String>, i64, Option<String>);
+    let (title, start, end, location, description, all_day, rrule, exdates, alert, org_name, org_email, sequence, tzid): Row = conn.query_row(
+        "SELECT title, start, end, location, description, is_all_day, rrule, exdates, alert_minutes, organizer_name, organizer_email, sequence, source_tzid FROM calendar_events WHERE id = ?1",
+        rusqlite::params![event_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?)),
+    ).ok()?;
+    let uid: String = conn.query_row("SELECT uid FROM caldav_resource_state WHERE event_id = ?1", rusqlite::params![event_id], |r| r.get(0))
+        .ok().filter(|u: &String| !u.is_empty()).unwrap_or_else(|| event_id.to_string());
+    Some(caldav_client::ParsedEvent {
+        uid,
+        summary: title,
+        dtstart: start,
+        dtend: end,
+        location,
+        description,
+        is_all_day: all_day != 0,
+        organizer: org_email.filter(|e| !e.is_empty()).map(|e| (org_name.unwrap_or_default(), e)),
+        attendees: query_event_attendees(conn, event_id).into_iter().map(|a| (a.name, a.email, a.role, a.status.unwrap_or_default())).collect(),
+        rrule: rrule.filter(|r| !r.is_empty()),
+        exdates: exdates.map(|x| x.split(',').map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect()),
+        alert_minutes: alert,
+        source_tzid: tzid,
+        dtstamp: None,
+        recurrence_id: None,
+        sequence: sequence.max(0) as u32,
+        resource_url: String::new(),
+        etag: String::new(),
+    })
+}
+
 /// The zone name when it is an IANA zone; a Windows name or an unknown one is not kept.
 fn iana_zone(tzid: Option<&str>) -> Option<String> {
     tzid.filter(|z| ical_zone::resolve(z).is_some()).map(str::to_string)
@@ -8251,6 +8440,7 @@ pub fn run() {
             search_recipients,
             get_contact_lists,
             list_address_books,
+            copy_calendar_event,
             save_contact_list,
             delete_contact_list,
             toggle_contact_favorite,
@@ -8319,6 +8509,16 @@ fn clear_opened_attachments() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn original_is_removed_only_after_the_copy_is_made() {
+        let removed = std::cell::Cell::new(false);
+        let failed = create_then_remove(async { Err::<(), _>("refused".to_string()) }, || async { removed.set(true); Ok(()) }).await;
+        assert!(failed.is_err() && !removed.get(), "a failed copy must keep the original");
+        let moved = create_then_remove(async { Ok::<_, String>(1) }, || async { removed.set(true); Ok(()) }).await;
+        assert_eq!(moved, Ok(1));
+        assert!(removed.get());
+    }
 
     #[test]
     fn count_ends_the_series() {
