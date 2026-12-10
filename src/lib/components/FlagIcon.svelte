@@ -2,24 +2,30 @@
   import type { FlagState } from '$lib/flag';
 
   let { flag, size = 14 }: { flag: FlagState; size?: number } = $props();
+  const maskId = $props.id();
 </script>
 
-<!-- A swallow-tailed pennant: outline when none, solid red when flagged; a green check disc when completed. -->
-{#if flag === 'completed'}
-  <svg class="flag-icon completed" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
-    <circle cx="12" cy="12" r="10" fill="currentColor" />
-    <path d="m7.5 12.5l3 3l6-6.5" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
-  </svg>
-{:else}
-  <svg class="flag-icon" class:flagged={flag === 'flagged'} width={size} height={size} viewBox="0 0 24 24" aria-hidden="true"
-    fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M5 22V3" />
-    <path d="M5 4h14l-3.5 5l3.5 5H5z" fill={flag === 'flagged' ? 'currentColor' : 'none'} />
-  </svg>
-{/if}
+<!-- A slanted pennant: outline when none, red and filled when flagged; when completed it is faded behind a green tick. -->
+<svg class="flag-icon" class:flagged={flag === 'flagged'} width={size} height={size} viewBox="0 0 24 24" aria-hidden="true"
+  fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+  {#if flag === 'completed'}
+    <!-- The gap around the tick is cut out of the flag, so any row background shows through. -->
+    <mask id={maskId} maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+      <rect width="24" height="24" fill="#fff" stroke="none" />
+      <path d="M6 14l5 5L22 6" stroke="#000" stroke-width="6.5" />
+    </mask>
+  {/if}
+  <g mask={flag === 'completed' ? `url(#${maskId})` : undefined} opacity={flag === 'completed' ? 0.45 : undefined}>
+    <path d="M6 3v18" stroke-width="2" />
+    <path d="M9.5 4.5h11l-4 4.2 1 4.8h-11z" stroke-width="1.7" fill={flag === 'flagged' ? 'currentColor' : 'none'} />
+  </g>
+  {#if flag === 'completed'}
+    <path class="tick" d="M6 14l5 5L22 6" stroke-width="3.4" />
+  {/if}
+</svg>
 
 <style>
-  .flag-icon { flex-shrink: 0; }
+  .flag-icon { flex-shrink: 0; color: var(--text-secondary); }
   .flag-icon.flagged { color: #e5484d; }
-  .flag-icon.completed { color: #2f9e62; }
+  .tick { stroke: #2f9e62; }
 </style>
