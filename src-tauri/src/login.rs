@@ -55,8 +55,8 @@ impl std::fmt::Display for LoginId {
 /// the newtype earns its keep at *function signatures*, where it forces a
 /// caller to resolve rather than pass whatever id is in scope.
 impl rusqlite::ToSql for LoginId {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        self.0.to_sql()
+    fn to_sql(&self, a: rusqlite::types::Assign) -> rusqlite::Result<()> {
+        self.0.to_sql(a)
     }
 }
 
