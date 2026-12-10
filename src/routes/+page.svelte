@@ -1835,7 +1835,7 @@
       const acct = refreshed.find((a) => a.id === prevActiveId);
       if (acct) {
         activeAccountId = acct.id;
-        emails = [...acct.emails];
+        emails = keepBodies(acct.emails);
         calendarCategories = allCategories();
         activeFolder = prevFolder;
         restoreSelection(prevSelectedId);
@@ -1857,7 +1857,7 @@
     const acct = refreshed.find((a) => a.id === activeAccountId);
     if (!acct) return;
     accounts = refreshed;
-    emails = [...acct.emails];
+    emails = keepBodies(acct.emails);
     restoreSelection(selectedEmailId);
   }
 
@@ -1889,7 +1889,7 @@
       const acct = refreshed.find((a) => a.id === prevActiveId);
       if (acct) {
         activeAccountId = acct.id;
-        emails = [...acct.emails];
+        emails = keepBodies(acct.emails);
         calendarCategories = allCategories();
         activeFolder = prevFolder;
         restoreSelection(prevSelectedId);
@@ -1965,7 +1965,7 @@
       const acct = refreshed.find((a) => a.id === prevActiveId);
       if (acct) {
         activeAccountId = acct.id;
-        emails = [...acct.emails];
+        emails = keepBodies(acct.emails);
         calendarCategories = allCategories();
         activeFolder = prevFolder;
         restoreSelection(prevSelectedId);
@@ -2014,7 +2014,7 @@
       accounts = refreshed;
       const acct = refreshed.find((a) => a.id === activeAccountId);
       if (acct) {
-        emails = [...acct.emails];
+        emails = keepBodies(acct.emails);
         calendarCategories = allCategories();
         activeFolder = prevFolder;
         restoreSelection(prevSelectedId);
@@ -2146,6 +2146,13 @@
     if (!unified || !id || composeMode) return;
     untrack(() => showAccount(ownerOf(id)));
   });
+
+  /** A reload lists every body empty. Bodies in hand stay, so an open message is not taken down and drawn
+   *  again; a draft changes under the same id and is taken as loaded. */
+  function keepBodies(next: Email[]): Email[] {
+    const held = new Map(emails.filter((e) => e.body && e.folder !== 'drafts').map((e) => [e.id, e.body]));
+    return next.map((e) => (!e.body && held.has(e.id) ? { ...e, body: held.get(e.id)! } : e));
+  }
 
   /** After a reload the selected message stays selected while it is still listed, else the first listed one. */
   function restoreSelection(prevId: string) {
@@ -2602,7 +2609,7 @@
       // stale. Every earlier upsert (name, colour) left the mail untouched,
       // which is why this only surfaces now.
       if (merged.id === activeAccountId) {
-        emails = [...merged.emails];
+        emails = keepBodies(merged.emails);
         if (selectedEmailId && !merged.emails.some((e) => e.id === selectedEmailId)) {
           selectedEmailId = '';
         }
