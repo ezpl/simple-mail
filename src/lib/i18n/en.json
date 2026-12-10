@@ -1,5 +1,7 @@
 {
   "common": {
+    "viewFailed": "This view stopped because of an error.",
+    "reloadView": "Reload view",
     "save": "Save",
     "cancel": "Cancel",
     "delete": "Delete",

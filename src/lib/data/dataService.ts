@@ -567,10 +567,17 @@ async function applyHiddenCalendars(accounts: Account[]): Promise<Account[]> {
   } catch {
     hiddenCalendars = {};
   }
-  return accounts.map((a) => {
-    const hidden = new Set(hiddenCalendars[a.id] ?? []);
-    return { ...a, calendarCategories: a.calendarCategories.map((c) => ({ ...c, visible: !hidden.has(c.id) })) };
-  });
+  return accounts.map(withHiddenCalendars);
+}
+
+function withHiddenCalendars(a: Account): Account {
+  const hidden = new Set(hiddenCalendars[a.id] ?? []);
+  return { ...a, calendarCategories: a.calendarCategories.map((c) => ({ ...c, visible: !hidden.has(c.id) })) };
+}
+
+/** An account row as the backend echoes it, given real dates and the stored hidden calendars. */
+export function hydrateEchoedAccount(account: Account): Account {
+  return withHiddenCalendars(hydrateAccountDates(account));
 }
 
 /** Store which of an account's calendars are hidden. */

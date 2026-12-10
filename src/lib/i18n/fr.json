@@ -1,5 +1,7 @@
 {
   "common": {
+    "viewFailed": "Cette vue s’est arrêtée à cause d’une erreur.",
+    "reloadView": "Recharger la vue",
     "save": "Enregistrer",
     "cancel": "Annuler",
     "delete": "Supprimer",

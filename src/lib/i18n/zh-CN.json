@@ -1,5 +1,7 @@
 {
   "common": {
+    "viewFailed": "此视图因错误而停止。",
+    "reloadView": "重新加载视图",
     "save": "保存",
     "cancel": "取消",
     "delete": "删除",

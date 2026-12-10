@@ -1,5 +1,7 @@
 {
   "common": {
+    "viewFailed": "Questa vista si è interrotta a causa di un errore.",
+    "reloadView": "Ricarica vista",
     "save": "Salva",
     "cancel": "Annulla",
     "delete": "Elimina",

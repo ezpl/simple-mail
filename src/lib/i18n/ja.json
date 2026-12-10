@@ -1,5 +1,7 @@
 {
   "common": {
+    "viewFailed": "エラーのためこの表示を停止しました。",
+    "reloadView": "表示を再読み込み",
     "save": "保存",
     "cancel": "キャンセル",
     "delete": "削除",

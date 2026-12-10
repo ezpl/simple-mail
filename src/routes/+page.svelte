@@ -48,6 +48,7 @@
     type OutboxEntry,
     getContactLists,
     listAddressBooks,
+    hydrateEchoedAccount,
     type AddressBook,
     recordSenderChoice,
     undoSenderChoice,
@@ -2603,7 +2604,8 @@
   function applySettingsAccountUpsertedEcho(ev: SettingsAccountUpsertedEvent) {
     const existing = accounts.find((a) => a.id === ev.account.id);
     const merged: Account = {
-      ...ev.account,
+      // The echo carries dates as strings; calendar code calls getTime() on them.
+      ...hydrateEchoedAccount(ev.account),
       serverSettings: existing?.serverSettings,
       calDavSettings: existing?.calDavSettings,
       cardDavSettings: existing?.cardDavSettings,
@@ -4933,6 +4935,11 @@
       {/if}
 
       <div class="app-content">
+        <!-- An error in one view stops that view, not the whole window. -->
+        <svelte:boundary onerror={(e) => console.error(e)}>
+        {#snippet failed(_error, reset)}
+          <div class="view-failed">{t('common.viewFailed')} <button type="button" onclick={reset}>{t('common.reloadView')}</button></div>
+        {/snippet}
         {#if activeNav === 'mail'}
           <div style="display:contents">
             <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -5164,6 +5171,7 @@
             {accountGroups}
           />
         {/if}
+        </svelte:boundary>
       </div>
     </div>
   </div>

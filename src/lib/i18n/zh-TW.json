@@ -1,5 +1,7 @@
 {
   "common": {
+    "viewFailed": "此檢視因錯誤而停止。",
+    "reloadView": "重新載入檢視",
     "save": "儲存",
     "cancel": "取消",
     "delete": "刪除",

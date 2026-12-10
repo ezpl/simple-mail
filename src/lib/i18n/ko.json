@@ -1,5 +1,7 @@
 {
   "common": {
+    "viewFailed": "오류로 인해 이 화면이 중지되었습니다.",
+    "reloadView": "화면 다시 불러오기",
     "save": "저장",
     "cancel": "취소",
     "delete": "삭제",

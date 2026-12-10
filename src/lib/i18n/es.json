@@ -1,5 +1,7 @@
 {
   "common": {
+    "viewFailed": "Esta vista se detuvo por un error.",
+    "reloadView": "Recargar vista",
     "save": "Guardar",
     "cancel": "Cancelar",
     "delete": "Eliminar",
