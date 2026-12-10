@@ -528,6 +528,8 @@
     "firstDayOfWeek": "一週的第一天",
     "firstWeekOfYear": "一年的第一週",
     "mailSince": "顯示最近的郵件",
+    "inviteReplies": "處理邀請回覆",
+    "inviteRepliesDescription": "對您所召集會議的回覆會在行程中記錄該人員的狀態，回覆郵件移至封存（帳戶沒有封存時移至刪除的郵件）。附有附註或其他時間的回覆以及已加旗標的郵件保留在收件匣。僅適用於開啟後收到的郵件。",
     "calendarSince": "顯示最近的過去行程",
     "sinceAll": "全部",
     "sinceDay": "天",

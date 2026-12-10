@@ -528,6 +528,8 @@
     "firstDayOfWeek": "Erster Wochentag",
     "firstWeekOfYear": "Erste Woche des Jahres",
     "mailSince": "E-Mails anzeigen aus den letzten",
+    "inviteReplies": "Antworten auf Einladungen verarbeiten",
+    "inviteRepliesDescription": "Eine Antwort zu einem selbst organisierten Termin setzt den Status der Person im Termin, und die Antwort wird archiviert (Gelöscht, wenn das Konto kein Archiv hat). Antworten mit Kommentar oder anderer Zeit sowie markierte E-Mails bleiben im Posteingang. Nur E-Mails, die nach dem Einschalten eintreffen.",
     "calendarSince": "Vergangene Termine anzeigen aus den letzten",
     "sinceAll": "Alles",
     "sinceDay": "Tagen",

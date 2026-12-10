@@ -1295,6 +1295,37 @@ fn keep_overrides(new: &str, old: &str) -> String {
     }
 }
 
+/// One iCalendar resource and its etag.
+pub async fn get_ical(resource_url: &str, username: &str, password: &str) -> Result<(String, String)> {
+    let client = build_client()?;
+    let auth = crate::google_oauth::dav_authorisation(resource_url, username, password).await?;
+    let response = client.get(resource_url).header("Authorization", &auth).send().await.context("CalDAV GET failed")?;
+    if !response.status().is_success() {
+        bail!("CalDAV GET returned {}", response.status());
+    }
+    let etag = response.headers().get("etag").and_then(|v| v.to_str().ok()).unwrap_or("").trim_matches('"').to_string();
+    Ok((response.text().await.context("CalDAV GET failed")?, etag))
+}
+
+/// PUT a resource only while it is still the version with `etag`.
+pub async fn put_ical_if_match(resource_url: &str, username: &str, password: &str, ical: String, etag: &str) -> Result<()> {
+    let client = build_client()?;
+    let auth = crate::google_oauth::dav_authorisation(resource_url, username, password).await?;
+    let mut req = client
+        .put(resource_url)
+        .header("Authorization", &auth)
+        .header("Content-Type", "text/calendar; charset=utf-8")
+        .body(ical);
+    if !etag.is_empty() {
+        req = req.header("If-Match", format!("\"{etag}\""));
+    }
+    let response = req.send().await.context("CalDAV PUT failed")?;
+    if !response.status().is_success() {
+        bail!("CalDAV PUT returned {}", response.status());
+    }
+    Ok(())
+}
+
 /// PUT one iCalendar resource; returns the server's new etag.
 pub async fn put_ical(resource_url: &str, username: &str, password: &str, ical: String) -> Result<String> {
     let client = build_client()?;

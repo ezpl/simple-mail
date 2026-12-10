@@ -1271,6 +1271,7 @@
         subscribeEventUpserted(applyEventUpsertedEcho).then((unlisten) => { unlistenEventUpserted = unlisten; });
         subscribeEventRemoved(applyEventRemovedEcho).then((unlisten) => { unlistenEventRemoved = unlisten; });
         subscribeInvitationResult(applyInvitationResult);
+        listen<{ eventId: string; email: string; status: string }>('calendar:attendee-status', (ev) => applyAttendeeStatus(ev.payload));
         // Phase 3: contact + list echoes.
         subscribeContactUpserted(applyContactUpsertedEcho).then((unlisten) => { unlistenContactUpserted = unlisten; });
         subscribeContactRemoved(applyContactRemovedEcho).then((unlisten) => { unlistenContactRemoved = unlisten; });
@@ -3541,6 +3542,14 @@
   }
 
   /** A rule or the AI moved a message: the row carries the mark. */
+  /** A reply to the user's own invitation was recorded. */
+  function applyAttendeeStatus(ev: { eventId: string; email: string; status: string }) {
+    const answered = (e: CalendarEvent) => e.id === ev.eventId
+      ? { ...e, attendees: e.attendees?.map((a) => (a.email.toLowerCase() === ev.email.toLowerCase() ? { ...a, status: ev.status } : a)) }
+      : e;
+    accounts = accounts.map((a) => ({ ...a, calendarEvents: a.calendarEvents.map(answered) }));
+  }
+
   function applyAutoMovedEcho(ev: { emailId: string; by: string }) {
     patchEmailEverywhere(ev.emailId, (e) => ({ ...e, autoMoved: ev.by }));
   }

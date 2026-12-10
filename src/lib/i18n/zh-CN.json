@@ -528,6 +528,8 @@
     "firstDayOfWeek": "一周的第一天",
     "firstWeekOfYear": "一年的第一周",
     "mailSince": "显示最近的邮件",
+    "inviteReplies": "处理邀请答复",
+    "inviteRepliesDescription": "对您组织的会议的答复会在日程中记录该人员的状态，答复邮件移至存档（账户没有存档时移至已删除）。带备注或其他时间的答复以及已标记的邮件保留在收件箱。仅适用于开启后收到的邮件。",
     "calendarSince": "显示最近的过去日程",
     "sinceAll": "全部",
     "sinceDay": "天",

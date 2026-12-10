@@ -528,6 +528,8 @@
     "firstDayOfWeek": "Premier jour de la semaine",
     "firstWeekOfYear": "Première semaine de l'année",
     "mailSince": "Afficher les messages des derniers",
+    "inviteReplies": "Traiter les réponses aux invitations",
+    "inviteRepliesDescription": "Une réponse à une réunion que vous organisez fixe le statut de la personne dans l’événement, puis la réponse est archivée (Éléments supprimés si le compte n’a pas d’archive). Les réponses avec commentaire ou autre horaire et les messages suivis restent dans la boîte de réception. Uniquement le courrier arrivé après l’activation.",
     "calendarSince": "Afficher les événements passés des derniers",
     "sinceAll": "Tout",
     "sinceDay": "jours",

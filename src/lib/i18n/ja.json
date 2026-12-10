@@ -528,6 +528,8 @@
     "firstDayOfWeek": "週の最初の曜日",
     "firstWeekOfYear": "年の最初の週",
     "mailSince": "表示するメールの期間",
+    "inviteReplies": "招待への返信を処理する",
+    "inviteRepliesDescription": "自分が主催する会議への返信は、予定の参加者の状態を更新し、返信メールをアーカイブに移動します（アーカイブがない場合は削除済み）。コメントや別の時刻を含む返信とフラグ付きのメールは受信トレイに残ります。有効にした後に届いたメールのみ対象です。",
     "calendarSince": "表示する過去の予定の期間",
     "sinceAll": "すべて",
     "sinceDay": "日",

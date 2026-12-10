@@ -528,6 +528,8 @@
     "firstDayOfWeek": "Primo giorno della settimana",
     "firstWeekOfYear": "Prima settimana dell'anno",
     "mailSince": "Mostra la posta degli ultimi",
+    "inviteReplies": "Gestisci le risposte agli inviti",
+    "inviteRepliesDescription": "Una risposta a una riunione da lei organizzata imposta lo stato della persona nell’evento, e la risposta passa in archivio (in Eliminati se l’account non ha un archivio). Le risposte con commento o altro orario e la posta contrassegnata restano in Posta in arrivo. Solo la posta arrivata dopo l’attivazione.",
     "calendarSince": "Mostra gli eventi passati degli ultimi",
     "sinceAll": "Tutto",
     "sinceDay": "giorni",

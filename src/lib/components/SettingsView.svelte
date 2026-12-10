@@ -1691,6 +1691,18 @@
     fireSetSetting(CODE_EXPIRY_KEY, codeExpirySince);
   }
 
+  // ── Invitation replies: the moment the setting was switched on, '' when off ──
+  const INVITE_REPLIES_KEY = 'invite_replies_since';
+  let inviteRepliesSince = $state('');
+  $effect(() => {
+    if (selectedTab !== 'calendar') return;
+    loadSetting(INVITE_REPLIES_KEY).then((v) => { inviteRepliesSince = v ?? ''; }).catch(() => {});
+  });
+  function toggleInviteReplies() {
+    inviteRepliesSince = inviteRepliesSince ? '' : new Date().toISOString();
+    fireSetSetting(INVITE_REPLIES_KEY, inviteRepliesSince);
+  }
+
   // ── Calendar suggestions: the target calendar as "account|calendar", '' when off ──
   const CALENDAR_SUGGEST_KEY = 'ai_calendar_target';
   let calendarTarget = $state('');
@@ -3084,6 +3096,14 @@
                 </button>
                 <span class="form-label toggle-label">{t('tasks.showInCalendar')}</span>
               </div>
+              <div class="form-row toggle-row">
+                <button type="button" class="toggle-switch" class:on={!!inviteRepliesSince} aria-pressed={!!inviteRepliesSince}
+                  aria-label={t('settings.inviteReplies')} onclick={toggleInviteReplies}>
+                  <span class="toggle-knob"></span>
+                </button>
+                <span class="form-label toggle-label">{t('settings.inviteReplies')}</span>
+              </div>
+              <p class="dav-description">{t('settings.inviteRepliesDescription')}</p>
             </div>
           </section>
           </div>

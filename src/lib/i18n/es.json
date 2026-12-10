@@ -528,6 +528,8 @@
     "firstDayOfWeek": "Primer día de la semana",
     "firstWeekOfYear": "Primera semana del año",
     "mailSince": "Mostrar correo de los últimos",
+    "inviteReplies": "Procesar respuestas a invitaciones",
+    "inviteRepliesDescription": "Una respuesta a una reunión organizada por usted fija el estado de la persona en el evento, y la respuesta pasa al archivo (a Eliminados si la cuenta no tiene archivo). Las respuestas con comentario u otra hora y el correo marcado se quedan en la Bandeja de entrada. Solo el correo que llegue después de activarlo.",
     "calendarSince": "Mostrar eventos pasados de los últimos",
     "sinceAll": "Todo",
     "sinceDay": "días",

@@ -41,6 +41,7 @@ mod star_reminders;
 mod sorting;
 mod mail_rules;
 mod code_expiry;
+mod rsvp_replies;
 mod calendar_suggest;
 
 use std::sync::{Arc, Mutex};
@@ -2597,6 +2598,10 @@ async fn sync_mail(
         let app_for_ai = app.clone();
         let acct = event_account_id.clone();
         tauri::async_runtime::spawn(async move {
+            // Answers to the account's own invitations, gated inside on the setting.
+            if let Err(e) = rsvp_replies::run_on_new_mail(&db, &app_for_ai, &acct).await {
+                log::error!("invitation replies [{}] failed: {}", acct, e);
+            }
             // The owner's mail rules first; what they move is out of the Inbox before AI sorting looks.
             match mail_rules::run_on_new_mail(&db, &app_for_ai, &acct).await {
                 Ok(n) if n > 0 => log::info!("mail rules [{}]: moved {} message(s)", acct, n),
@@ -8523,6 +8528,7 @@ pub fn run() {
             star_reminders::init_tables(&conn).expect("failed to initialize star reminder table");
             mail_rules::init_tables(&conn).expect("failed to initialize mail rule tables");
             code_expiry::init_tables(&conn).expect("failed to initialize code expiry table");
+            rsvp_replies::init_tables(&conn).expect("failed to initialize invitation reply table");
             calendar_suggest::init_tables(&conn).expect("failed to initialize calendar suggestion tables");
 
             // Only seed mock data in debug builds (tauri dev).

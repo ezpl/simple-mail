@@ -528,6 +528,8 @@
     "firstDayOfWeek": "한 주의 첫째 요일",
     "firstWeekOfYear": "한 해의 첫째 주",
     "mailSince": "표시할 메일 기간",
+    "inviteReplies": "초대 회신 처리",
+    "inviteRepliesDescription": "직접 주최한 모임에 대한 회신은 일정에서 해당 참석자의 상태를 설정하고, 회신 메일은 보관함으로 이동합니다(보관함이 없으면 지운 편지함). 메모나 다른 시간이 있는 회신과 플래그가 지정된 메일은 받은 편지함에 남습니다. 켠 이후에 도착한 메일만 적용됩니다.",
     "calendarSince": "표시할 지난 일정 기간",
     "sinceAll": "전체",
     "sinceDay": "일",

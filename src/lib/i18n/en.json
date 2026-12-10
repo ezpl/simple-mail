@@ -528,6 +528,8 @@
     "firstDayOfWeek": "First day of the week",
     "firstWeekOfYear": "First week of the year",
     "mailSince": "Show mail from the last",
+    "inviteReplies": "Handle invitation replies",
+    "inviteRepliesDescription": "A reply to a meeting you organise sets that person’s status on the event, and the reply moves to the archive (Deleted when the account has none). Replies with a comment or another time, and flagged mail, stay in the Inbox. Only mail that arrives after this is switched on.",
     "calendarSince": "Show past calendar events from the last",
     "sinceAll": "Everything",
     "sinceDay": "days",
