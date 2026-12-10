@@ -66,6 +66,7 @@ function hydrateAccountDates(account: Account): Account {
       ...ev,
       start: new Date(ev.start),
       end: new Date(ev.end),
+      changed: ev.changed?.map((c) => ({ ...c, start: new Date(c.start), end: new Date(c.end) })),
     })),
   } as unknown as Account;
 }

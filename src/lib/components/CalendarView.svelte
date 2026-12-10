@@ -314,6 +314,8 @@
 
   /** A virtual instance of a recurring event on `day`, or null when the series does not land on that day. */
   function getRecurringInstanceForDay(event: CalendarEvent, day: Date): CalendarEvent | null {
+    const moved = event.changed?.find((c) => onDay(c, day));
+    if (moved) return { ...event, title: moved.title, location: moved.location, start: moved.start, end: moved.end };
     // An occurrence that started on an earlier day and runs into this one shows here too.
     const length = event.end.getTime() - event.start.getTime();
     for (let k = 0; k <= Math.ceil(length / 86400000); k++) {
@@ -328,7 +330,7 @@
 
   const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
   /** Whether a single event starts on `day` or runs into it from an earlier day. */
-  const onDay = (e: CalendarEvent, day: Date) => isSameDay(e.start, day) || (e.start < startOfDay(day) && e.end > startOfDay(day));
+  const onDay = (e: Pick<CalendarEvent, 'start' | 'end'>, day: Date) => isSameDay(e.start, day) || (e.start < startOfDay(day) && e.end > startOfDay(day));
 
   function getEventsForDay(day: Date): CalendarEvent[] {
     const result: CalendarEvent[] = [];

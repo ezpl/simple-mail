@@ -530,6 +530,9 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN source_tzid TEXT").ok();
     conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN dtstamp TEXT").ok();
 
+    // A series' occurrences changed on the server, shown in place of the originals (idempotent)
+    conn.execute_batch("ALTER TABLE calendar_events ADD COLUMN changed_occurrences TEXT").ok();
+
     // query_events looks up each event's resource and attendees; without these it is quadratic.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_caldav_resource_event ON caldav_resource_state(account_id, event_id)", []).ok();
     conn.execute("CREATE INDEX IF NOT EXISTS idx_event_attendees_event ON event_attendees(event_id)", []).ok();

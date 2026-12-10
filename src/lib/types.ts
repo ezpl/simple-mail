@@ -185,6 +185,8 @@ export interface CalendarEvent {
   uid?: string;
   /** The organiser's IANA time zone, which the times of a recurring meeting follow. */
   sourceTzid?: string;
+  /** Occurrences of the series changed on the server: shown at their changed time, not on `date`. Never saved. */
+  changed?: { date: string; start: Date; end: Date; title: string; location?: string }[];
 }
 
 /**

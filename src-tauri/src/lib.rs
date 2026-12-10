@@ -367,6 +367,9 @@ pub struct CalendarEvent {
     /// The organiser's IANA time zone, which the times of a recurring meeting follow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_tzid: Option<String>,
+    /// Occurrences of the series a server changed: original date, changed start, end, title and place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -4004,7 +4007,7 @@ async fn respond_to_calendar_event(
         alert_minutes: None,
         source_tzid: None,
         dtstamp: None,
-        recurrence_id: None,
+        recurrence_id: None, changed: None,
         sequence,
         resource_url: String::new(),
         etag: String::new(),
@@ -4806,13 +4809,13 @@ async fn sync_calendars(
                 conn.execute(
                     // No DTSTAMP: a server's copy carries its own revision time, not the organiser's.
                     "INSERT OR IGNORE INTO calendar_events
-                     (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, rrule, exdates, alert_minutes, organizer_name, organizer_email, sequence, source_tzid)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12,?13,?14,?15,?16,?17)",
+                     (id, account_id, title, start, end, color, location, description, is_all_day, calendar_id, is_online_meeting, rrule, exdates, alert_minutes, organizer_name, organizer_email, sequence, source_tzid, changed_occurrences)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12,?13,?14,?15,?16,?17,?18)",
                     rusqlite::params![
                         event_id, account_id, evt.summary, evt.dtstart, evt.dtend,
                         cal.color, evt.location, evt.description, evt.is_all_day as i32, cal.url, evt.rrule,
                         exdates_csv, evt.alert_minutes, org_name, org_email, evt.sequence,
-                        iana_zone(evt.source_tzid.as_deref()),
+                        iana_zone(evt.source_tzid.as_deref()), evt.changed,
                     ],
                 ).ok();
 
@@ -4838,8 +4841,8 @@ async fn sync_calendars(
                     let exdates_csv = evt.exdates.as_ref().map(|v| v.join(","));
                     let (org_name, org_email) = evt.organizer.clone().unzip();
                     conn.execute(
-                        "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, rrule=?8, exdates=?9, alert_minutes=?10, organizer_name=?11, organizer_email=?12, sequence=MAX(sequence, ?13), source_tzid=?14 WHERE id=?1",
-                        rusqlite::params![event_id, evt.summary, evt.dtstart, evt.dtend, evt.location, evt.description, evt.is_all_day as i32, evt.rrule, exdates_csv, evt.alert_minutes, org_name, org_email, evt.sequence, iana_zone(evt.source_tzid.as_deref())],
+                        "UPDATE calendar_events SET title=?2, start=?3, end=?4, location=?5, description=?6, is_all_day=?7, rrule=?8, exdates=?9, alert_minutes=?10, organizer_name=?11, organizer_email=?12, sequence=MAX(sequence, ?13), source_tzid=?14, changed_occurrences=?15 WHERE id=?1",
+                        rusqlite::params![event_id, evt.summary, evt.dtstart, evt.dtend, evt.location, evt.description, evt.is_all_day as i32, evt.rrule, exdates_csv, evt.alert_minutes, org_name, org_email, evt.sequence, iana_zone(evt.source_tzid.as_deref()), evt.changed],
                     ).ok();
 
                     conn.execute(
@@ -5564,7 +5567,7 @@ async fn save_calendar_event(
         alert_minutes,
         source_tzid: zone.clone(),
         dtstamp: None,
-        recurrence_id: None,
+        recurrence_id: None, changed: None,
         sequence: prev_sequence,
         resource_url: String::new(),
         etag: String::new(),
@@ -6009,7 +6012,7 @@ fn stored_event(conn: &Connection, event_id: &str) -> Option<caldav_client::Pars
         alert_minutes: alert,
         source_tzid: tzid,
         dtstamp: None,
-        recurrence_id: None,
+        recurrence_id: None, changed: None,
         sequence: sequence.max(0) as u32,
         resource_url: String::new(),
         etag: String::new(),
@@ -6048,7 +6051,7 @@ fn saved_snapshot(conn: &Connection, event_id: &str) -> (u32, Option<invitations
         alert_minutes: None,
         source_tzid: None,
         dtstamp: None,
-        recurrence_id: None,
+        recurrence_id: None, changed: None,
         sequence: sequence.max(0) as u32,
         resource_url: String::new(),
         etag: String::new(),
@@ -6102,7 +6105,7 @@ fn cancellation_for(state: &AppState, account_id: &str, event_id: &str, texts: O
         alert_minutes: None,
         source_tzid: None,
         dtstamp: None,
-        recurrence_id: None,
+        recurrence_id: None, changed: None,
         sequence: sequence.max(0) as u32 + 1,
         resource_url: String::new(),
         etag: String::new(),
@@ -7782,7 +7785,7 @@ pub fn query_events(conn: &Connection, view: &login::View) -> Vec<CalendarEvent>
                 e.rrule, e.exdates, e.alert_minutes, e.meeting_url,
                 e.organizer_name, e.organizer_email,
                 (SELECT rs.uid FROM caldav_resource_state rs WHERE rs.account_id = e.account_id AND rs.event_id = e.id LIMIT 1) AS uid,
-                e.source_tzid
+                e.source_tzid, e.changed_occurrences
          FROM calendar_events e
          LEFT JOIN caldav_collection_state cs
            ON cs.account_id = e.account_id AND cs.collection_url = e.calendar_id
@@ -7796,12 +7799,12 @@ pub fn query_events(conn: &Connection, view: &login::View) -> Vec<CalendarEvent>
             row.get(5)?, row.get(6)?, row.get::<_, i32>(7)?, row.get(8)?,
             row.get::<_, i32>(9)?, row.get::<_, String>(10)?, row.get::<_, Option<String>>(11)?,
             row.get::<_, Option<String>>(12)?, row.get::<_, Option<i32>>(13)?, row.get::<_, Option<String>>(14)?,
-            (row.get::<_, Option<String>>(15)?, row.get::<_, Option<String>>(16)?, row.get::<_, Option<String>>(17)?, row.get::<_, Option<String>>(18)?)))
+            (row.get::<_, Option<String>>(15)?, row.get::<_, Option<String>>(16)?, row.get::<_, Option<String>>(17)?, row.get::<_, Option<String>>(18)?, row.get::<_, Option<String>>(19)?)))
     })
     .unwrap()
     .filter_map(|r| r.ok())
-    .map(|(id, title, start, end, color, location, description, all_day, cal_id, online, cal_name, rrule, exdates_raw, alert_mins, meeting_url, (org_name, org_email, uid, source_tzid)):
-         (String, String, String, String, String, Option<String>, Option<String>, i32, String, i32, String, Option<String>, Option<String>, Option<i32>, Option<String>, (Option<String>, Option<String>, Option<String>, Option<String>))| {
+    .map(|(id, title, start, end, color, location, description, all_day, cal_id, online, cal_name, rrule, exdates_raw, alert_mins, meeting_url, (org_name, org_email, uid, source_tzid, changed)):
+         (String, String, String, String, String, Option<String>, Option<String>, i32, String, i32, String, Option<String>, Option<String>, Option<i32>, Option<String>, (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>))| {
         let attendees_list = query_event_attendees(conn, &id);
         let attendees = if attendees_list.is_empty() { None } else { Some(attendees_list) };
         let is_online = if online != 0 { Some(true) } else { None };
@@ -7832,6 +7835,7 @@ pub fn query_events(conn: &Connection, view: &login::View) -> Vec<CalendarEvent>
                 .map(|email| invite_attendee(org_name.as_deref().unwrap_or(""), &email, "required", None)),
             uid: uid.filter(|u| !u.is_empty()),
             source_tzid,
+            changed: changed.and_then(|c| serde_json::from_str(&c).ok()),
         }
     })
     .collect()
@@ -8945,7 +8949,7 @@ SUMMARY:Planning Review\r\n",
             uid: "u1".into(), summary: "Review".into(), dtstart: "2026-12-01T09:00:00Z".into(), dtend: "2026-12-01T10:00:00Z".into(),
             location: None, description: None, is_all_day: false, organizer: Some(("Org".into(), "org@example.org".into())),
             attendees: vec![], rrule: None, exdates: None, alert_minutes: None, source_tzid: None, dtstamp: None,
-            recurrence_id: None, sequence: 1, resource_url: String::new(), etag: String::new(),
+            recurrence_id: None, changed: None, sequence: 1, resource_url: String::new(), etag: String::new(),
         };
         let plan = invitations::Plan {
             cancel: vec![("Ann".into(), "ann@example.org".into()), ("Bad".into(), "not an address".into())],

@@ -62,6 +62,8 @@ pub struct ParsedEvent {
     pub dtstamp: Option<String>,
     pub resource_url: String,
     pub etag: String,
+    /// On a series: the occurrences the file changes (RECURRENCE-ID), as JSON for the calendar to show.
+    pub changed: Option<String>,
 }
 
 // ── HTTP helpers ────────────────────────────────────────
@@ -615,11 +617,37 @@ async fn fetch_events_multiget(
 // ── iCalendar parsing ───────────────────────────────────
 
 /// Parse iCalendar data (VCALENDAR/VEVENT) into our event model: the first
-/// event that is not a change to one occurrence, else the first event.
+/// event that is not a change to one occurrence, carrying the changes, else the first event.
 fn parse_ical_event(ical_data: &str, resource_url: &str, etag: &str) -> Option<ParsedEvent> {
     let mut all = parse_ical_events(ical_data, resource_url, etag);
     let at = all.iter().position(|e| e.recurrence_id.is_none()).unwrap_or(0);
-    if all.is_empty() { None } else { Some(all.swap_remove(at)) }
+    if all.is_empty() {
+        return None;
+    }
+    let mut event = all.swap_remove(at);
+    if event.recurrence_id.is_none() {
+        event.changed = changed_occurrences(&all, &event.uid);
+    }
+    Some(event)
+}
+
+/// The occurrences of series `uid` that other VEVENTs change: the original local date, and the changed
+/// start, end, title and place, as JSON.
+fn changed_occurrences(events: &[ParsedEvent], uid: &str) -> Option<String> {
+    let list: Vec<serde_json::Value> = events
+        .iter()
+        .filter(|e| e.uid == uid)
+        .filter_map(|e| {
+            let rid = e.recurrence_id.as_deref()?;
+            let date = if rid.ends_with('Z') {
+                chrono::NaiveDateTime::parse_from_str(rid, "%Y-%m-%dT%H:%M:%SZ").ok()?.and_utc().with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()
+            } else {
+                rid.get(..10)?.to_string()
+            };
+            Some(serde_json::json!({ "date": date, "start": e.dtstart, "end": e.dtend, "title": e.summary, "location": e.location }))
+        })
+        .collect();
+    (!list.is_empty()).then(|| serde_json::Value::from(list).to_string())
 }
 
 /// Every VEVENT with a UID in the data, in file order. Unknown properties are
@@ -790,6 +818,7 @@ pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec
                     alert_minutes,
                     source_tzid,
                     recurrence_id,
+                    changed: None,
                     sequence,
                     dtstamp,
                     resource_url: resource_url.to_string(),
@@ -1221,7 +1250,7 @@ pub async fn put_event(
         event.resource_url.clone()
     };
     let mut ical = build_ical_event(event);
-    // Changed single occurrences (RECURRENCE-ID) are not read into the app; rewriting the series keeps them on the server.
+    // Changed single occurrences (RECURRENCE-ID) are shown, not stored as events; rewriting the series keeps them on the server.
     if event.rrule.is_some() && !event.resource_url.is_empty() {
         if let Ok(found) = multiget_raw(calendar_url, username, password, &[resource_url.clone()]).await {
             if let Some((_, _, old)) = found.first() {
@@ -1744,7 +1773,7 @@ mod tests {
             uid: "u".into(), summary: "s".into(), location: None, description: None, organizer: None,
             dtstart: "2026-12-03T23:00:00.000Z".into(), dtend: "2026-12-04T22:59:00.000Z".into(), is_all_day: true,
             attendees: vec![], rrule: None, exdates: None, alert_minutes: None, source_tzid: Some("Europe/Oslo".into()), dtstamp: None,
-            recurrence_id: None, sequence: 0, resource_url: String::new(), etag: String::new(),
+            recurrence_id: None, changed: None, sequence: 0, resource_url: String::new(), etag: String::new(),
         };
         assert!(build_imip(&e, "REQUEST").contains("DTSTART;VALUE=DATE:20261204\r\nDTEND;VALUE=DATE:20261205\r\n"));
         e.is_all_day = false;
@@ -1773,5 +1802,16 @@ mod tests {
         let kept = keep_overrides(new, old);
         assert_eq!(parse_ical_events(&kept, "", "").len(), 2);
         assert!(kept.contains("TZID:Europe/Oslo\r\n") && kept.contains("RRULE:FREQ=WEEKLY") && !kept.contains("FREQ=DAILY"));
+    }
+
+    /// A series read from a server carries its changed occurrence: the original date and the changed time and title.
+    #[test]
+    fn a_series_carries_its_changed_occurrences() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:s\r\nDTSTART;VALUE=DATE:20261201\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Daily\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:s\r\nRECURRENCE-ID;VALUE=DATE:20261210\r\nDTSTART;VALUE=DATE:20261211\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let e = parse_ical_event(ics, "", "").unwrap();
+        let changed: serde_json::Value = serde_json::from_str(e.changed.as_deref().unwrap()).unwrap();
+        assert_eq!((e.summary.as_str(), changed[0]["date"].as_str(), changed[0]["title"].as_str()), ("Daily", Some("2026-12-10"), Some("Moved")));
+        assert!(changed[0]["start"].as_str().unwrap().starts_with("2026-12-11"));
     }
 }
