@@ -1007,7 +1007,7 @@
     input.value = '';
   }
 
-  /** A picture pasted or dropped onto the account's circle. */
+  /** A picture pasted onto the account's circle. */
   function handleAccountPictureTransfer(e: Event, data: DataTransfer | null) {
     const file = pictureFile(data);
     if (!file) return;
@@ -3426,8 +3426,7 @@
             <div class="detail-form">
               <!-- Avatar picker -->
               <input autocomplete="off" type="file" accept={PICTURE_ACCEPT} class="acct-photo-file-input" bind:this={editPhotoInput} onchange={handleEditPhotoChange} />
-              <div class="acct-photo-picker" role="group" ondragover={(e) => e.preventDefault()}
-                ondrop={(e) => handleAccountPictureTransfer(e, e.dataTransfer)} onpaste={(e) => handleAccountPictureTransfer(e, e.clipboardData)}>
+              <div class="acct-photo-picker" role="group" onpaste={(e) => handleAccountPictureTransfer(e, e.clipboardData)}>
                 <button type="button" class="acct-photo-avatar"
                   onclick={() => accountForm.avatarUrl ? accountForm.avatarUrl = '' : editPhotoInput?.click()}
                   data-tooltip-position="right"

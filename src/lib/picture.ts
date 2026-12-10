@@ -1,4 +1,4 @@
-// A contact's or an account's picture from a file, the clipboard or a drop: raster formats only
+// A contact's or an account's picture from a file or the clipboard: raster formats only
 // (SVG refused), centre-cropped to a square, at most 256 px, flattened onto white and re-encoded as
 // JPEG under a size cap. The backend decodes and re-encodes it once more before storing it.
 
@@ -34,7 +34,7 @@ export async function pictureFromBlob(blob: Blob): Promise<string | null> {
   return null;
 }
 
-/** The first picture file in a paste or a drop, or null. */
+/** The first picture file in a paste, or null. */
 export function pictureFile(data: DataTransfer | null | undefined): File | null {
   return Array.from(data?.files ?? []).find((f) => PICTURE_TYPES.includes(f.type)) ?? null;
 }

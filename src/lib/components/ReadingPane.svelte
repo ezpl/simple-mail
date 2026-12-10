@@ -25,7 +25,7 @@
   import { dueOf, formatReminder } from '$lib/starReminders.svelte';
   import { clockNow } from '$lib/clock.svelte';
   import { contactColour } from '$lib/contactColour';
-  import { pictureFile, PICTURE_ACCEPT } from '$lib/picture';
+  import { PICTURE_ACCEPT } from '$lib/picture';
   import { splitBody, visibleBody, type ShowParts } from '$lib/quoteStrip';
   import { remoteImagesAlwaysAllowed, allowSender, allowDomain, domainOf } from '$lib/remoteImages.svelte';
   import MailBodyFrame from './MailBodyFrame.svelte';
@@ -100,7 +100,7 @@
     /** An undone reply to put back into the reply box. */
     restoreReply?: { replyToId: string; text: string; options: QuickReplyOptions } | null;
     onReplyRestored?: () => void;
-    /** A picture chosen or dropped on a sender's avatar: saved to that sender's contact, or a new local one. */
+    /** A picture chosen for a sender's avatar: saved to that sender's contact, or a new local one. */
     onSetSenderPicture?: (sender: { name: string; email: string }, file: File) => void;
     onToggleStar?: (email: Email) => void;
     /** The reminder menu for a message, from the arrow beside its star or a right-click on the star. */
@@ -123,13 +123,6 @@
     e.stopPropagation();
     pictureSender = sender;
     pictureInput?.click();
-  }
-  function dropSenderPicture(e: DragEvent, sender: { name: string; email: string }) {
-    const file = pictureFile(e.dataTransfer);
-    if (!file) return;
-    e.preventDefault();
-    e.stopPropagation();
-    onSetSenderPicture?.(sender, file);
   }
 
   // Messages whose list was left this session; their link goes.
@@ -1220,7 +1213,7 @@
               {#if !own}
                 <button type="button" class="meta-avatar card-avatar avatar-button" style="background-color: {contactColour(m.from.email)}"
                   data-tooltip={t('contacts.addPhoto')} aria-label={t('contacts.addPhoto')}
-                  onclick={(e) => pickSenderPicture(e, m.from)} ondragover={(e) => e.preventDefault()} ondrop={(e) => dropSenderPicture(e, m.from)}>
+                  onclick={(e) => pickSenderPicture(e, m.from)}>
                   {#if m.from.photoUrl}<img class="meta-avatar-img" src={m.from.photoUrl} alt="" />{:else}{m.from.initials}{/if}
                 </button>
               {/if}
@@ -1307,7 +1300,7 @@
           <div class="email-meta">
             <button type="button" class="meta-avatar avatar-button" style="background-color: {contactColour(email.from.email)}"
               data-tooltip={t('contacts.addPhoto')} aria-label={t('contacts.addPhoto')}
-              onclick={(e) => pickSenderPicture(e, email.from)} ondragover={(e) => e.preventDefault()} ondrop={(e) => dropSenderPicture(e, email.from)}>
+              onclick={(e) => pickSenderPicture(e, email.from)}>
               {#if email.from.photoUrl}
                 <img class="meta-avatar-img" src={email.from.photoUrl} alt={email.from.name} />
               {:else}

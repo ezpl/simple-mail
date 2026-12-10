@@ -390,14 +390,7 @@
     void takePicture(file);
   }
 
-  function handlePhotoDrop(e: DragEvent) {
-    const file = pictureFile(e.dataTransfer);
-    if (!file) return;
-    e.preventDefault();
-    void takePicture(file);
-  }
-
-  // The contact page's own picture: set from a file or a drop and saved at once.
+  // The contact page's own picture: set from a file and saved at once.
   let heroPhotoInput = $state<HTMLInputElement>(undefined!);
   async function setHeroPicture(file: File | null | undefined) {
     const contact = selectedContact;
@@ -940,9 +933,7 @@
           <button type="button" class="contact-hero-photo" disabled={selectedContact.isReadOnly}
             data-tooltip={selectedContact.photoUrl ? t('contacts.changePhoto') : t('contacts.addPhoto')}
             aria-label={selectedContact.photoUrl ? t('contacts.changePhoto') : t('contacts.addPhoto')}
-            onclick={() => heroPhotoInput?.click()}
-            ondragover={(e) => e.preventDefault()}
-            ondrop={(e) => { const file = pictureFile(e.dataTransfer); if (file) { e.preventDefault(); void setHeroPicture(file); } }}>
+            onclick={() => heroPhotoInput?.click()}>
           {#if selectedContact.photoUrl}
             <img class="contact-hero-avatar contact-hero-avatar-img" src={selectedContact.photoUrl} alt={selectedContact.name} />
           {:else}
@@ -1105,7 +1096,7 @@
       <div class="ct-modal-body" tabindex="-1" onpaste={handlePhotoPaste}>
         <!-- Photo picker -->
         <input autocomplete="off" type="file" accept={PICTURE_ACCEPT} class="ct-photo-file-input" bind:this={photoFileInput} onchange={handlePhotoFileChange} />
-        <div class="ct-photo-picker" role="group" ondragover={(e) => e.preventDefault()} ondrop={handlePhotoDrop}>
+        <div class="ct-photo-picker" role="group">
           <button type="button" class="ct-photo-avatar" onclick={triggerPhotoPicker} aria-label="Photo" data-tooltip={t('contacts.choosePhoto')}>
             {#if ctPhotoUrl}
               <img class="ct-photo-img" src={ctPhotoUrl} alt={t('contacts.contactAvatar')} />

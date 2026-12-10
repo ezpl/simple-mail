@@ -656,7 +656,7 @@
     "changePhoto": "Change photo",
     "addPhoto": "Add photo",
     "removePhoto": "Remove",
-    "photoHint": "Paste or drop a picture",
+    "photoHint": "Paste a picture",
     "photoRefused": "Not a supported picture",
     "editListTitle": "Edit List",
     "newListTitle": "New Contact List",
