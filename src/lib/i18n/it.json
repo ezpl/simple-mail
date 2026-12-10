@@ -71,7 +71,7 @@
     "colourPurple": "Viola",
     "colourPink": "Rosa",
     "outbox": "Posta in uscita",
-    "starred": "Speciali",
+    "starred": "Contrassegnati",
     "allInboxes": "Tutte le caselle in arrivo"
   },
   "messageList": {
@@ -79,16 +79,16 @@
     "regular": "Normale",
     "filter": "Filtro",
     "allByDate": "Tutti per data",
-    "starredOnly": "Solo speciali",
+    "starredOnly": "Solo contrassegnati",
     "unreadOnly": "Solo non letti",
-    "star": "Speciale",
-    "unstar": "Rimuovi speciale",
+    "star": "Contrassegna",
+    "unstar": "Rimuovi contrassegno",
     "pin": "Fissa",
     "unpin": "Rimuovi fissaggio",
     "moveToPriority": "Sposta in Priorità",
     "moveToRegular": "Sposta in Normale",
     "noSubject": "(Nessun oggetto)",
-    "noStarred": "Nessun messaggio speciale",
+    "noStarred": "Nessun messaggio contrassegnato",
     "noUnread": "Nessun messaggio non letto",
     "noMessages": "Nessun messaggio trovato",
     "selectedCount": "{count} selezionati",
@@ -106,7 +106,8 @@
     "conversationPreview": "Anteprima della conversazione",
     "previewLatest": "Ultimo messaggio",
     "previewLatestReceived": "Ultimo ricevuto",
-    "previewFirstUnread": "Primo da leggere"
+    "previewFirstUnread": "Primo da leggere",
+    "complete": "Segna come completato"
   },
   "readingPane": {
     "from": "Da",
@@ -986,7 +987,7 @@
     "pick": "Scegli data e ora…",
     "set": "Imposta",
     "noReminder": "Nessun promemoria",
-    "removeStar": "Rimuovi speciale",
+    "removeStar": "Rimuovi contrassegno",
     "due": "Promemoria scaduto",
     "done": "Fatto",
     "postpone": "Rimanda"
@@ -1033,7 +1034,9 @@
     "contactSaveFailed": "Salvataggio di {name} non riuscito: {error}",
     "contactFallback": "questo contatto",
     "dismiss": "Chiudi",
-    "movedToAccount": "{count} spostati in {account}"
+    "movedToAccount": "{count} spostati in {account}",
+    "completed": "Segnato come completato — Ctrl+Z per annullare",
+    "completedMany": "{count} segnati come completati — Ctrl+Z per annullare"
   },
   "updates": {
     "title": "Aggiornamenti",

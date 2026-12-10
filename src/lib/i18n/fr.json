@@ -71,7 +71,7 @@
     "colourPurple": "Violet",
     "colourPink": "Rose",
     "outbox": "Boîte d'envoi",
-    "starred": "Suivis",
+    "starred": "Avec indicateur",
     "allInboxes": "Toutes les boîtes de réception"
   },
   "messageList": {
@@ -79,16 +79,16 @@
     "regular": "Régulier",
     "filter": "Filtrer",
     "allByDate": "Tous par date",
-    "starredOnly": "Suivis uniquement",
+    "starredOnly": "Avec indicateur uniquement",
     "unreadOnly": "Non lus uniquement",
-    "star": "Suivre",
-    "unstar": "Ne plus suivre",
+    "star": "Ajouter un indicateur",
+    "unstar": "Effacer l’indicateur",
     "pin": "Épingler",
     "unpin": "Désépingler",
     "moveToPriority": "Déplacer vers Priorité",
     "moveToRegular": "Déplacer vers Régulier",
     "noSubject": "(Aucun objet)",
-    "noStarred": "Aucun message suivi",
+    "noStarred": "Aucun message avec indicateur",
     "noUnread": "Aucun message non lu",
     "noMessages": "Aucun message trouvé",
     "selectedCount": "{count} sélectionnés",
@@ -106,7 +106,8 @@
     "conversationPreview": "Aperçu de la conversation",
     "previewLatest": "Dernier message",
     "previewLatestReceived": "Dernier reçu",
-    "previewFirstUnread": "Premier non lu"
+    "previewFirstUnread": "Premier non lu",
+    "complete": "Marquer comme terminé"
   },
   "readingPane": {
     "from": "De",
@@ -986,7 +987,7 @@
     "pick": "Choisir la date et l’heure…",
     "set": "Définir",
     "noReminder": "Aucun rappel",
-    "removeStar": "Ne plus suivre",
+    "removeStar": "Effacer l’indicateur",
     "due": "Rappel échu",
     "done": "Terminé",
     "postpone": "Reporter"
@@ -1005,10 +1006,10 @@
     "movedToJunkMany": "{count} déplacés dans Courrier indésirable — Ctrl+Z pour annuler",
     "movedToInbox": "Déplacé dans Boîte de réception — Ctrl+Z pour annuler",
     "movedToInboxMany": "{count} déplacés dans Boîte de réception — Ctrl+Z pour annuler",
-    "starred": "Suivi — Ctrl+Z pour annuler",
-    "starredMany": "{count} suivis — Ctrl+Z pour annuler",
-    "unstarred": "Suivi retiré — Ctrl+Z pour annuler",
-    "unstarredMany": "Suivi retiré de {count} — Ctrl+Z pour annuler",
+    "starred": "Indicateur ajouté — Ctrl+Z pour annuler",
+    "starredMany": "Indicateur ajouté à {count} — Ctrl+Z pour annuler",
+    "unstarred": "Indicateur effacé — Ctrl+Z pour annuler",
+    "unstarredMany": "Indicateur effacé de {count} — Ctrl+Z pour annuler",
     "pinned": "Épinglé — Ctrl+Z pour annuler",
     "unpinned": "Désépinglé — Ctrl+Z pour annuler",
     "focusToggled": "Prioritaire modifié — Ctrl+Z pour annuler",
@@ -1033,7 +1034,9 @@
     "contactSaveFailed": "Échec de l’enregistrement de {name} : {error}",
     "contactFallback": "ce contact",
     "dismiss": "Fermer",
-    "movedToAccount": "{count} déplacés vers {account}"
+    "movedToAccount": "{count} déplacés vers {account}",
+    "completed": "Marqué comme terminé — Ctrl+Z pour annuler",
+    "completedMany": "{count} marqués comme terminés — Ctrl+Z pour annuler"
   },
   "updates": {
     "title": "Mises à jour",

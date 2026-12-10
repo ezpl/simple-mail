@@ -89,6 +89,8 @@ export interface Email {
   date: Date;
   isRead: boolean;
   isStarred: boolean;
+  /** The flag is marked complete; `isStarred` is the flag itself. */
+  isCompleted?: boolean;
   isPinned: boolean;
   hasAttachment: boolean;
   attachments?: Attachment[];

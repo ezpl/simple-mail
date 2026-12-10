@@ -12,12 +12,13 @@
  * grafted onto the same plumbing.
  */
 
+import type { FlagState } from '$lib/flag';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from './safeListen';
 import { incNetwork, decNetwork, type Activity } from '$lib/networkActivity.svelte';
 import type { ComposeDraft } from '$lib/types';
 
-export type EmailFlagField = 'read' | 'starred' | 'replied' | 'pinned' | 'focused' | 'noReply';
+export type EmailFlagField = 'read' | 'starred' | 'completed' | 'replied' | 'pinned' | 'focused' | 'noReply';
 
 export interface EmailFlagChangedEvent {
   accountId: string;
@@ -201,7 +202,7 @@ function decInFlight(emailId: string, key: string) {
 }
 
 function isFlagField(key: string): key is EmailFlagField {
-  return key === 'read' || key === 'starred' || key === 'replied'
+  return key === 'read' || key === 'starred' || key === 'completed' || key === 'replied'
     || key === 'pinned' || key === 'focused';
 }
 
@@ -299,10 +300,13 @@ function fireFlag(
   });
 }
 
-/** Toggle the starred flag on an email. */
-export function fireToggleStar(accountId: string, emailId: string, newValue: boolean): void {
-  fireFlag(emailId, 'starred', 'update_email_starred', {
-    accountId, emailId, isStarred: newValue,
+/** Set the flag of an email; the backend echoes both 'starred' and 'completed'. */
+export function fireSetFlag(accountId: string, emailId: string, flagState: FlagState): void {
+  const fields = ['starred', 'completed'] as const;
+  fields.forEach((f) => incInFlight(emailId, f, { kind: 'imap-update', accountId }));
+  invoke('set_email_flag_state', { accountId, emailId, flagState }).catch((err) => {
+    console.error('set_email_flag_state failed before backgrounding:', err);
+    fields.forEach((f) => decInFlight(emailId, f));
   });
 }
 

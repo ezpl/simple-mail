@@ -122,7 +122,9 @@ function matchesClause(email: Email, clause: SearchClause): boolean {
       switch (v) {
         case 'read':     return email.isRead === true;
         case 'unread':   return email.isRead === false;
-        case 'starred':  return email.isStarred === true;
+        case 'starred':
+        case 'flagged':  return email.isStarred === true;
+        case 'completed': return email.isCompleted === true;
         case 'pinned':   return email.isPinned === true;
         case 'replied':  return email.isReplied === true;
         case 'priority': return email.isFocused !== false;

@@ -71,7 +71,7 @@
     "colourPurple": "紫",
     "colourPink": "ピンク",
     "outbox": "送信トレイ",
-    "starred": "スター付き",
+    "starred": "フラグ付き",
     "allInboxes": "すべての受信トレイ"
   },
   "messageList": {
@@ -79,16 +79,16 @@
     "regular": "通常",
     "filter": "フィルター",
     "allByDate": "すべて（日付順）",
-    "starredOnly": "スター付きのみ",
+    "starredOnly": "フラグ付きのみ",
     "unreadOnly": "未読のみ",
-    "star": "スターを付ける",
-    "unstar": "スターを外す",
+    "star": "フラグを設定",
+    "unstar": "フラグをクリア",
     "pin": "ピン留め",
     "unpin": "ピン留めを外す",
     "moveToPriority": "優先に移動",
     "moveToRegular": "通常に移動",
     "noSubject": "（件名なし）",
-    "noStarred": "スター付きメッセージはありません",
+    "noStarred": "フラグ付きのメッセージはありません",
     "noUnread": "未読メッセージはありません",
     "noMessages": "メッセージが見つかりません",
     "selectedCount": "{count} 件選択中",
@@ -106,7 +106,8 @@
     "conversationPreview": "スレッドのプレビュー",
     "previewLatest": "最新のメッセージ",
     "previewLatestReceived": "最新の受信メッセージ",
-    "previewFirstUnread": "最初の未読メッセージ"
+    "previewFirstUnread": "最初の未読メッセージ",
+    "complete": "完了にする"
   },
   "readingPane": {
     "from": "差出人",
@@ -986,7 +987,7 @@
     "pick": "日時を指定…",
     "set": "設定",
     "noReminder": "リマインダーなし",
-    "removeStar": "スターを外す",
+    "removeStar": "フラグをクリア",
     "due": "リマインダーの時刻です",
     "done": "完了",
     "postpone": "延期"
@@ -1005,10 +1006,10 @@
     "movedToJunkMany": "{count} 件を迷惑メールに移動しました — Ctrl+Z で元に戻す",
     "movedToInbox": "受信トレイに移動しました — Ctrl+Z で元に戻す",
     "movedToInboxMany": "{count} 件を受信トレイに移動しました — Ctrl+Z で元に戻す",
-    "starred": "スターを付けました — Ctrl+Z で元に戻す",
-    "starredMany": "{count} 件にスターを付けました — Ctrl+Z で元に戻す",
-    "unstarred": "スターを外しました — Ctrl+Z で元に戻す",
-    "unstarredMany": "{count} 件のスターを外しました — Ctrl+Z で元に戻す",
+    "starred": "フラグを設定しました — Ctrl+Z で元に戻す",
+    "starredMany": "{count} 件にフラグを設定しました — Ctrl+Z で元に戻す",
+    "unstarred": "フラグをクリアしました — Ctrl+Z で元に戻す",
+    "unstarredMany": "{count} 件のフラグをクリアしました — Ctrl+Z で元に戻す",
     "pinned": "ピン留めしました — Ctrl+Z で元に戻す",
     "unpinned": "ピン留めを外しました — Ctrl+Z で元に戻す",
     "focusToggled": "優先を切り替えました — Ctrl+Z で元に戻す",
@@ -1033,7 +1034,9 @@
     "contactSaveFailed": "{name} を保存できませんでした: {error}",
     "contactFallback": "連絡先",
     "dismiss": "閉じる",
-    "movedToAccount": "{count} 件を {account} に移動しました"
+    "movedToAccount": "{count} 件を {account} に移動しました",
+    "completed": "完了にしました — Ctrl+Z で元に戻す",
+    "completedMany": "{count} 件を完了にしました — Ctrl+Z で元に戻す"
   },
   "updates": {
     "title": "アップデート",

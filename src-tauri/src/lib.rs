@@ -204,6 +204,9 @@ pub struct Email {
     pub date: String,
     pub is_read: bool,
     pub is_starred: bool,
+    /// The flag is marked complete; `is_starred` is the flag itself.
+    #[serde(default)]
+    pub is_completed: bool,
     pub is_pinned: bool,
     pub is_focused: bool,
     pub is_replied: bool,
@@ -1580,6 +1583,62 @@ fn update_email_starred(
     update_email_flag(app, &state, account_id, email_id, is_starred, async_imap::types::Flag::Flagged, "is_starred", "starred", None)
 }
 
+/// The flag state the server reports, written so a re-sync never loses or flips it: \Flagged flags and clears a
+/// completion, $Completed completes, and a completion the server cannot hold (no keywords) stays as stored.
+fn sync_flag_state(conn: &Connection, email_id: &str, flagged: bool, completed: bool) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE emails SET is_starred = ?2, is_completed = CASE WHEN ?2 THEN 0 WHEN ?3 THEN 1 ELSE is_completed END WHERE id = ?1",
+        rusqlite::params![email_id, flagged, completed],
+    )
+}
+
+/// The flag of one message, as in Outlook: 'none', 'flagged' (\Flagged, the Gmail star) or 'completed' ($Completed
+/// where the server takes keywords, else kept here). The row changes at once; a refusal on the server puts it back,
+/// and the echoes carry the state that holds.
+#[tauri::command]
+fn set_email_flag_state(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    email_id: String,
+    flag_state: String,
+) -> Result<(), String> {
+    let (flagged, completed) = (flag_state == "flagged", flag_state == "completed");
+    let write = |conn: &Connection, id: &str, f: bool, c: bool| {
+        conn.execute("UPDATE emails SET is_starred = ?2, is_completed = ?3 WHERE id = ?1", rusqlite::params![id, f, c])
+    };
+    let (prev, uid_folder, settings) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let prev: (bool, bool) = conn
+            .query_row("SELECT is_starred, is_completed FROM emails WHERE id = ?1", [&email_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| e.to_string())?;
+        write(&conn, &email_id, flagged, completed).map_err(|e| e.to_string())?;
+        let uid_folder: Option<(u32, String)> = conn
+            .query_row("SELECT uid, folder FROM imap_uid_map WHERE email_id = ?1", [&email_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .ok();
+        let settings = sync_state::load_mail_settings(&conn, &login::resolve(&conn, &account_id).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        (prev, uid_folder, settings)
+    };
+    let seq = state.next_seq();
+    let db_arc = state.db.clone();
+    tauri::async_runtime::spawn(async move {
+        let (mut f, mut c) = (flagged, completed);
+        if let (Some((uid, folder)), Some(settings)) = (uid_folder, settings) {
+            if let Err(e) = imap_client::store_flag_state(&settings, &folder, uid, flagged, completed).await {
+                log::error!("IMAP flag state failed for UID {}: {}", uid, e);
+                (f, c) = prev;
+                if let Ok(conn) = db_arc.lock() {
+                    let _ = write(&conn, &email_id, f, c);
+                }
+            }
+        }
+        events::emit_email_flag_changed(&app, &account_id, &email_id, "completed", c, seq);
+        events::emit_email_flag_changed(&app, &account_id, &email_id, "starred", f, seq);
+    });
+    Ok(())
+}
+
 #[tauri::command]
 fn update_email_replied(
     app: tauri::AppHandle,
@@ -2203,9 +2262,10 @@ async fn sync_mail(
                         .unwrap_or(false);
                     let folder = if still_home { None } else { Some(local_id.as_str()) };
                     tx.execute(
-                        "UPDATE emails SET folder = COALESCE(?1, folder), is_read = ?2, is_starred = ?3 WHERE id = ?4",
-                        rusqlite::params![folder, env.is_read as i32, env.is_starred as i32, existing_id],
+                        "UPDATE emails SET folder = COALESCE(?1, folder), is_read = ?2 WHERE id = ?3",
+                        rusqlite::params![folder, env.is_read as i32, existing_id],
                     ).ok();
+                    sync_flag_state(&tx, &existing_id, env.is_starred, env.is_completed).ok();
                     store_thread_headers(&tx, &existing_id, env);
                     apply_email_labels(&tx, &account_id, &existing_id, &env.labels);
                     sync_state::insert_imap_uid(&tx, &account_id, local_id, env.uid, &existing_id).ok();
@@ -2243,6 +2303,7 @@ async fn sync_mail(
                         env.reaction,
                     ],
                 ).ok();
+                sync_flag_state(&tx, &email_id, env.is_starred, env.is_completed).ok();
 
                 for (name, email) in &env.to_list {
                     let ri = make_initials(name, email);
@@ -2347,12 +2408,13 @@ async fn sync_mail(
                     total_deleted += 1;
                 }
 
-                for (uid, is_read, is_starred, is_replied) in &sync_result.flag_changes {
+                for (uid, is_read, is_starred, is_replied, is_completed) in &sync_result.flag_changes {
                     if let Some((_, email_id)) = uid_map.iter().find(|(u, _)| u == uid) {
                         tx.execute(
-                            "UPDATE emails SET is_read = ?2, is_starred = ?3, is_replied = ?4 WHERE id = ?1",
-                            rusqlite::params![email_id, *is_read as i32, *is_starred as i32, *is_replied as i32],
+                            "UPDATE emails SET is_read = ?2, is_replied = ?3 WHERE id = ?1",
+                            rusqlite::params![email_id, *is_read as i32, *is_replied as i32],
                         ).ok();
+                        sync_flag_state(&tx, email_id, *is_starred, *is_completed).ok();
                         total_flags += 1;
                     }
                 }
@@ -7031,7 +7093,7 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
     // read. The stripped text is a small fraction of the size.
     let sql = format!(
         "SELECT id, from_name, from_email, from_initials, from_color, subject, preview, body, date,
-                is_read, is_starred, has_attachment, folder, is_pinned, is_focused,
+                is_read, is_starred | (is_completed << 1), has_attachment, folder, is_pinned, is_focused,
                 COALESCE(reply_to, ''), COALESCE(message_id, ''), COALESCE(auth_results, ''),
                 is_replied, replied_at, draft_data, in_reply_to, thread_refs, thread_index, list_unsubscribe != ''
          FROM emails WHERE account_id = ?1{mailbox_clause}
@@ -7076,7 +7138,8 @@ fn query_emails(conn: &Connection, view: &login::View) -> Vec<Email> {
             search_text,
             date,
             is_read: read != 0,
-            is_starred: star != 0,
+            is_starred: star & 1 != 0,
+            is_completed: star & 2 != 0,
             is_pinned: pinned != 0,
             is_focused: focused != 0,
             is_replied: replied != 0,
@@ -8373,6 +8436,7 @@ pub fn run() {
             set_account_positions,
             update_email_read,
             update_email_starred,
+            set_email_flag_state,
             star_reminders::star_reminders_list,
             star_reminders::star_reminder_set,
             update_email_replied,
@@ -8533,6 +8597,23 @@ fn clear_opened_attachments() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A re-sync never loses or flips the flag state, on a server with keywords or without.
+    #[test]
+    fn a_resync_keeps_the_flag_state() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE emails (id TEXT, is_starred INTEGER, is_completed INTEGER);
+            INSERT INTO emails VALUES ('flagged', 1, 0), ('done', 0, 1), ('none', 0, 0);").unwrap();
+        let state = |id: &str| conn.query_row("SELECT is_starred, is_completed FROM emails WHERE id = ?1", [id], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?))).unwrap();
+        // A server without keywords reports a completed message as plain.
+        for (id, flagged) in [("flagged", true), ("done", false), ("none", false)] {
+            sync_flag_state(&conn, id, flagged, false).unwrap();
+        }
+        assert_eq!([state("flagged"), state("done"), state("none")], [(true, false), (false, true), (false, false)]);
+        sync_flag_state(&conn, "none", false, true).unwrap();
+        sync_flag_state(&conn, "done", true, false).unwrap();
+        assert_eq!([state("none"), state("done")], [(false, true), (true, false)]);
+    }
 
     #[tokio::test]
     async fn original_is_removed_only_after_the_copy_is_made() {

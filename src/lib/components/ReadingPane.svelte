@@ -1,4 +1,6 @@
 <script lang="ts">
+  import FlagIcon from './FlagIcon.svelte';
+  import { flagOf, flagActionKey } from '$lib/flag';
   import type { Snippet } from 'svelte';
   import { untrack } from 'svelte';
   import { authVerdict } from '$lib/authVerdict';
@@ -791,12 +793,10 @@
   {#if onToggleStar && m.folder !== 'drafts' && m.folder !== 'outbox'}
     {@const due = dueOf(m)}
     <span class="star-control">
-      <button type="button" class="star-btn" class:active={m.isStarred} aria-pressed={m.isStarred}
-        aria-label={m.isStarred ? t('messageList.unstar') : t('messageList.star')} title={`${m.isStarred ? t('messageList.unstar') : t('messageList.star')} (Insert)`}
+      <button type="button" class="star-btn"
+        aria-label={t(flagActionKey(m))} title={`${t(flagActionKey(m))} (Insert)`}
         onclick={(e) => { e.stopPropagation(); onToggleStar(m); }} oncontextmenu={(e) => onStarMenu?.(m, e)}>
-        <svg width="16" height="16" viewBox="0 0 24 24" fill={m.isStarred ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-        </svg>
+        <FlagIcon flag={flagOf(m)} size={16} />
       </button>
       <button type="button" class="star-arrow" aria-label={t('star.remindMe')} title={t('star.remindMe')} aria-haspopup="menu" onclick={(e) => onStarMenu?.(m, e)}>
         <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9l6 6l6-6" /></svg>
@@ -2005,10 +2005,6 @@
     padding: 3px;
     border-radius: 4px;
     color: var(--text-secondary);
-  }
-
-  .star-btn.active {
-    color: var(--accent-text-active);
   }
 
   .star-btn:hover,

@@ -80,8 +80,9 @@
   import { formatFullDate } from '$lib/utils';
   import { pictureFromBlob } from '$lib/picture';
   import { contactColour } from '$lib/contactColour';
+  import { flagOf, NEXT_FLAG, flagActionKey, type FlagState } from '$lib/flag';
   import {
-    fireToggleStar,
+    fireSetFlag,
     fireMarkRead,
     fireTogglePinned,
     fireToggleFocused,
@@ -211,7 +212,7 @@
     | { view: 'mail'; action: 'move';           emailId: string; prevFolder: string }
     | { view: 'mail'; action: 'archive';        emailId: string; prevFolder: string }
     | { view: 'mail'; action: 'junk';           emailId: string; prevFolder: string }
-    | { view: 'mail'; action: 'toggleStar';     emailId: string; prevIsStarred: boolean }
+    | { view: 'mail'; action: 'flag';           emailId: string; prev: FlagState }
     | { view: 'mail'; action: 'togglePin';      emailId: string; prevIsPinned: boolean }
     | { view: 'mail'; action: 'toggleFocused';  emailId: string; prevIsFocused: boolean }
     | { view: 'mail'; action: 'senderRule';     accountId: string; done: Promise<SenderChoiceUndo> };
@@ -602,9 +603,8 @@
         patchEmail(entry.emailId, { folder: entry.prevFolder });
         fireMoveEmail(ownerOf(entry.emailId), entry.emailId, entry.prevFolder);
         break;
-      case 'toggleStar':
-        patchEmail(entry.emailId, { isStarred: entry.prevIsStarred });
-        fireToggleStar(ownerOf(entry.emailId), entry.emailId, entry.prevIsStarred);
+      case 'flag':
+        setFlag(entry.emailId, entry.prev);
         break;
       case 'togglePin':
         // Local-only: keep the optimistic UI update; echo will redundantly confirm.
@@ -639,7 +639,7 @@
       case 'move':
       case 'archive':
       case 'junk':
-      case 'toggleStar':
+      case 'flag':
       case 'togglePin':
       case 'toggleFocused':
       case 'senderRule':
@@ -1179,7 +1179,7 @@
 
       // Delete: Delete or Ctrl+D
       if (e.key === 'Delete' || (mod && e.key === 'd')) { e.preventDefault(); handleDeleteSelectedEmail(e.key === 'Delete' && e.shiftKey); return; }
-      // Star: Insert, as in Outlook
+      // Flag: Insert, as in Outlook
       if (e.key === 'Insert' && !mod && !e.shiftKey && !e.altKey && (focusedPane === 'messages' || focusedPane === 'reading')) { e.preventDefault(); toggleStarSelection(); return; }
       // Archive: Backspace
       if (e.key === 'Backspace' && !mod && !e.shiftKey) { e.preventDefault(); handleArchiveSelectedEmail(); return; }
@@ -3384,6 +3384,7 @@
       switch (ev.field) {
         case 'read':    return { ...e, isRead:    ev.value };
         case 'starred': return { ...e, isStarred: ev.value };
+        case 'completed': return { ...e, isCompleted: ev.value };
         case 'replied': return { ...e, isReplied: ev.value };
         case 'pinned':  return { ...e, isPinned:  ev.value };
         case 'focused': return { ...e, isFocused: ev.value };
@@ -3419,21 +3420,38 @@
     else emails = emails.map((e) => (e.id === emailId ? { ...e, ...patch } : e));
   }
 
+  const FLAG_TOAST = { flagged: 'toast.starred', completed: 'toast.completed', none: 'toast.unstarred' } as const;
+
+  function setFlag(id: string, flag: FlagState) {
+    patchEmail(id, { isStarred: flag === 'flagged', isCompleted: flag === 'completed' });
+    fireSetFlag(ownerOf(id), id, flag);
+  }
+
+  /** A click on the flag of a row: the conversation moves on as one, from its most advanced state. */
   function handleToggleStar(email: Email) {
-    const conversation = expandThreads([email]);
-    // Removing the star removes the reminder with it.
-    if (conversation.some((e) => e.isStarred)) conversation.forEach((e) => { if (dueOf(e)) setReminder(reminderKey(e), null); });
-    if (conversation.length > 1) {
-      const newVal = !conversation.some((e) => e.isStarred);
-      const entries: MailSingleUndo[] = conversation.map((e) => ({ view: 'mail', action: 'toggleStar', emailId: e.id, prevIsStarred: e.isStarred }));
-      conversation.forEach((e) => { patchEmail(e.id, { isStarred: newVal }); fireToggleStar(ownerOf(e.id), e.id, newVal); });
-      pushUndo({ view: 'mail', action: 'batch', entries }, t(newVal ? 'toast.starredMany' : 'toast.unstarredMany', { count: entries.length }));
-      return;
-    }
-    pushUndo({ view: 'mail', action: 'toggleStar', emailId: email.id, prevIsStarred: email.isStarred }, t(email.isStarred ? 'toast.unstarred' : 'toast.starred'));
-    const newVal = !email.isStarred;
-    patchEmail(email.id, { isStarred: newVal });
-    fireToggleStar(ownerOf(email.id), email.id, newVal);
+    flagMany(expandThreads([email]));
+  }
+
+  function flagMany(list: Email[]) {
+    const now: FlagState = list.some((e) => e.isStarred) ? 'flagged' : list.some((e) => e.isCompleted) ? 'completed' : 'none';
+    const next = NEXT_FLAG[now];
+    // A flag no longer set takes its reminder with it.
+    if (next !== 'flagged') list.forEach((e) => { if (dueOf(e)) setReminder(reminderKey(e), null); });
+    const changed = list.filter((e) => flagOf(e) !== next);
+    if (changed.length === 0) return;
+    const entries: MailSingleUndo[] = changed.map((e) => ({ view: 'mail', action: 'flag', emailId: e.id, prev: flagOf(e) }));
+    changed.forEach((e) => setFlag(e.id, next));
+    if (entries.length === 1) pushUndo(entries[0], t(FLAG_TOAST[next]));
+    else pushUndo({ view: 'mail', action: 'batch', entries }, t(`${FLAG_TOAST[next]}Many`, { count: entries.length }));
+  }
+
+  /** One message to one flag state; a reminder stays only on a flagged message. */
+  function flagTo(email: Email, flag: FlagState) {
+    starMenu = null;
+    if (flag !== 'flagged' && dueOf(email)) setReminder(reminderKey(email), null);
+    if (flagOf(email) === flag) return;
+    pushUndo({ view: 'mail', action: 'flag', emailId: email.id, prev: flagOf(email) }, t(FLAG_TOAST[flag]));
+    setFlag(email.id, flag);
   }
 
   // ── Star reminders ──
@@ -3451,12 +3469,7 @@
 
   /** Star the message if it is not, and remind at `at`. */
   function remindAt(email: Email, at: Date) {
-    starMenu = null;
-    if (!email.isStarred) {
-      pushUndo({ view: 'mail', action: 'toggleStar', emailId: email.id, prevIsStarred: false }, t('toast.starred'));
-      patchEmail(email.id, { isStarred: true });
-      fireToggleStar(ownerOf(email.id), email.id, true);
-    }
+    flagTo(email, 'flagged');
     setReminder(reminderKey(email), at);
   }
 
@@ -3465,24 +3478,15 @@
     setReminder(reminderKey(email), null);
   }
 
-  /** Done with a reminder, or Remove star: the star and its reminder go. */
+  /** Clear flag: the flag and its reminder go. */
   function removeStar(email: Email) {
-    starMenu = null;
-    if (email.isStarred) handleToggleStar(email);
-    else if (dueOf(email)) setReminder(reminderKey(email), null);
+    flagTo(email, 'none');
   }
 
-  /** Insert: star or unstar the checked messages, else the selected one. */
+  /** Insert: the flag of the checked messages, else the selected one, moves on as a click does. */
   function toggleStarSelection() {
     if (checkedEmailIds.size === 0) { if (selectedEmail) handleToggleStar(selectedEmail); return; }
-    const targets = mailPool.filter((e) => checkedEmailIds.has(e.id));
-    const newVal = !targets.every((e) => e.isStarred);
-    const changed = targets.filter((e) => e.isStarred !== newVal);
-    if (changed.length === 0) return;
-    if (!newVal) changed.forEach((e) => { if (dueOf(e)) setReminder(reminderKey(e), null); });
-    const entries: MailSingleUndo[] = changed.map((e) => ({ view: 'mail', action: 'toggleStar', emailId: e.id, prevIsStarred: e.isStarred }));
-    changed.forEach((e) => { patchEmail(e.id, { isStarred: newVal }); fireToggleStar(ownerOf(e.id), e.id, newVal); });
-    pushUndo({ view: 'mail', action: 'batch', entries }, t(newVal ? 'toast.starredMany' : 'toast.unstarredMany', { count: entries.length }));
+    flagMany(mailPool.filter((e) => checkedEmailIds.has(e.id)));
   }
 
   /** A reminder notification was clicked: the message opens in the Starred view of its account. */
@@ -4750,8 +4754,13 @@
           {#if selectedEmail && selectedEmail.folder !== 'drafts' && selectedEmail.folder !== 'outbox'}
             {@const target = selectedEmail}
             <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = false)} onclick={() => { rowMenu = null; toggleStarSelection(); }}>
-              <span>{target.isStarred ? t('star.removeStar') : t('messageList.star')}</span><span class="row-menu-shortcut">Insert</span>
+              <span>{t(flagActionKey(target))}</span><span class="row-menu-shortcut">Insert</span>
             </button>
+            {#if target.isStarred}
+              <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = false)} onclick={() => { rowMenu = null; flagTo(target, 'none'); }}>
+                <span>{t('star.removeStar')}</span>
+              </button>
+            {/if}
             <button class="row-menu-item" tabindex="-1" onmouseenter={() => rowMenu && (rowMenu.open = false)} onclick={() => { if (rowMenu) starMenu = { emailId: target.id, x: rowMenu.x, y: rowMenu.y }; rowMenu = null; }}>
               <span>{t('star.remindMe')}…</span>
             </button>
@@ -4784,7 +4793,7 @@
 
       {#if starMenu && starMenuEmail}
         {@const target = starMenuEmail}
-        <StarMenu x={starMenu.x} y={starMenu.y} starred={target.isStarred} hasReminder={!!dueOf(target)}
+        <StarMenu x={starMenu.x} y={starMenu.y} starred={flagOf(target) !== 'none'} hasReminder={!!dueOf(target)}
           onPick={(at) => remindAt(target, at)} onRemoveReminder={() => removeReminder(target)} onRemoveStar={() => removeStar(target)} onClose={() => (starMenu = null)} />
       {/if}
 
@@ -4945,7 +4954,7 @@
                   {/if}
                 </div>
               {/if}
-              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} onMailto={(href) => openMailWindow({ kind: 'compose', accountId: activeAccountId, mode: 'new', mailto: href, signature: activeAccount?.signature ?? '' })} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} threadKey={selectedEmail ? threadKeys.get(selectedEmail.id) ?? '' : ''} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} onSetSenderPicture={setSenderPicture} onReact={sendReaction} onToggleStar={handleToggleStar} onStarMenu={openStarMenu} onReminderDone={removeStar} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} aiDraftEnabled={aiDraftAvailable} aiDraftBusy={aiDraftLoading} onAiDraft={handleReplyBoxAiDraft} /></div>
+              <div style="display:contents" onmousedown={() => (focusedPane = 'reading')}><ReadingPane bind:this={readingPaneRef} email={selectedEmail} onMailto={(href) => openMailWindow({ kind: 'compose', accountId: activeAccountId, mode: 'new', mailto: href, signature: activeAccount?.signature ?? '' })} loadingBody={fetchingBodyId === selectedEmailId} bodyFailed={bodyFetchFailedId === selectedEmailId} darkMode={resolvedTheme === 'dark'} isJunk={activeFolder === 'junk' || selectedEmail?.folder === 'junk'} focused={focusedPane === 'reading'} onFocus={() => (focusedPane = 'reading')} onOpenAttachment={handleOpenAttachment} onCopyAttachment={handleCopyAttachment} onSaveAttachment={handleSaveAttachment} onLoadAttachment={handleLoadAttachment} onSaveAllAttachments={handleSaveAllAttachments} onPreviewCalendar={handlePreviewCalendar} onOpenDraftAttachment={handleOpenDraftAttachment} bind:showAllHeaders {multiSelectCount} onLabelClick={handleLabelClick} invitationCard={inlineInvite && inlineInvite.emailId === selectedEmailId ? invitationCard : undefined} conversation={selectedConversation} threadKey={selectedEmail ? threadKeys.get(selectedEmail.id) ?? '' : ''} newestFirst={mailView.order === 'newestFirst'} onSelectMessage={handleSelectEmail} onMarkRead={handleMarkThreadRead} {ownAddresses} onNeedBody={handleConversationBody} onQuickReply={handleQuickReply} onFullReply={handleFullReply} onUnsubscribe={handleUnsubscribe} onToggleOrder={() => setConversationOrder(mailView.order === 'newestFirst' ? 'newestLast' : 'newestFirst')} chatView={mailView.view === 'chat'} onToggleView={(chat) => setConversationView(chat ? 'chat' : 'classic')} {sendAccounts} pendingReplies={pendingReplyViews} onUndoPending={cancelDelayedSend} onSendPendingNow={sendDelayedNow} onSetSenderPicture={setSenderPicture} onReact={sendReaction} onToggleStar={handleToggleStar} onStarMenu={openStarMenu} onReminderDone={(m) => flagTo(m, 'completed')} restoreReply={restoreQuickReply} onReplyRestored={() => (restoreQuickReply = null)} aiDraftEnabled={aiDraftAvailable} aiDraftBusy={aiDraftLoading} onAiDraft={handleReplyBoxAiDraft} /></div>
             </div>
           {/if}
         {:else if activeNav === 'calendar'}

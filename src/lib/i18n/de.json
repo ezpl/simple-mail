@@ -71,7 +71,7 @@
     "colourPurple": "Lila",
     "colourPink": "Rosa",
     "outbox": "Postausgang",
-    "starred": "Markiert",
+    "starred": "Gekennzeichnet",
     "allInboxes": "Alle Posteingänge"
   },
   "messageList": {
@@ -79,16 +79,16 @@
     "regular": "Regulär",
     "filter": "Filter",
     "allByDate": "Alle nach Datum",
-    "starredOnly": "Nur markierte",
+    "starredOnly": "Nur gekennzeichnete",
     "unreadOnly": "Nur ungelesene",
-    "star": "Markieren",
-    "unstar": "Markierung aufheben",
+    "star": "Kennzeichnen",
+    "unstar": "Kennzeichnung löschen",
     "pin": "Anheften",
     "unpin": "Lösen",
     "moveToPriority": "Zu Priorität verschieben",
     "moveToRegular": "Zu Regulär verschieben",
     "noSubject": "(Kein Betreff)",
-    "noStarred": "Keine markierten Nachrichten",
+    "noStarred": "Keine gekennzeichneten Nachrichten",
     "noUnread": "Keine ungelesenen Nachrichten",
     "noMessages": "Keine Nachrichten gefunden",
     "selectedCount": "{count} ausgewählt",
@@ -106,7 +106,8 @@
     "conversationPreview": "Vorschau der Unterhaltung",
     "previewLatest": "Neueste Nachricht",
     "previewLatestReceived": "Zuletzt empfangen",
-    "previewFirstUnread": "Erste ungelesene"
+    "previewFirstUnread": "Erste ungelesene",
+    "complete": "Als erledigt markieren"
   },
   "readingPane": {
     "from": "Von",
@@ -986,7 +987,7 @@
     "pick": "Datum und Uhrzeit wählen…",
     "set": "Festlegen",
     "noReminder": "Keine Erinnerung",
-    "removeStar": "Markierung entfernen",
+    "removeStar": "Kennzeichnung löschen",
     "due": "Erinnerung fällig",
     "done": "Erledigt",
     "postpone": "Verschieben"
@@ -1005,10 +1006,10 @@
     "movedToJunkMany": "{count} in Junk-E-Mail verschoben — Strg+Z zum Rückgängigmachen",
     "movedToInbox": "In den Posteingang verschoben — Strg+Z zum Rückgängigmachen",
     "movedToInboxMany": "{count} in den Posteingang verschoben — Strg+Z zum Rückgängigmachen",
-    "starred": "Markiert — Strg+Z zum Rückgängigmachen",
-    "starredMany": "{count} markiert — Strg+Z zum Rückgängigmachen",
-    "unstarred": "Markierung entfernt — Strg+Z zum Rückgängigmachen",
-    "unstarredMany": "Markierung von {count} entfernt — Strg+Z zum Rückgängigmachen",
+    "starred": "Gekennzeichnet — Strg+Z zum Rückgängigmachen",
+    "starredMany": "{count} gekennzeichnet — Strg+Z zum Rückgängigmachen",
+    "unstarred": "Kennzeichnung gelöscht — Strg+Z zum Rückgängigmachen",
+    "unstarredMany": "Kennzeichnung von {count} gelöscht — Strg+Z zum Rückgängigmachen",
     "pinned": "Angeheftet — Strg+Z zum Rückgängigmachen",
     "unpinned": "Nicht mehr angeheftet — Strg+Z zum Rückgängigmachen",
     "focusToggled": "Relevant geändert — Strg+Z zum Rückgängigmachen",
@@ -1033,7 +1034,9 @@
     "contactSaveFailed": "Speichern von {name} fehlgeschlagen: {error}",
     "contactFallback": "Kontakt",
     "dismiss": "Schließen",
-    "movedToAccount": "{count} nach {account} verschoben"
+    "movedToAccount": "{count} nach {account} verschoben",
+    "completed": "Als erledigt markiert — Strg+Z zum Rückgängigmachen",
+    "completedMany": "{count} als erledigt markiert — Strg+Z zum Rückgängigmachen"
   },
   "updates": {
     "title": "Aktualisierungen",

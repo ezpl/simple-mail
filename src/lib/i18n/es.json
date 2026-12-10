@@ -71,7 +71,7 @@
     "colourPurple": "Morado",
     "colourPink": "Rosa",
     "outbox": "Bandeja de salida",
-    "starred": "Destacados",
+    "starred": "Marcados",
     "allInboxes": "Todas las bandejas de entrada"
   },
   "messageList": {
@@ -79,16 +79,16 @@
     "regular": "Regular",
     "filter": "Filtrar",
     "allByDate": "Todos por fecha",
-    "starredOnly": "Solo destacados",
+    "starredOnly": "Solo marcados",
     "unreadOnly": "Solo sin leer",
-    "star": "Destacar",
-    "unstar": "Quitar destacado",
+    "star": "Marcar",
+    "unstar": "Borrar marca",
     "pin": "Anclar",
     "unpin": "Desanclar",
     "moveToPriority": "Mover a Prioridad",
     "moveToRegular": "Mover a Regular",
     "noSubject": "(Sin asunto)",
-    "noStarred": "No hay mensajes destacados",
+    "noStarred": "No hay mensajes marcados",
     "noUnread": "No hay mensajes sin leer",
     "noMessages": "No se encontraron mensajes",
     "selectedCount": "{count} seleccionados",
@@ -106,7 +106,8 @@
     "conversationPreview": "Vista previa de la conversación",
     "previewLatest": "Último mensaje",
     "previewLatestReceived": "Último recibido",
-    "previewFirstUnread": "Primer no leído"
+    "previewFirstUnread": "Primer no leído",
+    "complete": "Marcar como completado"
   },
   "readingPane": {
     "from": "De",
@@ -986,7 +987,7 @@
     "pick": "Elegir fecha y hora…",
     "set": "Establecer",
     "noReminder": "Sin recordatorio",
-    "removeStar": "Quitar destacado",
+    "removeStar": "Borrar marca",
     "due": "Recordatorio pendiente",
     "done": "Hecho",
     "postpone": "Posponer"
@@ -1005,10 +1006,10 @@
     "movedToJunkMany": "{count} movidos a Correo no deseado — Ctrl+Z para deshacer",
     "movedToInbox": "Movido a Bandeja de entrada — Ctrl+Z para deshacer",
     "movedToInboxMany": "{count} movidos a Bandeja de entrada — Ctrl+Z para deshacer",
-    "starred": "Destacado — Ctrl+Z para deshacer",
-    "starredMany": "{count} destacados — Ctrl+Z para deshacer",
-    "unstarred": "Destacado quitado — Ctrl+Z para deshacer",
-    "unstarredMany": "Destacado quitado de {count} — Ctrl+Z para deshacer",
+    "starred": "Marcado — Ctrl+Z para deshacer",
+    "starredMany": "{count} marcados — Ctrl+Z para deshacer",
+    "unstarred": "Marca borrada — Ctrl+Z para deshacer",
+    "unstarredMany": "Marca borrada de {count} — Ctrl+Z para deshacer",
     "pinned": "Anclado — Ctrl+Z para deshacer",
     "unpinned": "Desanclado — Ctrl+Z para deshacer",
     "focusToggled": "Prioritarios cambiado — Ctrl+Z para deshacer",
@@ -1033,7 +1034,9 @@
     "contactSaveFailed": "No se pudo guardar {name}: {error}",
     "contactFallback": "el contacto",
     "dismiss": "Descartar",
-    "movedToAccount": "{count} movidos a {account}"
+    "movedToAccount": "{count} movidos a {account}",
+    "completed": "Marcado como completado — Ctrl+Z para deshacer",
+    "completedMany": "{count} marcados como completados — Ctrl+Z para deshacer"
   },
   "updates": {
     "title": "Actualizaciones",

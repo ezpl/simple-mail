@@ -1,4 +1,6 @@
 <script lang="ts">
+  import FlagIcon from './FlagIcon.svelte';
+  import { flagOf, flagActionKey } from '$lib/flag';
   import { clockNow } from '$lib/clock.svelte';
   import type { Email } from '$lib/types';
   import { formatDate } from '$lib/utils';
@@ -551,11 +553,14 @@
             {/if}
             <div class="cell-r1">
             <div class="hover-actions">
-                <button class="hover-btn" tabindex="-1" class:active={email.isStarred} aria-label="Star" data-tooltip={email.isStarred ? t('messageList.unstar') : t('messageList.star')} data-tooltip-position="bottom" onclick={(e) => handleAction(e, () => onToggleStar?.(email))} oncontextmenu={(e) => onStarMenu?.(email, e)}>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill={email.isStarred ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.5">
-                    <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-                  </svg>
+                <button class="hover-btn" tabindex="-1" class:active={flagOf(email) !== 'none'} aria-label={t(flagActionKey(email))} data-tooltip={t(flagActionKey(email))} data-tooltip-position="bottom" onclick={(e) => handleAction(e, () => onToggleStar?.(email))} oncontextmenu={(e) => onStarMenu?.(email, e)}>
+                  <FlagIcon flag={flagOf(email)} />
                 </button>
+                {#if onStarMenu}
+                  <button class="hover-btn flag-arrow" tabindex="-1" aria-label={t('star.remindMe')} aria-haspopup="menu" data-tooltip={t('star.remindMe')} data-tooltip-position="bottom" onclick={(e) => onStarMenu(email, e)}>
+                    <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9l6 6l6-6" /></svg>
+                  </button>
+                {/if}
                 <button class="hover-btn" tabindex="-1" class:active={email.isPinned} aria-label="Pin" data-tooltip={email.isPinned ? t('messageList.unpin') : t('messageList.pin')} data-tooltip-position="bottom" onclick={(e) => handleAction(e, () => onTogglePin?.(email))}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill='none' stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                     <path d="m16.243 2.932l4.825 4.826a2.75 2.75 0 0 1-.715 4.404l-4.87 2.435a.75.75 0 0 0-.374.426l-1.44 4.166a1.25 1.25 0 0 1-2.065.476L8.5 16.561L4.06 21H3v-1.062L7.44 15.5l-3.105-3.104a1.25 1.25 0 0 1 .476-2.066l4.166-1.439a.75.75 0 0 0 .426-.374l2.435-4.87a2.75 2.75 0 0 1 4.405-.715m3.765 5.886l-4.826-4.825a1.25 1.25 0 0 0-2.002.324l-2.435 4.871a2.25 2.25 0 0 1-1.278 1.12l-3.789 1.31l6.705 6.704l1.308-3.788a2.25 2.25 0 0 1 1.12-1.278l4.872-2.436a1.25 1.25 0 0 0 .325-2.002"/>
@@ -585,16 +590,14 @@
                   <path fill="currentColor" d="M2.283 7.975a.5.5 0 0 0 .854.354l4.595-4.597a2.5 2.5 0 1 1 3.536 3.536l-5.303 5.303a1 1 0 0 1-1.414-1.414l5.303-5.303a.5.5 0 0 0-.708-.708L3.843 10.45a2 2 0 1 0 2.828 2.828l5.303-5.303a3.5 3.5 0 1 0-4.95-4.95L2.43 7.621a.5.5 0 0 0-.146.354"/>
                 </svg>
               {/if}
-              {#if email.isStarred}
-                {@const due = dueOf(email)}
+              {#if flagOf(email) !== 'none'}
+                {@const due = email.isStarred ? dueOf(email) : undefined}
                 {#if due}
                   <span class="reminder-mark" class:due={due.getTime() <= clockNow().getTime()} data-tooltip={formatReminder(due, clockNow())}>
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
                   </span>
                 {/if}
-                <svg class="indicator-icon star-mark" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-label={t('messageList.star')}>
-                  <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-                </svg>
+                <span class="indicator-icon star-mark"><FlagIcon flag={flagOf(email)} size={13} /></span>
               {/if}
               {@render kindIcon(kind)}
             </div>
@@ -1075,6 +1078,11 @@
     transition: background 0.1s, color 0.1s, opacity 0.1s;
   }
 
+  .hover-btn.flag-arrow {
+    width: 14px;
+    margin-left: -4px;
+  }
+
   .hover-btn.active {
     opacity: 1;
     pointer-events: auto;
@@ -1214,6 +1222,7 @@
   }
 
   .star-mark {
+    display: inline-flex;
     color: var(--accent-text-active);
   }
 

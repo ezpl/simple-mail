@@ -71,7 +71,7 @@
     "colourPurple": "紫色",
     "colourPink": "粉色",
     "outbox": "寄件匣",
-    "starred": "已加星號",
+    "starred": "已標幟",
     "allInboxes": "所有收件匣"
   },
   "messageList": {
@@ -79,16 +79,16 @@
     "regular": "常規",
     "filter": "篩選",
     "allByDate": "依日期排列",
-    "starredOnly": "僅已加星號",
+    "starredOnly": "僅已標幟",
     "unreadOnly": "僅未讀",
-    "star": "加星號",
-    "unstar": "取消星號",
+    "star": "標幟",
+    "unstar": "清除標幟",
     "pin": "釘選",
     "unpin": "取消釘選",
     "moveToPriority": "移至優先",
     "moveToRegular": "移至常規",
     "noSubject": "（無主旨）",
-    "noStarred": "沒有已加星號的郵件",
+    "noStarred": "沒有已標幟的郵件",
     "noUnread": "沒有未讀郵件",
     "noMessages": "找不到郵件",
     "selectedCount": "已選取 {count} 項",
@@ -106,7 +106,8 @@
     "conversationPreview": "交談預覽",
     "previewLatest": "最新郵件",
     "previewLatestReceived": "最新收到的郵件",
-    "previewFirstUnread": "第一封未讀郵件"
+    "previewFirstUnread": "第一封未讀郵件",
+    "complete": "標示為已完成"
   },
   "readingPane": {
     "from": "寄件者",
@@ -986,7 +987,7 @@
     "pick": "選擇日期和時間…",
     "set": "設定",
     "noReminder": "不提醒",
-    "removeStar": "移除星號",
+    "removeStar": "清除標幟",
     "due": "提醒已到期",
     "done": "完成",
     "postpone": "延後"
@@ -1005,10 +1006,10 @@
     "movedToJunkMany": "已將 {count} 封移至垃圾郵件 — 按 Ctrl+Z 復原",
     "movedToInbox": "已移至收件匣 — 按 Ctrl+Z 復原",
     "movedToInboxMany": "已將 {count} 封移至收件匣 — 按 Ctrl+Z 復原",
-    "starred": "已加星號 — 按 Ctrl+Z 復原",
-    "starredMany": "已為 {count} 封加星號 — 按 Ctrl+Z 復原",
-    "unstarred": "已取消星號 — 按 Ctrl+Z 復原",
-    "unstarredMany": "已取消 {count} 封的星號 — 按 Ctrl+Z 復原",
+    "starred": "已標幟 — 按 Ctrl+Z 復原",
+    "starredMany": "已標幟 {count} 封 — 按 Ctrl+Z 復原",
+    "unstarred": "已清除標幟 — 按 Ctrl+Z 復原",
+    "unstarredMany": "已清除 {count} 封的標幟 — 按 Ctrl+Z 復原",
     "pinned": "已釘選 — 按 Ctrl+Z 復原",
     "unpinned": "已取消釘選 — 按 Ctrl+Z 復原",
     "focusToggled": "已變更焦點 — 按 Ctrl+Z 復原",
@@ -1033,7 +1034,9 @@
     "contactSaveFailed": "儲存 {name} 失敗：{error}",
     "contactFallback": "連絡人",
     "dismiss": "關閉",
-    "movedToAccount": "已將 {count} 封移至 {account}"
+    "movedToAccount": "已將 {count} 封移至 {account}",
+    "completed": "已標示為已完成 — 按 Ctrl+Z 復原",
+    "completedMany": "已將 {count} 封標示為已完成 — 按 Ctrl+Z 復原"
   },
   "updates": {
     "title": "更新",

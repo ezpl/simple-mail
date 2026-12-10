@@ -56,6 +56,8 @@ pub struct EnvelopeInfo {
     pub is_read: bool,
     pub is_starred: bool,
     pub is_replied: bool,
+    /// The $Completed keyword: the flag of a message marked complete.
+    pub is_completed: bool,
     pub has_attachment: bool,
     pub preview: String,
     #[serde(skip)]
@@ -89,7 +91,7 @@ pub struct EnvelopeInfo {
 pub struct SyncResult {
     pub new_emails: Vec<EnvelopeInfo>,
     pub deleted_uids: Vec<u32>,
-    pub flag_changes: Vec<(u32, bool, bool, bool)>, // (uid, is_read, is_starred, is_replied)
+    pub flag_changes: Vec<(u32, bool, bool, bool, bool)>, // (uid, is_read, is_starred, is_replied, is_completed)
     pub full_resync: bool,
     #[serde(skip)]
     pub new_state: ImapFolderState,
@@ -657,7 +659,7 @@ pub async fn sync_folder(
                             let is_read = has_flag(fetch, Flag::Seen);
                             let is_starred = has_flag(fetch, Flag::Flagged);
                             let is_replied = has_flag(fetch, Flag::Answered);
-                            result.flag_changes.push((uid, is_read, is_starred, is_replied));
+                            result.flag_changes.push((uid, is_read, is_starred, is_replied, has_completed(fetch)));
                         }
                     }
                 }
@@ -1318,6 +1320,35 @@ fn has_flag(fetch: &Fetch, flag: Flag<'_>) -> bool {
     fetch.flags().any(|f| f == flag)
 }
 
+/// The keyword marking a flag complete; IMAP has no standard flag for it.
+const COMPLETED: &str = "$Completed";
+
+fn has_completed(fetch: &Fetch) -> bool {
+    fetch.flags().any(|f| matches!(f, Flag::Custom(ref c) if c.eq_ignore_ascii_case(COMPLETED)))
+}
+
+/// The flag state of one message on the server: \Flagged when flagged, and the $Completed keyword when
+/// complete where the folder takes keywords of its own (PERMANENTFLAGS \*); elsewhere completion stays local.
+pub async fn store_flag_state(settings: &MailServerSettings, folder: &str, uid: u32, flagged: bool, completed: bool) -> Result<()> {
+    let mut session = connect(settings).await?;
+    let res = store_flag_state_in(&mut session, settings, folder, uid, flagged, completed).await;
+    let _ = session.logout().await;
+    res
+}
+
+async fn store_flag_state_in(session: &mut ImapSession, settings: &MailServerSettings, folder: &str, uid: u32, flagged: bool, completed: bool) -> Result<()> {
+    let remote = list_folders(session, &settings.folder_roles).await.unwrap_or_default();
+    let Some((name, _)) = remote.iter().find(|(_, mapped)| mapped == folder) else { return Ok(()) };
+    let mailbox = session.select(name).await?;
+    let set = uid.to_string();
+    store_uids(session, &set, if flagged { "+FLAGS.SILENT (\\Flagged)" } else { "-FLAGS.SILENT (\\Flagged)" }).await?;
+    if mailbox.permanent_flags.contains(&Flag::MayCreate) {
+        let sign = if completed { '+' } else { '-' };
+        store_uids(session, &set, &format!("{sign}FLAGS.SILENT ({COMPLETED})")).await?;
+    }
+    Ok(())
+}
+
 /// Extract Gmail X-GM-LABELS as owned strings; empty Vec on non-Gmail or
 /// when the FETCH didn't request labels.
 ///
@@ -1697,6 +1728,7 @@ fn envelope_info(uid: u32, fetch: &Fetch) -> EnvelopeInfo {
         date: envelope.7,
         is_read: has_flag(fetch, Flag::Seen),
         is_starred: has_flag(fetch, Flag::Flagged),
+        is_completed: has_completed(fetch),
         is_replied: has_flag(fetch, Flag::Answered),
         has_attachment: envelope.8,
         preview: String::new(),

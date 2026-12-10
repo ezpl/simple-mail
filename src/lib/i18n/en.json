@@ -71,7 +71,7 @@
     "colourPurple": "Purple",
     "colourPink": "Pink",
     "outbox": "Outbox",
-    "starred": "Starred",
+    "starred": "Flagged",
     "allInboxes": "All inboxes"
   },
   "messageList": {
@@ -79,16 +79,16 @@
     "regular": "Regular",
     "filter": "Filter",
     "allByDate": "All by date",
-    "starredOnly": "Starred only",
+    "starredOnly": "Flagged only",
     "unreadOnly": "Unread only",
-    "star": "Star",
-    "unstar": "Unstar",
+    "star": "Flag",
+    "unstar": "Clear flag",
     "pin": "Pin",
     "unpin": "Unpin",
     "moveToPriority": "Move to Priority",
     "moveToRegular": "Move to Regular",
     "noSubject": "(No subject)",
-    "noStarred": "No starred messages",
+    "noStarred": "No flagged messages",
     "noUnread": "No unread messages",
     "noMessages": "No messages found",
     "selectedCount": "{count} selected",
@@ -106,7 +106,8 @@
     "conversationPreview": "Conversation preview",
     "previewLatest": "Latest message",
     "previewLatestReceived": "Latest received",
-    "previewFirstUnread": "First unread"
+    "previewFirstUnread": "First unread",
+    "complete": "Mark complete"
   },
   "readingPane": {
     "from": "From",
@@ -986,7 +987,7 @@
     "pick": "Pick date and time…",
     "set": "Set",
     "noReminder": "No reminder",
-    "removeStar": "Remove star",
+    "removeStar": "Clear flag",
     "due": "Reminder due",
     "done": "Done",
     "postpone": "Postpone"
@@ -1005,10 +1006,10 @@
     "movedToJunkMany": "Moved {count} to Junk — Ctrl+Z to undo",
     "movedToInbox": "Moved to Inbox — Ctrl+Z to undo",
     "movedToInboxMany": "Moved {count} to Inbox — Ctrl+Z to undo",
-    "starred": "Starred — Ctrl+Z to undo",
-    "starredMany": "Starred {count} — Ctrl+Z to undo",
-    "unstarred": "Unstarred — Ctrl+Z to undo",
-    "unstarredMany": "Unstarred {count} — Ctrl+Z to undo",
+    "starred": "Flagged — Ctrl+Z to undo",
+    "starredMany": "Flagged {count} — Ctrl+Z to undo",
+    "unstarred": "Flag cleared — Ctrl+Z to undo",
+    "unstarredMany": "Cleared {count} flags — Ctrl+Z to undo",
     "pinned": "Pinned — Ctrl+Z to undo",
     "unpinned": "Unpinned — Ctrl+Z to undo",
     "focusToggled": "Focus toggled — Ctrl+Z to undo",
@@ -1033,7 +1034,9 @@
     "contactSaveFailed": "Saving {name} failed: {error}",
     "contactFallback": "the contact",
     "dismiss": "Dismiss",
-    "movedToAccount": "{count} moved to {account}"
+    "movedToAccount": "{count} moved to {account}",
+    "completed": "Marked complete — Ctrl+Z to undo",
+    "completedMany": "Marked {count} complete — Ctrl+Z to undo"
   },
   "updates": {
     "title": "Updates",
