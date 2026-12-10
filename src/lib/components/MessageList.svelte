@@ -13,6 +13,7 @@
   import { mailView, setThreadPreview, type ThreadPreview } from '$lib/mailView.svelte';
   import { firstDayOfWeek } from '$lib/regional.svelte';
   import { isCalendarAttachment } from '$lib/utils/attachments';
+  import type { Snippet } from 'svelte';
 
   interface Props {
     emails: Email[];
@@ -55,9 +56,11 @@
     onStarMenu?: (email: Email, ev: MouseEvent) => void;
     /** The account a message belongs to, marked on its row; given in the combined inbox. */
     accountsOf?: (email: Email) => { name: string; colour: string }[];
+    /** Shown under the list: sync progress and errors that need action. */
+    footer?: Snippet;
   }
 
-  let { emails, selectedEmail, currentFolder, folderName, onSelectEmail, onOpenDraft, onOpenWindow, onToggleStar, onTogglePin, onToggleFocused, onDeleteEmail, onClearSelection, onContextMenu, onPreviewMissing, visibleList = $bindable([]), active = false, checkedIds = $bindable(new Set<string>()), threaded = false, conversationOf = (e: Email) => [e], ownAddresses = [], folderLabel = (id: string) => id, threadRowIds = $bindable(new Set<string>()), onFocusList, onDragMessages, order, onStarMenu, accountsOf }: Props = $props();
+  let { emails, selectedEmail, currentFolder, folderName, onSelectEmail, onOpenDraft, onOpenWindow, onToggleStar, onTogglePin, onToggleFocused, onDeleteEmail, onClearSelection, onContextMenu, onPreviewMissing, visibleList = $bindable([]), active = false, checkedIds = $bindable(new Set<string>()), threaded = false, conversationOf = (e: Email) => [e], ownAddresses = [], folderLabel = (id: string) => id, threadRowIds = $bindable(new Set<string>()), onFocusList, onDragMessages, order, onStarMenu, accountsOf, footer }: Props = $props();
 
   let activeTab = $state<'focused' | 'other'>('focused');
   /** Quick filters, as in Outlook's filter menu. */
@@ -645,6 +648,7 @@
       </div>
     {/if}
   </div>
+  {@render footer?.()}
 </section>
 
 <style>

@@ -487,23 +487,9 @@
   let invitationNotice = $state<{ text: string; failed: boolean } | null>(null);
   let toastTimerId: ReturnType<typeof setTimeout> | null = null;
 
-  // ── Activity toast ──────────────────────────────────────
-  // The titlebar indicator says that something is on the wire; this says what.
-  // It lists the pending operations that leave the machine, by server and
-  // account, and appears only once activity has lasted long enough to be
-  // wondered about — a flag toggle that echoes in a moment never shows it.
-  // Shown once activity has lasted DELAY, and then for at least MIN_SHOW even
-  // if the activity ends sooner, so a toast that appears can be read.
-  const ACTIVITY_TOAST_DELAY_MS = 350;
-  const ACTIVITY_TOAST_MIN_SHOW_MS = 1500;
-  const ACTIVITY_TOAST_MAX_LINES = 3;
-  let activityToastShown = $state(false);
-  let activityToastTimer: ReturnType<typeof setTimeout> | null = null;
-  let activityToastHideTimer: ReturnType<typeof setTimeout> | null = null;
-  let activityToastShownAt = 0;
-  /** Lines to show; frozen at the last non-empty set while the minimum display
-   *  time runs out, so the toast does not blank before it hides. */
-  let activityToastLines = $state<string[]>([]);
+  // ── Activity under the message list ─────────────────────
+  // The pending operations that leave the machine, by server and account.
+  const ACTIVITY_MAX_LINES = 3;
 
   function hostOf(url: string | undefined): string {
     if (!url) return '';
@@ -551,34 +537,17 @@
       if (line) seen.set(line, (seen.get(line) ?? 0) + 1);
     }
     const lines = [...seen.keys()];
-    if (lines.length <= ACTIVITY_TOAST_MAX_LINES) return lines;
-    return [...lines.slice(0, ACTIVITY_TOAST_MAX_LINES), t('activity.more', { count: lines.length - ACTIVITY_TOAST_MAX_LINES })];
+    if (lines.length <= ACTIVITY_MAX_LINES) return lines;
+    return [...lines.slice(0, ACTIVITY_MAX_LINES), t('activity.more', { count: lines.length - ACTIVITY_MAX_LINES })];
   });
 
+  /** The lines under the list, once activity has lasted 350 ms: a change that echoes at once shows nothing. */
+  let listActivity = $state<string[]>([]);
   $effect(() => {
     const lines = activityLines;
-    const busy = lines.length > 0;
-    if (busy) {
-      activityToastLines = lines;
-      if (activityToastHideTimer !== null) { clearTimeout(activityToastHideTimer); activityToastHideTimer = null; }
-      if (!activityToastShown && activityToastTimer === null) {
-        activityToastTimer = setTimeout(() => {
-          activityToastShown = true;
-          activityToastShownAt = Date.now();
-          activityToastTimer = null;
-        }, ACTIVITY_TOAST_DELAY_MS);
-      }
-    } else {
-      if (activityToastTimer !== null) { clearTimeout(activityToastTimer); activityToastTimer = null; }
-      if (activityToastShown && activityToastHideTimer === null) {
-        const remaining = ACTIVITY_TOAST_MIN_SHOW_MS - (Date.now() - activityToastShownAt);
-        activityToastHideTimer = setTimeout(() => {
-          activityToastShown = false;
-          activityToastLines = [];
-          activityToastHideTimer = null;
-        }, Math.max(0, remaining));
-      }
-    }
+    if (lines.length === 0) { listActivity = []; return; }
+    const timer = setTimeout(() => { listActivity = lines; }, untrack(() => listActivity.length) ? 0 : 350);
+    return () => clearTimeout(timer);
   });
 
   function pushUndo(entry: UndoEntry, key: string, count = 1) {
@@ -4961,14 +4930,9 @@
         </div>
       {/if}
 
-      {#if shownError}
-        <div class="sync-error-banner">
-          <p>{shownError}</p>
-          {#if shownError.includes(GOOGLE_EXPIRED_MARKER)}
-            <button class="sync-error-dismiss" onclick={signInToGoogleAgain}>{t('settings.googleSignInAgain')}</button>
-          {/if}
-          <button class="sync-error-dismiss" aria-label={t('common.close')} title={t('common.close')} onclick={() => (syncErrors = [])}>✕</button>
-        </div>
+      <!-- In the mail view the error shows under the message list instead. -->
+      {#if shownError && activeNav !== 'mail'}
+        {@render errorBanner()}
       {/if}
 
       <div class="app-content">
@@ -5073,6 +5037,7 @@
                 onDragMessages={handleDragMessages}
                 order={activeFolder === 'starred' ? starredOrder : undefined}
                 onStarMenu={openStarMenu}
+                footer={listFooter}
             />
             </div>
           </div>
@@ -5305,6 +5270,28 @@
   />
 {/if}
 
+{#snippet errorBanner()}
+  <div class="sync-error-banner">
+    <p>{shownError}</p>
+    {#if shownError.includes(GOOGLE_EXPIRED_MARKER)}
+      <button class="sync-error-dismiss" onclick={signInToGoogleAgain}>{t('settings.googleSignInAgain')}</button>
+    {/if}
+    <button class="sync-error-dismiss" aria-label={t('common.close')} title={t('common.close')} onclick={() => (syncErrors = [])}>✕</button>
+  </div>
+{/snippet}
+
+<!-- Under the message list: what is being fetched or sent, quietly, and an error that needs action. -->
+{#snippet listFooter()}
+  {#if listActivity.length > 0}
+    <div class="list-activity" role="status" aria-live="polite">
+      {#each listActivity as line (line)}<div class="list-activity-line">{line}</div>{/each}
+    </div>
+  {/if}
+  {#if shownError}
+    {@render errorBanner()}
+  {/if}
+{/snippet}
+
 {#snippet invitationCard()}
   {#if inlineInvite}
     {@const card = inlineInvite}
@@ -5353,17 +5340,6 @@
     aria-valuenow={syncFraction === null ? undefined : Math.round(syncFraction * 100)}
   >
     <div class="sync-progress-fill" class:indeterminate={syncFraction === null} style:width={syncFraction === null ? null : `${syncFraction * 100}%`}></div>
-  </div>
-{/if}
-{#if activityToastShown && activityToastLines.length > 0}
-  <div class="undo-toast activity-toast" class:stacked={toastMessage !== null} role="status" aria-live="polite">
-    <svg class="activity-spinner" width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
-      <circle cx="10" cy="10" r="8" fill="none" stroke="var(--border)" stroke-width="2" />
-      <circle cx="10" cy="10" r="8" fill="none" stroke="var(--accent-text)" stroke-width="2" stroke-dasharray="28 22" stroke-linecap="round" />
-    </svg>
-    <div class="activity-lines">
-      {#each activityToastLines as line (line)}<div>{line}</div>{/each}
-    </div>
   </div>
 {/if}
 {#if invitationNotice}
@@ -5702,26 +5678,18 @@
     background: var(--bg-hover);
   }
 
-  .activity-toast {
-    pointer-events: none;
-    color: var(--text-secondary, var(--text-primary));
-  }
-  /* Sits above the undo toast when both are up. */
-  .activity-toast.stacked {
-    bottom: calc(76px + var(--toast-lift, 0px));
-  }
-  .activity-lines {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+  .list-activity {
+    flex: none;
+    padding: 4px 12px;
+    border-top: 1px solid var(--border-light);
+    font-size: 11px;
+    color: var(--text-tertiary, var(--text-secondary));
     font-variant-numeric: tabular-nums;
   }
-  .activity-spinner {
-    flex: none;
-    animation: activity-spin 0.9s linear infinite;
-  }
-  @keyframes activity-spin {
-    to { transform: rotate(360deg); }
+  .list-activity-line {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   @keyframes toast-slide-up {
