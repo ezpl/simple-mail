@@ -943,10 +943,6 @@
     "showPassphrase": "Mostrar frase de contraseña",
     "hidePassphrase": "Ocultar frase de contraseña",
     "copyPassphrase": "Copiar frase de contraseña",
-    "identifier": "Identificador del perfil",
-    "showIdentifier": "Mostrar identificador",
-    "hideIdentifier": "Ocultar identificador",
-    "copyIdentifier": "Copiar identificador",
     "copied": "Copiado al portapapeles.",
     "failed": "La sincronización ha fallado: {error}"
   },

@@ -943,10 +943,6 @@
     "showPassphrase": "Afficher la phrase secrète",
     "hidePassphrase": "Masquer la phrase secrète",
     "copyPassphrase": "Copier la phrase secrète",
-    "identifier": "Identifiant du profil",
-    "showIdentifier": "Afficher l’identifiant",
-    "hideIdentifier": "Masquer l’identifiant",
-    "copyIdentifier": "Copier l’identifiant",
     "copied": "Copié dans le presse-papiers.",
     "failed": "La synchronisation a échoué : {error}"
   },

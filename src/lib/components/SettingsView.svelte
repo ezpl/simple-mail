@@ -2105,8 +2105,6 @@
   /** The open dialogue for creating or joining a profile; null when none is open. */
   let syncDialog = $state<'create' | 'join' | null>(null);
   let showSyncPass = $state(false);
-  /** Profiles whose identifier is shown. */
-  let shownSyncIds = $state<string[]>([]);
 
   function openSyncDialog(kind: 'create' | 'join') {
     syncError = '';
@@ -3249,7 +3247,6 @@
                 <p class="dav-no-users">{t('settingsSync.noProfiles')}</p>
               {/if}
               {#each syncProfiles as p (p.id)}
-                {@const idShown = shownSyncIds.includes(p.id)}
                 <div class="sync-profile">
                   <div class="dav-user-row">
                     <span class="dav-user-email">{p.name}</span>
@@ -3258,18 +3255,6 @@
                     <button class="btn btn-danger btn-sm" disabled={syncBusy} onclick={() => syncAction(() => forgetSyncProfile(p.id))}>{t('settingsSync.forget')}</button>
                   </div>
                   <span class="dav-description">{accounts.filter((a) => p.accountIds.includes(a.id)).map((a) => a.email).join(', ')}</span>
-                  <label class="form-row">
-                    <span class="form-label">{t('settingsSync.identifier')}</span>
-                    <div class="password-wrapper">
-                      <input autocomplete="off" class="form-input password-input two-buttons" readonly type={idShown ? 'text' : 'password'} value={p.id} />
-                      <button class="password-toggle password-copy" type="button" onclick={() => copySyncText(p.id)}
-                        aria-label={t('settingsSync.copyIdentifier')} data-tooltip={t('settingsSync.copyIdentifier')} data-tooltip-position="bottom">{@render copyIcon()}</button>
-                      <button class="password-toggle" type="button"
-                        onclick={() => shownSyncIds = idShown ? shownSyncIds.filter((x) => x !== p.id) : [...shownSyncIds, p.id]}
-                        aria-label={idShown ? t('settingsSync.hideIdentifier') : t('settingsSync.showIdentifier')}
-                        data-tooltip={idShown ? t('settingsSync.hideIdentifier') : t('settingsSync.showIdentifier')} data-tooltip-position="bottom">{@render eyeIcon(idShown)}</button>
-                    </div>
-                  </label>
                   <label class="form-row">
                     <span class="form-label">{t('settingsSync.carrier')}</span>
                     <div class="form-select">

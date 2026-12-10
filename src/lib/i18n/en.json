@@ -960,10 +960,6 @@
     "showPassphrase": "Show passphrase",
     "hidePassphrase": "Hide passphrase",
     "copyPassphrase": "Copy passphrase",
-    "identifier": "Profile identifier",
-    "showIdentifier": "Show identifier",
-    "hideIdentifier": "Hide identifier",
-    "copyIdentifier": "Copy identifier",
     "copied": "Copied to the clipboard.",
     "failed": "Sync failed: {error}"
   },

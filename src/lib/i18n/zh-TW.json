@@ -943,10 +943,6 @@
     "showPassphrase": "顯示密碼片語",
     "hidePassphrase": "隱藏密碼片語",
     "copyPassphrase": "複製密碼片語",
-    "identifier": "設定檔識別碼",
-    "showIdentifier": "顯示識別碼",
-    "hideIdentifier": "隱藏識別碼",
-    "copyIdentifier": "複製識別碼",
     "copied": "已複製到剪貼簿。",
     "failed": "同步失敗：{error}"
   },

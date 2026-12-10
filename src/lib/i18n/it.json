@@ -943,10 +943,6 @@
     "showPassphrase": "Mostra passphrase",
     "hidePassphrase": "Nascondi passphrase",
     "copyPassphrase": "Copia passphrase",
-    "identifier": "Identificatore del profilo",
-    "showIdentifier": "Mostra identificatore",
-    "hideIdentifier": "Nascondi identificatore",
-    "copyIdentifier": "Copia identificatore",
     "copied": "Copiato negli appunti.",
     "failed": "Sincronizzazione non riuscita: {error}"
   },

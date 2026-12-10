@@ -943,10 +943,6 @@
     "showPassphrase": "암호 문구 표시",
     "hidePassphrase": "암호 문구 숨기기",
     "copyPassphrase": "암호 문구 복사",
-    "identifier": "프로필 식별자",
-    "showIdentifier": "식별자 표시",
-    "hideIdentifier": "식별자 숨기기",
-    "copyIdentifier": "식별자 복사",
     "copied": "클립보드에 복사했습니다.",
     "failed": "동기화 실패: {error}"
   },

@@ -943,10 +943,6 @@
     "showPassphrase": "パスフレーズを表示",
     "hidePassphrase": "パスフレーズを非表示",
     "copyPassphrase": "パスフレーズをコピー",
-    "identifier": "プロファイルの識別子",
-    "showIdentifier": "識別子を表示",
-    "hideIdentifier": "識別子を非表示",
-    "copyIdentifier": "識別子をコピー",
     "copied": "クリップボードにコピーしました。",
     "failed": "同期に失敗しました: {error}"
   },
