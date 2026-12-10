@@ -2348,10 +2348,7 @@
       {/if}
 
       <div class="settings-content-body">
-        {#snippet serverSections()}
-          <!-- Incoming Mail Server -->
-          <section class="settings-section">
-            <h4 class="section-title">{t('settings.incomingMailServer')}</h4>
+        {#snippet incomingFields()}
             {#if detectedProvider}
               <div class="autodiscover-note">{t('settings.providerDetected', { name: detectedProvider })}</div>
             {/if}
@@ -2457,11 +2454,8 @@
                 {/if}
               {/if}
             </div>
-          </section>
-
-          <!-- Outgoing Mail Server (SMTP) -->
-          <section class="settings-section">
-            <h4 class="section-title">{t('settings.outgoingMailServer')}</h4>
+        {/snippet}
+        {#snippet outgoingFields()}
             <div class="detail-form">
               <label class="form-row">
                 <span class="form-label">{t('settings.smtpServer')}</span>
@@ -2512,6 +2506,15 @@
                 </div>
               </label>
             </div>
+        {/snippet}
+        {#snippet serverSections()}
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.incomingMailServer')}</h4>
+            {@render incomingFields()}
+          </section>
+          <section class="settings-section">
+            <h4 class="section-title">{t('settings.outgoingMailServer')}</h4>
+            {@render outgoingFields()}
           </section>
         {/snippet}
 
@@ -3448,8 +3451,9 @@
           </div>
 
           {#if accountTab === 'mail'}
-          <!-- General -->
-          <section class="settings-section">
+          {@const refused = accountFormError === t('settings.serverRejectedLogin') || accountFormError === t('settings.serverUnreachable')}
+          {#key selectedAccountId}
+          <CollapsibleSection title={t('settings.general')} summary={accountForm.email} initialOpen forceOpen={!!accountFormError && (!buildAccountName(accountForm) || !isLikelyEmail(accountForm.email))}>
             <div class="detail-form">
               <!-- Avatar picker -->
               <input autocomplete="off" type="file" accept={PICTURE_ACCEPT} class="acct-photo-file-input" bind:this={editPhotoInput} onchange={handleEditPhotoChange} />
@@ -3531,14 +3535,47 @@
                 <textarea autocomplete="off" class="form-input signature-input" bind:value={accountForm.signature} placeholder={t('settings.signaturePlaceholder')}></textarea>
               </div>
             </div>
-          </section>
+          </CollapsibleSection>
 
-          <!-- Mailbox filter (per-account). Sits with identity rather than the
-               server sections: it answers "whose mail is this account?", not
-               "how do we connect?". Applied when mail is read, so toggling is
-               instant and needs no re-sync. -->
-          <section class="settings-section">
-            <h4 class="section-title">{t('settings.mailbox')}</h4>
+          <CollapsibleSection title={t('settings.synchronisation')} summary={syncIntervalOptions.find((o) => o.value === accountForm.syncIntervalMinutes)?.label}>
+            <div class="detail-form">
+              {#if idleSupported}
+                <label class="form-row toggle-row">
+                  <input type="checkbox" bind:checked={accountForm.inboxPush} />
+                  <span class="form-label toggle-label">{t('settings.activateInboxPush')}</span>
+                </label>
+              {/if}
+              <label class="form-row">
+                <span class="form-label">{t(idleSupported && accountForm.inboxPush ? 'settings.syncIntervalOtherFolders' : 'settings.syncInterval')}</span>
+                <div class="form-select">
+                  <Select bind:value={accountForm.syncIntervalMinutes} options={syncIntervalOptions} />
+                </div>
+              </label>
+            </div>
+          </CollapsibleSection>
+
+          <CollapsibleSection title={t('settings.offlineDownload')}>
+            <p class="dav-description">{t('settings.offlineDownloadDesc')}</p>
+            <div class="detail-form">
+              <div class="form-row toggle-row">
+                <button
+                  type="button"
+                  class="toggle-switch"
+                  class:on={offlineDownloadEnabled}
+                  disabled={offlineDownloadBusy || !selectedAccount}
+                  aria-pressed={offlineDownloadEnabled}
+                  aria-label={t('settings.offlineDownload')}
+                  onclick={() => selectedAccountId && toggleOfflineDownload(selectedAccountId, !offlineDownloadEnabled)}
+                >
+                  <span class="toggle-knob"></span>
+                </button>
+                <span class="form-label toggle-label">{t('settings.offlineDownload')}</span>
+              </div>
+              {@render sinceRow(offlineSince, setOfflineSince, t('settings.offlineDownloadSince'))}
+            </div>
+          </CollapsibleSection>
+
+          <CollapsibleSection title={t('settings.mailbox')}>
             <p class="dav-description">{t('settings.isMailboxDesc')}</p>
             <div class="detail-form">
               <div class="form-row toggle-row">
@@ -3563,12 +3600,11 @@
                 <div class="autodiscover-note">{t('settings.isMailboxOwnLogin')}</div>
               {/if}
             </div>
-          </section>
+          </CollapsibleSection>
 
           {#if folderChoices && selectedAccount && accountForm.protocol === 'imap'}
             {@const accountId = selectedAccount.id}
-            <section class="settings-section">
-              <h4 class="section-title">{t('settings.standardFolders')}</h4>
+          <CollapsibleSection title={t('settings.standardFolders')}>
               <div class="detail-form">
                 {#each STANDARD_ROLES as role (role)}
                   <label class="form-row">
@@ -3584,51 +3620,19 @@
                   </label>
                 {/each}
               </div>
-            </section>
+          </CollapsibleSection>
           {/if}
 
-          <!-- Offline download toggle and range (per account) -->
-          <section class="settings-section">
-            <h4 class="section-title">{t('settings.offlineDownload')}</h4>
-            <p class="dav-description">{t('settings.offlineDownloadDesc')}</p>
-            <div class="detail-form">
-              <div class="form-row toggle-row">
-                <button
-                  type="button"
-                  class="toggle-switch"
-                  class:on={offlineDownloadEnabled}
-                  disabled={offlineDownloadBusy || !selectedAccount}
-                  aria-pressed={offlineDownloadEnabled}
-                  aria-label={t('settings.offlineDownload')}
-                  onclick={() => selectedAccountId && toggleOfflineDownload(selectedAccountId, !offlineDownloadEnabled)}
-                >
-                  <span class="toggle-knob"></span>
-                </button>
-                <span class="form-label toggle-label">{t('settings.offlineDownload')}</span>
-              </div>
-              {@render sinceRow(offlineSince, setOfflineSince, t('settings.offlineDownloadSince'))}
-            </div>
-          </section>
+          <CollapsibleSection title={t('settings.incomingMailServer')} summary={accountForm.incomingServer}
+            forceOpen={refused || !accountForm.incomingServer.trim() || !accountForm.incomingUsername.trim() || !accountForm.incomingPassword || !!addressProblem(accountForm.incomingServer, accountForm.incomingPort)}>
+            {@render incomingFields()}
+          </CollapsibleSection>
 
-          <section class="settings-section">
-            <h4 class="section-title">{t('settings.synchronisation')}</h4>
-            <div class="detail-form">
-              {#if idleSupported}
-                <label class="form-row toggle-row">
-                  <input type="checkbox" bind:checked={accountForm.inboxPush} />
-                  <span class="form-label toggle-label">{t('settings.activateInboxPush')}</span>
-                </label>
-              {/if}
-              <label class="form-row">
-                <span class="form-label">{t(idleSupported && accountForm.inboxPush ? 'settings.syncIntervalOtherFolders' : 'settings.syncInterval')}</span>
-                <div class="form-select">
-                  <Select bind:value={accountForm.syncIntervalMinutes} options={syncIntervalOptions} />
-                </div>
-              </label>
-            </div>
-          </section>
-
-          {@render serverSections()}
+          <CollapsibleSection title={t('settings.outgoingMailServer')} summary={accountForm.smtpServer}
+            forceOpen={refused || !accountForm.smtpServer.trim() || !accountForm.smtpUsername.trim() || !accountForm.smtpPassword || !!addressProblem(accountForm.smtpServer, accountForm.smtpPort)}>
+            {@render outgoingFields()}
+          </CollapsibleSection>
+          {/key}
 
           {:else if accountTab === 'dav'}
 

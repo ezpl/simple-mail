@@ -1,19 +1,23 @@
 <script lang="ts">
   // A settings section whose content folds away: the heading as on every other section, and under it
-  // a row with an arrow and a muted summary that opens the content. Collapsed each time it is shown.
-  import type { Snippet } from 'svelte';
+  // a row with an arrow and a muted summary that opens the content. Collapsed each time it is shown,
+  // unless `initialOpen`; opens by itself when `forceOpen` turns true.
+  import { untrack, type Snippet } from 'svelte';
 
   interface Props {
     title: string;
     summary?: string;
+    initialOpen?: boolean;
+    forceOpen?: boolean;
     /** Small controls at the right of the header, such as a restore button. */
     actions?: Snippet;
     children: Snippet;
   }
 
-  let { title, summary = '', actions, children }: Props = $props();
+  let { title, summary = '', initialOpen = false, forceOpen = false, actions, children }: Props = $props();
 
-  let open = $state(false);
+  let open = $state(untrack(() => initialOpen));
+  $effect(() => { if (forceOpen) open = true; });
 
   function toggle() {
     open = !open;
