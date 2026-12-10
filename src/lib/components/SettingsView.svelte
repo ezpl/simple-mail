@@ -35,7 +35,7 @@
   import CollapsibleSection from './CollapsibleSection.svelte';
   import { ask } from '@tauri-apps/plugin-dialog';
   import type { StorageInfo } from '$lib/data/dataService';
-  import { ACCENT_PRESETS, ACCOUNT_COLOURS, DEFAULT_ACCOUNT_COLOUR, accentPreset, accentSwatch } from '$lib/theme';
+  import { PALETTE, ACCOUNT_COLOURS, DEFAULT_ACCOUNT_COLOUR, accentColour } from '$lib/theme';
   import {
     fireStartDavServer,
     fireStopDavServer,
@@ -294,7 +294,7 @@
 
   /** Position a swatch popup, left-aligned to the right edge of its trigger.
    *
-   *  `cols` sizes the grid — both palettes are the nine accent presets, 3x3. `prefer` is which side of the trigger to try first,
+   *  `cols` sizes the grid — both pickers show the one palette, 6x6. `prefer` is which side of the trigger to try first,
    *  and it flips when there is no room: the avatar swatches sit low in a
    *  scrolling form so they open upward, while the accent swatch sits mid-panel
    *  with the theme cards above it, so it opens downward. */
@@ -2825,24 +2825,22 @@
               <button
                 type="button"
                 class="color-swatch-btn"
-                style="background: {accentSwatch(accentPreset(accentColor))}"
+                style="background: {accentColour(accentColor)}"
                 aria-label={t('settings.colorTheme')}
                 aria-haspopup="true"
                 aria-expanded={colorPickerOpen === 'accent'}
-                onclick={(e) => openColorPicker('accent', e, 3, 'below')}
+                onclick={(e) => openColorPicker('accent', e, 6, 'below')}
               ></button>
               {#if colorPickerOpen === 'accent'}
-                <div class="color-picker-popup accent-popup" style="top:{colorPickerPos.top}px;left:{colorPickerPos.left}px">
-                  {#each ACCENT_PRESETS as c (c.id)}
-                    {@const label = t(`settings.${c.labelKey}`)}
+                <div class="color-picker-popup" style="top:{colorPickerPos.top}px;left:{colorPickerPos.left}px">
+                  {#each PALETTE as hex (hex)}
                     <button
                       type="button"
                       class="color-picker-cell"
-                      class:selected={accentColor === c.id}
-                      style="background: {accentSwatch(c)}"
-                      aria-label={label}
-                      data-tooltip={label}
-                      onclick={() => { onChangeAccentColor(c.id); colorPickerOpen = null; }}
+                      class:selected={accentColour(accentColor) === hex}
+                      style="background: {hex}"
+                      aria-label="{t('settings.colorTheme')} {hex}"
+                      onclick={() => { onChangeAccentColor(hex); colorPickerOpen = null; }}
                     ></button>
                   {/each}
                 </div>
@@ -3821,7 +3819,7 @@
                     class="color-swatch-btn"
                     style="background:{accountForm.color}"
                     aria-label="{t('settings.color')}"
-                    onclick={(e) => openColorPicker('edit', e, 3)}
+                    onclick={(e) => openColorPicker('edit', e)}
                   ></button>
                   {#if colorPickerOpen === 'edit'}
                     <div class="color-picker-popup" style="top:{colorPickerPos.top}px;left:{colorPickerPos.left}px">
@@ -4722,13 +4720,6 @@
     display: flex;
     align-items: center;
     gap: 12px;
-  }
-
-  /* Two classes, to outrank .color-picker-popup's own 6x6 grid regardless of
-     which of the two rules the bundler emits last. */
-  .color-picker-popup.accent-popup {
-    grid-template-columns: repeat(3, 24px);
-    grid-template-rows: repeat(3, 24px);
   }
 
   /* ── Detail form ── */

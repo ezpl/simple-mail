@@ -216,7 +216,7 @@
   import { sanitizeComposeHtml, restoreRemoteImages } from '$lib/sanitizeHtml';
   import { replyRecipients, replySubject, signatureBlock, buildQuotedBody, textToHtml, type QuickReplyOptions, type PendingReply } from '$lib/replyBody';
   import { cancellationApplies } from '$lib/meetingCancel';
-  import { applyAccent, DEFAULT_ACCENT_ID } from '$lib/theme';
+  import { applyAccent, DEFAULT_ACCENT } from '$lib/theme';
   import { setLocale, detectLocale, locale, LANGUAGE_NAMES, t } from '$lib/i18n/index.svelte';
 
   // ── Undo system ──────────────────────────────────────────
@@ -319,7 +319,7 @@
   // Settings state
   let showSettings = $state(false);
   let theme = $state<Theme>('system');
-  let accentColor = $state(DEFAULT_ACCENT_ID);
+  let accentColor = $state(DEFAULT_ACCENT);
   let accounts = $state<Account[]>([]);
   const accountKeys = $derived(accounts.map((a) => a.id).join('\n'));
   $effect(() => {
