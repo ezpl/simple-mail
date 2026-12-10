@@ -1086,7 +1086,7 @@
   "updates": {
     "title": "Mises à jour",
     "check": "Rechercher les mises à jour",
-    "installAutomatically": "Installer automatiquement",
+    "installAutomatically": "Installer automatiquement pendant l’utilisation",
     "checkNow": "Rechercher maintenant",
     "checking": "Recherche en cours…",
     "upToDate": "À jour : version {version}",

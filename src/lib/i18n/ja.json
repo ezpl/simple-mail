@@ -1086,7 +1086,7 @@
   "updates": {
     "title": "アップデート",
     "check": "アップデートを確認する",
-    "installAutomatically": "自動的にインストールする",
+    "installAutomatically": "実行中は自動的にインストールする",
     "checkNow": "今すぐ確認",
     "checking": "確認中…",
     "upToDate": "最新です: バージョン {version}",

@@ -1086,7 +1086,7 @@
   "updates": {
     "title": "更新",
     "check": "检查更新",
-    "installAutomatically": "自动安装",
+    "installAutomatically": "运行时自动安装",
     "checkNow": "立即检查",
     "checking": "正在检查…",
     "upToDate": "已是最新：版本 {version}",

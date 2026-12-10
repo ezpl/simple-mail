@@ -1103,7 +1103,7 @@
   "updates": {
     "title": "Updates",
     "check": "Check for updates",
-    "installAutomatically": "Install automatically",
+    "installAutomatically": "Install automatically while running",
     "checkNow": "Check now",
     "checking": "Checking…",
     "upToDate": "Up to date: version {version}",

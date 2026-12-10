@@ -48,6 +48,7 @@ async function installAndRestart(update: Update): Promise<void> {
 }
 
 async function offer(update: Update): Promise<void> {
+  offered.add(update.version);
   const { ask, message } = await import('@tauri-apps/plugin-dialog');
   const install = await ask(
     t('updates.offer', { latest: update.version, current: update.currentVersion, notes: update.body ?? '' }),
@@ -61,13 +62,13 @@ async function offer(update: Update): Promise<void> {
   }
 }
 
-async function backgroundCheck(): Promise<void> {
+/** A version found by the start check is always asked about, never installed unasked. */
+async function backgroundCheck(atStart: boolean): Promise<void> {
   try {
     const update = await findUpdate();
     if (!update) return;
-    if (updates.auto) { await installAndRestart(update); return; }
     if (offered.has(update.version)) return;
-    offered.add(update.version);
+    if (updates.auto && !atStart) { await installAndRestart(update); return; }
     await offer(update);
   } catch (e) {
     console.warn('Update check failed:', e);
@@ -79,9 +80,12 @@ export function installUpdateChecks(): () => void {
   if (!inTauri()) return () => {};
   // A separate instance (SIMPLE_MAIL_DATA_DIR) never updates the program.
   const separate = import('@tauri-apps/api/core').then(({ invoke }) => invoke<boolean>('is_separate_instance')).catch(() => false);
+  let atStart = true;
   let timer = setTimeout(async function tick() {
+    const first = atStart;
+    atStart = false;
     timer = setTimeout(tick, INTERVAL_MS);
-    if (updates.check && !(await separate)) void backgroundCheck();
+    if (updates.check && !(await separate)) void backgroundCheck(first);
   }, FIRST_CHECK_MS);
   return () => clearTimeout(timer);
 }
