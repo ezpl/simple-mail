@@ -256,6 +256,8 @@ export interface BookGroup {
 export interface AccountGroup {
   id: string;
   label: string;
+  /** The name alone, without the address. */
+  name: string;
   email: string;
   color: string;
   initials: string;

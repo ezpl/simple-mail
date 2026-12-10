@@ -35,6 +35,7 @@
     "tasks": "タスク (Ctrl+4)"
   },
   "folders": {
+    "manageAccount": "アカウントを管理",
     "allAccounts": "すべてのアカウント",
     "account": "アカウント",
     "inbox": "受信トレイ",

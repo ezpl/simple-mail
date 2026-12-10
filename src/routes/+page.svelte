@@ -1424,9 +1424,32 @@
   /** The name, with the address where another account has the same name. */
   const accountLabel = (a: Account) =>
     accounts.some((b) => b.id !== a.id && accountName(b) === accountName(a)) ? `${accountName(a)} (${a.email})` : accountName(a);
+  // Accounts collapsed in the mail sidebar; kept by account id on this PC.
+  let collapsedAccounts = $state<Record<string, boolean>>({});
+  const collapsedKey = (id: string) => `account.collapsed:${id}`;
+  const collapsedLoaded = new Set<string>();
+  $effect(() => {
+    for (const { id } of accounts) {
+      if (collapsedLoaded.has(id)) continue;
+      collapsedLoaded.add(id);
+      loadSetting(collapsedKey(id)).then((v) => { if (v === 'true') collapsedAccounts[id] = true; }).catch(() => {});
+    }
+  });
+  function toggleAccountCollapsed(id: string) {
+    collapsedAccounts[id] = !collapsedAccounts[id];
+    fireSetSetting(collapsedKey(id), String(collapsedAccounts[id]));
+  }
+
+  // The account Settings opens on, set by "Manage account".
+  let settingsAccountId = $state<string | null>(null);
+  function manageAccount(id: string) {
+    settingsAccountId = id;
+    showSettings = true;
+  }
+
   /** Calendar, Contacts and Tasks show every account; with one account there is no header. */
   const accountGroups = $derived(accounts.length > 1
-    ? accounts.map((a) => ({ id: a.id, label: accountLabel(a), email: a.email, color: a.color, initials: a.initials, avatarUrl: a.avatarUrl }))
+    ? accounts.map((a) => ({ id: a.id, label: accountLabel(a), name: accountName(a), email: a.email, color: a.color, initials: a.initials, avatarUrl: a.avatarUrl }))
     : []);
 
   /** Every account's calendars, each account's own before its shared ones; a switch already moved keeps its setting. */
@@ -4263,6 +4286,7 @@
     }
 
     showSettings = false;
+    settingsAccountId = null;
   }
 
   function handleChangeTheme(newTheme: Theme) {
@@ -4967,9 +4991,15 @@
                 {/if}
                 {#each sidebarAccounts as acct (acct.id)}
                   {@const current = acct.id === activeAccountId}
-                  {#if accountView === 'all' && accounts.length > 1}
-                    <AccountHead group={accountGroups.find((g) => g.id === acct.id)!} />
+                  {@const headed = accountView === 'all' && accounts.length > 1}
+                  {@const collapsed = headed && !!collapsedAccounts[acct.id]}
+                  {#if headed}
+                    <AccountHead group={accountGroups.find((g) => g.id === acct.id)!} {collapsed}
+                      unread={(current ? unreadCounts : unreadCountsOf(acct.emails)).inbox ?? 0}
+                      onToggle={() => toggleAccountCollapsed(acct.id)}
+                      onManage={() => manageAccount(acct.id)} />
                   {/if}
+                  {#if !collapsed}
                   <!-- svelte-ignore a11y_click_events_have_key_events -->
                   <FolderPane bind:this={folderPanes[acct.id]}
                   folders={current ? activeFolders : foldersOf(acct)}
@@ -4991,6 +5021,7 @@
                   folderEmailCounts={current ? folderEmailCounts : folderCountsOf(acct.emails)}
                   active={current && focusedPane === 'folders'}
                   />
+                  {/if}
                 {/each}
               </aside>
             {/if}
@@ -5191,6 +5222,7 @@
     languageNames={LANGUAGE_NAMES}
     initialTab={requireAccountSetup ? 'accounts' : 'general'}
     requireAccount={requireAccountSetup}
+    initialAccountId={settingsAccountId}
     {storageInfo}
     {davServerAddr}
     {davUsers}

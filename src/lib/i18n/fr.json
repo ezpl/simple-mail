@@ -35,6 +35,7 @@
     "tasks": "Tâches (Ctrl+4)"
   },
   "folders": {
+    "manageAccount": "Gérer le compte",
     "allAccounts": "Tous les comptes",
     "account": "Compte",
     "inbox": "Boîte de réception",

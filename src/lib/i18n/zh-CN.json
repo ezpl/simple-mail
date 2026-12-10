@@ -35,6 +35,7 @@
     "tasks": "任务 (Ctrl+4)"
   },
   "folders": {
+    "manageAccount": "管理账户",
     "allAccounts": "所有账户",
     "account": "账户",
     "inbox": "收件箱",

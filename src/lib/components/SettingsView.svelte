@@ -107,6 +107,8 @@
     languageNames: Record<string, string>;
     initialTab?: 'general' | 'accounts';
     requireAccount?: boolean;
+    /** Open on this account's settings. */
+    initialAccountId?: string | null;
     /** Storage quota info; pushed from +page.svelte. */
     storageInfo: StorageInfo | null;
     /** Address the embedded DAV server is bound to, or null if stopped. */
@@ -139,6 +141,7 @@
     languageNames,
     initialTab = 'general',
     requireAccount = false,
+    initialAccountId = null,
     storageInfo,
     davServerAddr,
     davUsers,
@@ -1335,8 +1338,13 @@
   // Auto-select first account when switching to accounts tab
   $effect(() => {
     if (!didInitTab) {
-      selectedTab = requireAccount ? 'accounts' : initialTab;
+      const asked = accounts.find((a) => a.id === initialAccountId);
+      selectedTab = requireAccount || asked ? 'accounts' : initialTab;
       didInitTab = true;
+      if (asked) {
+        selectAccount(asked);
+        return;
+      }
     } else if (requireAccount && selectedTab !== 'accounts') {
       selectedTab = 'accounts';
     }

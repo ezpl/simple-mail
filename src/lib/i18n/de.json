@@ -35,6 +35,7 @@
     "tasks": "Aufgaben (Strg+4)"
   },
   "folders": {
+    "manageAccount": "Konto verwalten",
     "allAccounts": "Alle Konten",
     "account": "Konto",
     "inbox": "Posteingang",

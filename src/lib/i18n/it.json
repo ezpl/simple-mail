@@ -35,6 +35,7 @@
     "tasks": "Attività (Ctrl+4)"
   },
   "folders": {
+    "manageAccount": "Gestisci account",
     "allAccounts": "Tutti gli account",
     "account": "Account",
     "inbox": "Posta in arrivo",
