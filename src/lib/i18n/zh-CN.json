@@ -681,6 +681,8 @@
     "pickFromContacts": "从联系人中选择"
   },
   "calendar": {
+    "startDate": "开始日期",
+    "endDate": "结束日期",
     "previousMonth": "上个月",
     "nextMonth": "下个月",
     "goToToday": "转到今天 (Ctrl+T)",

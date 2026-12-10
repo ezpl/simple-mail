@@ -681,6 +681,8 @@
     "pickFromContacts": "連絡先から選択"
   },
   "calendar": {
+    "startDate": "開始日",
+    "endDate": "終了日",
     "previousMonth": "前の月",
     "nextMonth": "次の月",
     "goToToday": "今日に移動 (Ctrl+T)",

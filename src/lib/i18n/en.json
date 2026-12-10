@@ -698,6 +698,8 @@
     "no": "No"
   },
   "calendar": {
+    "startDate": "Start date",
+    "endDate": "End date",
     "previousMonth": "Previous month",
     "nextMonth": "Next month",
     "goToToday": "Go to today (Ctrl+T)",

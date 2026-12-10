@@ -681,6 +681,8 @@
     "pickFromContacts": "연락처에서 선택"
   },
   "calendar": {
+    "startDate": "시작 날짜",
+    "endDate": "종료 날짜",
     "previousMonth": "이전 달",
     "nextMonth": "다음 달",
     "goToToday": "오늘로 이동 (Ctrl+T)",

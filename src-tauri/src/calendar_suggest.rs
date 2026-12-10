@@ -34,7 +34,7 @@ pub fn init_tables(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "
         -- The AI service's reading of a message, references already verified; '' when it holds no event.
-        CREATE TABLE IF NOT EXISTS calendar_suggestions (
+        CREATE TABLE IF NOT EXISTS calendar_readings (
             email_id TEXT PRIMARY KEY,
             reading  TEXT NOT NULL
         );
@@ -84,6 +84,9 @@ pub struct Reading {
     /// A booking or ticket confirmation whose time the text leaves to its attached documents.
     #[serde(default)]
     pub in_attachment: bool,
+    /// Further events in the same message, such as a journey's return leg.
+    #[serde(default)]
+    pub more: Vec<Reading>,
 }
 
 // ── Pure rules ──────────────────────────────────────────────
@@ -252,22 +255,66 @@ pub struct Suggestion {
     /// 'none' | 'sure' | 'uncertain'
     pub match_kind: String,
     pub event_id: String,
+    /// The message's further events.
+    pub more: Vec<Suggestion>,
+}
+
+/// The reading's events as suggestions, the first carrying the rest; None where there is nothing to offer.
+fn suggest(r: &Reading, references: &[String], calendar_key: &str, events: &[EventRow]) -> Option<Suggestion> {
+    let usable = |l: &&Reading| parse_start(&l.start).is_some() && !l.title.trim().is_empty();
+    let several = r.more.iter().any(|l| usable(&l));
+    let legs: Vec<&Reading> = if several { std::iter::once(r).chain(&r.more).filter(usable).collect() } else { vec![r] };
+    let mut out = legs.into_iter().filter_map(|l| {
+        let start = parse_start(&l.start);
+        let probe = Probe { references: references.to_vec(), start, title: l.title.clone(), place: l.place.clone() };
+        // With several events one reference covers them all, so only an event on the leg's own day matches.
+        let same_day: Vec<EventRow> = events.iter()
+            .filter(|e| !several || start.is_some_and(|s| s.0.date() == e.start.date()))
+            .cloned().collect();
+        let (match_kind, event_id) = match match_event(&probe, &same_day) {
+            Match::Sure(id) => ("sure", id),
+            Match::Uncertain(id) => ("uncertain", id),
+            Match::None => ("none", String::new()),
+        };
+        // A new event needs a start and a title; a ticket without either can only join an existing event.
+        if match_kind == "none" && (start.is_none() || l.title.trim().is_empty()) {
+            return None;
+        }
+        Some(Suggestion {
+            kind: l.kind.clone(),
+            title: title_with_references(l.title.trim(), references),
+            start: l.start.clone(),
+            end: l.end.clone(),
+            all_day: start.map(|s| s.1).unwrap_or(false) || l.all_day,
+            place: l.place.clone(),
+            references: references.to_vec(),
+            calendar_key: calendar_key.to_string(),
+            match_kind: match_kind.to_string(),
+            event_id,
+            more: Vec::new(),
+        })
+    });
+    let mut first = out.next()?;
+    first.more = out.collect();
+    Some(first)
 }
 
 const SYSTEM: &str = "\
 You read one email and decide whether it confirms a meeting, trip, appointment or deadline for its recipient, \
 or carries a ticket for one. Give kind (meeting, trip, appointment, deadline or ticket), a short title (what \
 and where, for example \"Train Oslo - Stockholm\" or \"Hotel Example, Oslo\"), start and end as local time \
-\"YYYY-MM-DDTHH:MM\" or a date \"YYYY-MM-DD\" with all_day true for a stay or a whole day, and the place. A trip \
-with an outbound and a return leg is one event from the first departure to the last arrival; a hotel stay runs \
-from check-in to check-out. Use the email's date to complete a date given without a year. List as references \
+\"YYYY-MM-DDTHH:MM\" or a date \"YYYY-MM-DD\" with all_day true for a stay or a whole day, and the place. Transport \
+is one event for each leg, from its departure to its arrival: an outbound and a return journey are two events, \
+never one that spans the days between. Only a stay (hotel, rental and the like) spans days, from check-in to \
+check-out. Give the first event in the fields themselves and every further one in more, each with the same \
+kind, title, start, end, all_day and place. Use the email's date to complete a date given without a year. List as references \
 only booking, reservation, confirmation or order numbers the email labels, each with its label and value \
 copied exactly as written. Leave out anything the email does not state: use \"\" or []. Set event false for \
 newsletters, offers, receipts without a date and anything else. Set certain false when unsure. Set \
 in_attachment true only when the email is clearly a booking, reservation or ticket confirmation and the date \
 and time are not in its text but said to be in an attached document. Respond with \
 ONLY a JSON object: {\"event\":true,\"certain\":true,\"kind\":\"trip\",\"title\":\"\",\"start\":\"\",\"end\":\"\",\
-\"all_day\":false,\"place\":\"\",\"references\":[{\"label\":\"\",\"value\":\"\"}],\"in_attachment\":false}";
+\"all_day\":false,\"place\":\"\",\"references\":[{\"label\":\"\",\"value\":\"\"}],\"in_attachment\":false,\"more\":[]}";
 
 async fn read(client: &HttpLlmClient, model: &str, date: &str, from: &str, subject: &str, text: &str, limit: usize) -> Result<Reading, String> {
     let body: String = text.chars().take(limit).collect();
@@ -336,7 +383,7 @@ fn eligible(conn: &Connection, account_id: &str, email_id: &str) -> Result<Optio
 }
 
 fn cached(conn: &Connection, email_id: &str) -> Result<Option<Option<Reading>>, String> {
-    let v: Option<String> = conn.query_row("SELECT reading FROM calendar_suggestions WHERE email_id = ?1", [email_id], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
+    let v: Option<String> = conn.query_row("SELECT reading FROM calendar_readings WHERE email_id = ?1", [email_id], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
     Ok(v.map(|s| serde_json::from_str(&s).ok()))
 }
 
@@ -404,41 +451,20 @@ where
             // A ticket unsure of its time is kept by its verified references alone: it can only join an event.
             if !r.certain && r.kind == "ticket" && !refs.is_empty() {
                 (r.certain, r.start, r.end) = (true, String::new(), String::new());
+                r.more.clear();
             }
             let keep = r.event && r.certain;
             let conn = db.lock().map_err(|e| e.to_string())?;
             let stored = if keep { serde_json::to_string(&r).map_err(|e| e.to_string())? } else { String::new() };
-            conn.execute("INSERT OR REPLACE INTO calendar_suggestions (email_id, reading) VALUES (?1, ?2)", params![email_id, stored]).map_err(|e| e.to_string())?;
+            conn.execute("INSERT OR REPLACE INTO calendar_readings (email_id, reading) VALUES (?1, ?2)", params![email_id, stored]).map_err(|e| e.to_string())?;
             log::info!("calendar suggestion: read {}, event {}, {} reference(s)", email_id, keep, refs.len());
             keep.then_some(r)
         }
     };
     let Some(r) = reading else { return Ok(None) };
     let references: Vec<String> = r.references.iter().map(|x| x.value.trim().to_string()).collect();
-    let start = parse_start(&r.start);
-    let probe = Probe { references: references.clone(), start, title: r.title.clone(), place: r.place.clone() };
-    let found = match_event(&probe, &events(&*db.lock().map_err(|e| e.to_string())?));
-    let (match_kind, event_id) = match found {
-        Match::Sure(id) => ("sure", id),
-        Match::Uncertain(id) => ("uncertain", id),
-        Match::None => ("none", String::new()),
-    };
-    // A new event needs a start and a title; a ticket without either can only join an existing event.
-    if match_kind == "none" && (start.is_none() || r.title.trim().is_empty()) {
-        return Ok(None);
-    }
-    Ok(Some(Suggestion {
-        kind: r.kind,
-        title: title_with_references(r.title.trim(), &references),
-        start: r.start,
-        end: r.end,
-        all_day: start.map(|s| s.1).unwrap_or(false) || r.all_day,
-        place: r.place,
-        references,
-        calendar_key: target,
-        match_kind: match_kind.to_string(),
-        event_id,
-    }))
+    let found = events(&*db.lock().map_err(|e| e.to_string())?);
+    Ok(suggest(&r, &references, &target, &found))
 }
 
 /// Text characters per message and per PDF, and in all, for the manual command.
@@ -459,7 +485,7 @@ pub struct Source {
     pub documents: Vec<(String, String)>,
 }
 
-/// One event from the selected messages, asked for by hand: no recipient rule, nothing cached and
+/// The events of the selected messages, asked for by hand: no recipient rule, nothing cached and
 /// nothing created. The error says why there is none.
 pub async fn from_messages(db: &Arc<Mutex<Connection>>, account_id: &str, sources: &[Source]) -> Result<Suggestion, String> {
     let (target, cfg) = {
@@ -481,35 +507,14 @@ pub async fn from_messages(db: &Arc<Mutex<Connection>>, account_id: &str, source
     }
     let text: String = text.chars().take(ALL_CHARS).collect();
     let client = HttpLlmClient::new(&cfg.base_url, &cfg.api_key)?;
-    let subject = format!("{} (several messages and documents may follow; combine them into one event)", first.subject);
-    let mut r = read(&client, &cfg.classify_model, &first.date, &first.from, &subject, &text, ALL_CHARS).await?;
-    let start = parse_start(&r.start);
+    let subject = format!("{} (several messages and documents may follow; an event they repeat is given once)", first.subject);
+    let r = read(&client, &cfg.classify_model, &first.date, &first.from, &subject, &text, ALL_CHARS).await?;
     if !r.event {
         return Err("The AI service found no event in the selection.".to_string());
     }
-    if start.is_none() || r.title.trim().is_empty() {
-        return Err("The AI service found no date or no name for an event in the selection.".to_string());
-    }
     let references = verified_references(&r.references, &text);
-    r.references.clear();
-    let probe = Probe { references: references.clone(), start, title: r.title.clone(), place: r.place.clone() };
-    let (match_kind, event_id) = match match_event(&probe, &events(&*db.lock().map_err(|e| e.to_string())?)) {
-        Match::Sure(id) => ("sure", id),
-        Match::Uncertain(id) => ("uncertain", id),
-        Match::None => ("none", String::new()),
-    };
-    Ok(Suggestion {
-        kind: r.kind,
-        title: title_with_references(r.title.trim(), &references),
-        start: r.start,
-        end: r.end,
-        all_day: start.map(|s| s.1).unwrap_or(false) || r.all_day,
-        place: r.place,
-        references,
-        calendar_key: target,
-        match_kind: match_kind.to_string(),
-        event_id,
-    })
+    let found = events(&*db.lock().map_err(|e| e.to_string())?);
+    suggest(&r, &references, &target, &found).ok_or_else(|| "The AI service found no date or no name for an event in the selection.".to_string())
 }
 
 /// Link the mail and its tickets to an event. Returns the event's title with the message's references

@@ -2,6 +2,7 @@
 import type { CalendarInvite } from '$lib/types';
 import { formatRegional, formatShortDate, formatTime, formatTimeRange } from '$lib/utils';
 import { t } from '$lib/i18n/index.svelte';
+import { lastDayOf } from '$lib/calendarTime';
 import { formatLocale } from '$lib/regional.svelte';
 
 /** "Tuesday, 16 September 2026, 14:00 – 15:00" — or just the day for all-day events. */
@@ -10,7 +11,11 @@ export function inviteWhen(invite: Pick<CalendarInvite, 'start' | 'end' | 'isAll
   const end = new Date(invite.end);
   if (isNaN(start.getTime())) return invite.start;
   const day = formatRegional(start, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-  if (invite.isAllDay) return `${day} · ${t('invite.allDay')}`;
+  if (invite.isAllDay) {
+    const last = isNaN(end.getTime()) ? start : lastDayOf({ start, end });
+    const until = last.toDateString() === start.toDateString() ? '' : ` – ${formatRegional(last, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}`;
+    return `${day}${until} · ${t('invite.allDay')}`;
+  }
   if (isNaN(end.getTime())) return `${day}, ${formatTime(start)}`;
   // A meeting that runs past midnight needs the end date spelled out too.
   if (start.toDateString() !== end.toDateString()) {

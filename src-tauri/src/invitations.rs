@@ -50,7 +50,11 @@ fn plain_when(event: &ParsedEvent) -> String {
     let s = crate::ical_zone::local_time(&event.dtstart, tz);
     let e = crate::ical_zone::local_time(&event.dtend, tz);
     match (s, e) {
-        (Some(s), _) if event.is_all_day => s.format("%Y-%m-%d").to_string(),
+        (Some(s), _) if event.is_all_day => match crate::caldav_client::all_day_dates(event, Some(tz)) {
+            Some((first, end)) if end - first > chrono::Duration::days(1) => format!("{first} – {}", end - chrono::Duration::days(1)),
+            _ => s.format("%Y-%m-%d").to_string(),
+        },
+        (Some(s), Some(e)) if s.date() != e.date() => format!("{} – {} ({})", s.format("%Y-%m-%d %H:%M"), e.format("%Y-%m-%d %H:%M"), zone),
         (Some(s), Some(e)) => format!("{} – {} ({})", s.format("%Y-%m-%d %H:%M"), e.format("%H:%M"), zone),
         _ => String::new(),
     }

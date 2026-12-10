@@ -681,6 +681,8 @@
     "pickFromContacts": "Scegli dai contatti"
   },
   "calendar": {
+    "startDate": "Data di inizio",
+    "endDate": "Data di fine",
     "previousMonth": "Mese precedente",
     "nextMonth": "Mese successivo",
     "goToToday": "Vai a oggi (Ctrl+T)",

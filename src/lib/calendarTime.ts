@@ -169,3 +169,9 @@ export function occurrenceOn(event: Pick<CalendarEvent, 'start' | 'isAllDay' | '
   local.setHours(base.getHours(), base.getMinutes(), base.getSeconds(), 0);
   return event.isAllDay ? local : occurrenceInZone(local, base, event.sourceTzid);
 }
+
+/** The last day an event covers. An all-day end is either the next midnight, as iCalendar has it, or 23:59. */
+export function lastDayOf(e: Pick<CalendarEvent, 'start' | 'end'>): Date {
+  const last = new Date(Math.max(e.start.getTime(), e.end.getTime() - 1));
+  return new Date(last.getFullYear(), last.getMonth(), last.getDate());
+}

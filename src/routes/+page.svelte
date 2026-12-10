@@ -3145,7 +3145,7 @@
   }
 
   // ── Import dialog ──
-  let icsImport = $state<{ fileName: string; invites: Invite[] } | null>(null);
+  let icsImport = $state<{ fileName: string; invites: Invite[]; calendarId?: string; onImport?: (calendarId: string, selected: Invite[]) => void } | null>(null);
   let lastImportCalendarId = $state('');
   let writableCategories = $derived(calendarCategories.filter((c) => c.group !== 'other' && !c.readOnly));
 
@@ -4877,6 +4877,7 @@
     calendarCommandBusy = true;
     try {
       const s = await calendarFromMessages(messages);
+      if (s.more?.length) { reviewSuggestions(s, messages); return; }
       const target = suggestedTarget({ s });
       const id = crypto.randomUUID();
       suggestedEvents.set(id, messages);
@@ -4891,6 +4892,41 @@
   }
   const suggestedTarget = (c: { s: CalendarSuggestion }) =>
     c.s.matchKind === 'none' ? undefined : accounts.flatMap((a) => a.calendarEvents).find((e) => e.id === c.s.eventId);
+
+  /** Several events from one message, listed to be confirmed. Those already in the calendar are named and left out. */
+  function reviewSuggestions(first: CalendarSuggestion, messages: { emailId: string; accountId: string }[]) {
+    const all = [first, ...first.more];
+    const fresh = all.filter((s) => !suggestedTarget({ s }));
+    const known = all.map((s) => suggestedTarget({ s })?.title).filter(Boolean);
+    if (known.length) showToast(t('calendarSuggest.alreadyThere', { title: known.join(', ') }));
+    if (!fresh.length) return;
+    // Local times; a day without one runs from midnight to the last day's end, a time without an end for an hour.
+    const invites: Invite[] = fresh.map((s) => {
+      const start = new Date(s.allDay ? `${s.start.slice(0, 10)}T00:00` : s.start);
+      let end = new Date(s.allDay ? `${(s.end || s.start).slice(0, 10)}T23:59` : s.end);
+      if (!(end > start)) end = new Date(start.getTime() + 3600000);
+      const uid = crypto.randomUUID();
+      suggestedEvents.set(uid, messages);
+      return { uid, method: '', title: s.title, start: start.toISOString(), end: end.toISOString(), isAllDay: s.allDay, location: s.place || undefined, attendees: [], filename: '' };
+    });
+    calendarSuggest = null;
+    activeNav = 'calendar';
+    const key = first.calendarKey.slice(first.calendarKey.indexOf('|') + 1);
+    icsImport = {
+      fileName: mailPool.find((e) => e.id === messages[0].emailId)?.subject ?? '',
+      invites,
+      calendarId: key,
+      onImport: (calendarId, selected) => {
+        const accountId = calendarOwner(calendarId);
+        const category = writableCategories.find((c) => c.id === calendarId);
+        for (const i of selected) {
+          void handleSaveEvent({ id: i.uid, title: i.title, start: new Date(i.start), end: new Date(i.end), isAllDay: i.isAllDay, location: i.location, color: category?.color ?? '#0078d4', calendarId, calendarName: category?.name ?? '' }, { notify: false, accountId });
+        }
+        icsImport = null;
+        showToast(t('icsImport.done', { count: selected.length, calendar: category?.name ?? '' }));
+      },
+    };
+  }
 
   function newEventFromSuggestion(c: { emailId: string; accountId: string; s: CalendarSuggestion }) {
     const id = crypto.randomUUID();
@@ -5534,7 +5570,10 @@
     {#if target || c.s.start}
       <div class="calendar-suggestion" role="status">
         <span class="ai-mark">AI</span>
-        {#if target && c.s.matchKind === 'sure'}
+        {#if c.s.more?.length}
+          <span>{[c.s, ...c.s.more].map((s) => s.title).join(' · ')}</span>
+          <button class="sync-error-dismiss" onclick={() => reviewSuggestions(c.s, [{ emailId: c.emailId, accountId: c.accountId }])}>{t('calendarSuggest.addToCalendar')}</button>
+        {:else if target && c.s.matchKind === 'sure'}
           <span>{t('calendarSuggest.belongs', { event: target.title })}</span>
           <button class="sync-error-dismiss" onclick={() => addSuggestionToEvent(c, target)}>{t('calendarSuggest.addToEvent')}</button>
         {:else if target}
@@ -5584,8 +5623,8 @@
     invites={icsImport.invites}
     categories={writableCategories}
     events={activeAccount?.calendarEvents ?? []}
-    initialCalendarId={lastImportCalendarId}
-    onImport={handleImportEvents}
+    initialCalendarId={icsImport.calendarId ?? lastImportCalendarId}
+    onImport={icsImport.onImport ?? handleImportEvents}
     onClose={() => (icsImport = null)}
   />
 {/if}

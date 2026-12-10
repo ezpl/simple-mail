@@ -848,6 +848,8 @@ export interface CalendarSuggestion {
   calendarKey: string;
   matchKind: 'none' | 'sure' | 'uncertain';
   eventId: string;
+  /** The message's further events, such as a return journey. */
+  more: CalendarSuggestion[];
 }
 
 export interface LinkedMail {

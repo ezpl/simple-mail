@@ -17,7 +17,7 @@
     weekdayNames,
     weekNumber,
   } from '$lib/utils';
-  import { draggedStartMinutes, endAfterStartChange, minutesAtY, oneHourFrom, occurrenceOn } from '$lib/calendarTime';
+  import { draggedStartMinutes, endAfterStartChange, minutesAtY, oneHourFrom, occurrenceOn, lastDayOf } from '$lib/calendarTime';
   import { clockNow, clockToday } from '$lib/clock.svelte';
   import { flushSync, untrack } from 'svelte';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
@@ -341,7 +341,7 @@
 
   function getEventTooltip(event: CalendarEvent): string {
     let tip = event.title;
-    tip += '\n' + formatTimeRange(event.start, event.end);
+    tip += '\n' + (spansDays(event) ? whenText(event) : formatTimeRange(event.start, event.end));
     if (event.location) tip += '\n' + event.location;
     return tip;
   }
@@ -362,6 +362,18 @@
     return null;
   }
 
+  // A day or longer goes with the all-day events: as columns it would cover whole days.
+  const inAllDayRow = (e: CalendarEvent) => e.isAllDay || e.end.getTime() - e.start.getTime() >= 86400000;
+  const spansDays = (e: CalendarEvent) => !isSameDay(e.start, lastDayOf(e));
+  const dayText = (d: Date) => formatRegional(d, { weekday: 'short', month: 'short', day: 'numeric' });
+
+  /** The event's days, and its times where it has them. */
+  function whenText(e: CalendarEvent): string {
+    if (e.isAllDay) return `${t('calendar.allDay')} — ${dayText(e.start)}${spansDays(e) ? ` – ${dayText(lastDayOf(e))}` : ''}`;
+    if (!spansDays(e)) return `${dayText(e.start)}, ${formatTimeRange(e.start, e.end)}`;
+    return `${dayText(e.start)}, ${formatTime(e.start)} – ${dayText(e.end)}, ${formatTime(e.end)}`;
+  }
+
   const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
   /** Whether a single event starts on `day` or runs into it from an earlier day. */
   const onDay = (e: Pick<CalendarEvent, 'start' | 'end'>, day: Date) => isSameDay(e.start, day) || (e.start < startOfDay(day) && e.end > startOfDay(day));
@@ -371,8 +383,8 @@
     for (const e of filteredEvents) {
       if (e.recurrence) {
         const inst = getRecurringInstanceForDay(e, day);
-        if (inst && !inst.isAllDay) result.push(inst);
-      } else if (!e.isAllDay && onDay(e, day)) {
+        if (inst && !inAllDayRow(inst)) result.push(inst);
+      } else if (!inAllDayRow(e) && onDay(e, day)) {
         result.push(e);
       }
     }
@@ -433,8 +445,8 @@
     for (const e of filteredEvents) {
       if (e.recurrence) {
         const inst = getRecurringInstanceForDay(e, day);
-        if (inst?.isAllDay) result.push(inst);
-      } else if (e.isAllDay && onDay(e, day)) {
+        if (inst && inAllDayRow(inst)) result.push(inst);
+      } else if (inAllDayRow(e) && onDay(e, day)) {
         result.push(e);
       }
     }
@@ -618,7 +630,7 @@
   // A dropped occurrence of a series asks which occurrences move, as an edit does.
   type DragKind = 'timed' | 'allDay' | 'month';
   let drag = $state<{
-    id: string; kind: DragKind; x: number; y: number; origStart: Date; origEnd: Date;
+    id: string; grabbed: string; kind: DragKind; x: number; y: number; origStart: Date; origEnd: Date;
     start: Date; end: Date; moved: boolean; cancelled: boolean;
   } | null>(null);
   /** Dropped events shown at their new place until the saved copy comes back from the server. */
@@ -655,7 +667,8 @@
 
   function startDrag(e: PointerEvent, event: CalendarEvent, kind: DragKind) {
     if (e.button !== 0 || isInvitation(event) || isTask(event)) return;
-    drag = { id: event.id, kind, x: e.clientX, y: e.clientY, origStart: event.start, origEnd: event.end, start: event.start, end: event.end, moved: false, cancelled: false };
+    const grabbed = (e.currentTarget as HTMLElement).closest<HTMLElement>('[data-drop-day]')?.dataset.dropDay ?? dayKey(event.start);
+    drag = { id: event.id, grabbed, kind, x: e.clientX, y: e.clientY, origStart: event.start, origEnd: event.end, start: event.start, end: event.end, moved: false, cancelled: false };
     window.addEventListener('pointermove', moveDrag);
     window.addEventListener('pointerup', endDrag);
     window.addEventListener('keydown', dragKeydown, true);
@@ -668,12 +681,15 @@
     const [y, m, d] = key ? key.split('-').map(Number) : [drag.start.getFullYear(), drag.start.getMonth() + 1, drag.start.getDate()];
     const o = drag.origStart;
     const duration = drag.origEnd.getTime() - o.getTime();
-    const start = drag.kind === 'timed'
-      ? new Date(y, m - 1, d, 0, draggedStartMinutes(o.getHours() * 60 + o.getMinutes(), e.clientY - drag.y, hourHeight, duration / 60000))
-      : new Date(y, m - 1, d, o.getHours(), o.getMinutes(), o.getSeconds());
-    drag.start = start;
     // A whole-day move shifts both ends by calendar days, so a clock change on the way adds no day.
-    const days = Math.round((new Date(y, m - 1, d).getTime() - new Date(o.getFullYear(), o.getMonth(), o.getDate()).getTime()) / 86400000);
+    const days = Math.round((new Date(y, m - 1, d).getTime() - new Date(drag.grabbed + 'T00:00:00').getTime()) / 86400000);
+    const [oy, om, od] = [o.getFullYear(), o.getMonth(), o.getDate() + days];
+    // An event of a day or more is not held inside one day.
+    const held = duration < 86400000 ? duration / 60000 : 0;
+    const start = drag.kind === 'timed'
+      ? new Date(oy, om, od, 0, draggedStartMinutes(o.getHours() * 60 + o.getMinutes(), e.clientY - drag.y, hourHeight, held))
+      : new Date(oy, om, od, o.getHours(), o.getMinutes(), o.getSeconds());
+    drag.start = start;
     const oe = drag.origEnd;
     drag.end = drag.kind === 'timed'
       ? new Date(start.getTime() + duration)
@@ -739,8 +755,10 @@
   let evDate = $state('');
   let evStartTime = $state('09:00');
   let evEndTime = $state('10:00');
-  /** Whole days from the start date to the end date; the form has one date field, so a multi-day span lives here. */
+  /** Whole days from the start date to the end date, so the end follows when the start date moves. */
   let evEndDays = $state(0);
+  // Until an end date is picked, the end time alone decides between the same day and the next.
+  let endDatePicked = false;
 
   const toMinutes = (hhmm: string) => { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; };
   const fromMinutes = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
@@ -756,8 +774,23 @@
   /** Within a span under a day, an end time before the start falls on the next day, any other on the start day. */
   function setEndTime(v: string) {
     const start = toMinutes(evStartTime);
-    if (evEndDays * 1440 + toMinutes(evEndTime) - start < 1440) evEndDays = toMinutes(v) < start ? 1 : 0;
+    if (!endDatePicked && evEndDays * 1440 + toMinutes(evEndTime) - start < 1440) evEndDays = toMinutes(v) < start ? 1 : 0;
+    else if (evEndDays === 0 && toMinutes(v) < start) evEndDays = 1;
     evEndTime = v;
+  }
+
+  /** An end date before the start date becomes the start date; the end time never falls before the start. */
+  function setEndDate(v: string) {
+    evEndDays = Math.max(0, Math.round((new Date(v + 'T00:00:00').getTime() - new Date(evDate + 'T00:00:00').getTime()) / 86400000));
+    endDatePicked = true;
+    const start = toMinutes(evStartTime);
+    if (!evIsAllDay && evEndDays === 0 && toMinutes(evEndTime) < start) evEndTime = fromMinutes(Math.min(start + 60, 24 * 60 - 1));
+  }
+
+  function toggleAllDay() {
+    evIsAllDay = !evIsAllDay;
+    // A timed end at midnight belongs to the day before.
+    if (evIsAllDay && evEndDays > 0 && evEndTime === '00:00') evEndDays -= 1;
   }
 
   let evEndDate = $derived.by(() => {
@@ -979,6 +1012,7 @@
     evStartTime = fromMinutes(from);
     evEndTime = fromMinutes(to % 1440);
     evEndDays = Math.floor(to / 1440);
+    endDatePicked = false;
     evTitle = '';
     evLocation = '';
     evDescription = '';
@@ -1008,9 +1042,11 @@
     evStartTime = `${String(s.getHours()).padStart(2, '0')}:${String(s.getMinutes()).padStart(2, '0')}`;
     const e = event.end;
     evEndTime = `${String(e.getHours()).padStart(2, '0')}:${String(e.getMinutes()).padStart(2, '0')}`;
-    // An all-day end at the next midnight belongs to the day before.
-    const endDay = event.isAllDay ? new Date(e.getTime() - 1) : e;
-    evEndDays = Math.max(0, Math.round((new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate()).getTime() - new Date(s.getFullYear(), s.getMonth(), s.getDate()).getTime()) / 86400000));
+    const endDay = event.isAllDay ? lastDayOf(event) : startOfDay(e);
+    evEndDays = Math.max(0, Math.round((endDay.getTime() - startOfDay(s).getTime()) / 86400000));
+    endDatePicked = evEndDays > 0;
+    // Times to start from if all-day is switched off.
+    if (event.isAllDay) { evStartTime = '09:00'; evEndTime = '10:00'; }
     evTitle = event.title;
     evLocation = event.location ?? '';
     evDescription = event.description ?? '';
@@ -1079,9 +1115,7 @@
     const [sh, sm] = evStartTime.split(':').map(Number);
     const [eh, em] = evEndTime.split(':').map(Number);
     const start = new Date(y, m - 1, d, evIsAllDay ? 0 : sh, evIsAllDay ? 0 : sm);
-    // An all-day event whose timed end was midnight ends on the day before.
-    const endDays = evIsAllDay && evEndDays > 0 && eh === 0 && em === 0 ? evEndDays - 1 : evEndDays;
-    const end = new Date(y, m - 1, d + endDays, evIsAllDay ? 23 : eh, evIsAllDay ? 59 : em);
+    const end = new Date(y, m - 1, d + evEndDays, evIsAllDay ? 23 : eh, evIsAllDay ? 59 : em);
     if (end < start) { document.getElementById('ev-end')?.focus(); return; }
     const cat = categories.find((c) => calendarKey(c) === evCalendarKey);
     rememberCalendar(evCalendarKey);
@@ -1299,6 +1333,7 @@
         if (p.start.length >= 16) setStartTime(p.start.slice(11, 16));
         if (p.end && p.end.slice(0, 10) >= evDate) {
           evEndDays = Math.round((new Date(p.end.slice(0, 10) + 'T00:00:00').getTime() - new Date(evDate + 'T00:00:00').getTime()) / 86400000);
+          endDatePicked = true;
           if (p.end.length >= 16) evEndTime = p.end.slice(11, 16);
         }
         currentDate = new Date(evDate + 'T00:00:00');
@@ -1345,7 +1380,7 @@
             class:today={isSameDay(day, today)}
             class:selected={viewMode !== 'week' && isSameDay(day, currentDate)}
             class:week-selected={viewMode === 'week' && isInSelectedWeek(day)}
-            class:has-event={filteredEvents.some((e) => isSameDay(e.start, day))}
+            class:has-event={filteredEvents.some((e) => onDay(e, day))}
             onclick={() => {
               if (viewMode === 'month') {
                 const d = new Date(currentDate);
@@ -1441,11 +1476,15 @@
                 <div class="search-event-info">
                   <span class="search-event-title">{event.title}</span>
                   <span class="search-event-time">
-                    {formatRegional(event.start, { weekday: 'short', month: 'short', day: 'numeric' })}
-                    {#if !event.isAllDay}
+                    {#if spansDays(event)}
+                      {whenText(event)}
+                    {:else}
+                      {formatRegional(event.start, { weekday: 'short', month: 'short', day: 'numeric' })}
+                      {#if !event.isAllDay}
                       — {formatTimeRange(event.start, event.end)}
                     {:else}
                       — {t('calendar.allDay')}
+                    {/if}
                     {/if}
                   </span>
                   {#if event.location}
@@ -1485,11 +1524,15 @@
                 <div class="search-event-info">
                   <span class="search-event-title">{event.title}</span>
                   <span class="search-event-time">
-                    {formatRegional(event.start, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
-                    {#if !event.isAllDay}
+                    {#if spansDays(event)}
+                      {whenText(event)}
+                    {:else}
+                      {formatRegional(event.start, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
+                      {#if !event.isAllDay}
                       — {formatTimeRange(event.start, event.end)}
                     {:else}
                       — {t('calendar.allDay')}
+                    {/if}
                     {/if}
                   </span>
                   {#if event.location}
@@ -1533,11 +1576,7 @@
               <div class="event-detail-row">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
                 <span>
-                  {#if searchSelectedEvent.isAllDay}
-                    {t('calendar.allDay')} — {formatRegional(searchSelectedEvent.start, { weekday: 'long', month: 'long', day: 'numeric' })}
-                  {:else}
-                    {formatRegional(searchSelectedEvent.start, { weekday: 'short', month: 'short', day: 'numeric' })}, {formatTimeRange(searchSelectedEvent.start, searchSelectedEvent.end)}
-                  {/if}
+                  {whenText(searchSelectedEvent)}
                 </span>
               </div>
               {#if searchSelectedEvent.recurrence}
@@ -1828,10 +1867,8 @@
           <div class="event-detail-row">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
             <span>
-              {#if selectedEvent.isAllDay}
-                {t('calendar.allDay')} — {formatRegional(selectedEvent.start, { weekday: 'long', month: 'long', day: 'numeric' })}
-              {:else}
-                {formatRegional(selectedEvent.start, { weekday: 'short', month: 'short', day: 'numeric' })}, {formatTimeRange(selectedEvent.start, selectedEvent.end)}
+              {whenText(selectedEvent)}
+              {#if !selectedEvent.isAllDay}
                 {#if selectedEvent.sourceTzid && selectedEvent.sourceTzid !== Intl.DateTimeFormat().resolvedOptions().timeZone}
                   <br />{t('invite.zoneNote', { zone: selectedEvent.sourceTzid })}
                 {/if}
@@ -1958,9 +1995,15 @@
           <input autocomplete="off" id="ev-title" type="text" class="ev-input" bind:value={evTitle} placeholder={t('calendar.addTitle')} />
         </div>
 
-        <div class="ev-field">
-          <label class="ev-label" for="ev-date">{t('calendar.date')}</label>
-          <DatePicker id="ev-date" bind:value={evDate} placeholder={t('calendar.pickDate')} />
+        <div class="ev-time-row">
+          <div class="ev-field ev-field-half">
+            <label class="ev-label" for="ev-date">{t('calendar.startDate')}</label>
+            <DatePicker id="ev-date" bind:value={evDate} placeholder={t('calendar.pickDate')} />
+          </div>
+          <div class="ev-field ev-field-half">
+            <label class="ev-label" for="ev-end-date">{t('calendar.endDate')}</label>
+            <DatePicker id="ev-end-date" bind:value={() => (evEndDate ? dayKey(evEndDate) : ''), setEndDate} placeholder={t('calendar.pickDate')} />
+          </div>
         </div>
 
         {#if !evIsAllDay}
@@ -1970,7 +2013,7 @@
               <TimePicker id="ev-start" bind:value={() => evStartTime, setStartTime} />
             </div>
             <div class="ev-field ev-field-half">
-              <label class="ev-label" for="ev-end">{t('calendar.end')}{#if evEndDays > 0 && evEndDate}{` · ${formatShortDate(evEndDate)}`}{/if}</label>
+              <label class="ev-label" for="ev-end">{t('calendar.end')}</label>
               <TimePicker id="ev-end" bind:value={() => evEndTime, setEndTime} durationFrom={evEndDays === 0 ? toMinutes(evStartTime) : undefined} />
             </div>
           </div>
@@ -1978,7 +2021,7 @@
 
         <div class="ev-row">
           <label class="ev-checkbox-label">
-            <button type="button" class="toggle-switch" class:on={evIsAllDay} onclick={() => evIsAllDay = !evIsAllDay} aria-label={t('calendar.toggleAllDay')}><span class="toggle-knob"></span></button>
+            <button type="button" class="toggle-switch" class:on={evIsAllDay} onclick={toggleAllDay} aria-label={t('calendar.toggleAllDay')}><span class="toggle-knob"></span></button>
             {t('calendar.allDay')}
           </label>
         </div>
