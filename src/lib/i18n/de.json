@@ -735,6 +735,8 @@
     "alert1day": "1 Tag vorher",
     "deleteRecurring": "Wiederkehrendes Ereignis löschen",
     "deleteRecurringDesc": "„{title}“ wiederholt sich. Was möchten Sie löschen?",
+    "editRecurring": "Serientermin ändern",
+    "editRecurringDesc": "„{title}\" wiederholt sich. Welche Termine ändern?",
     "thisEventOnly": "Nur dieses Ereignis",
     "thisAndFuture": "Dieses und zukünftige Ereignisse",
     "allEvents": "Alle Ereignisse",

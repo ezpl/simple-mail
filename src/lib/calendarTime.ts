@@ -131,9 +131,14 @@ export function occurrenceOn(event: Pick<CalendarEvent, 'start' | 'isAllDay' | '
     case 'daily':
       occurs = diffDays % recurrence.interval === 0;
       break;
-    case 'weekly':
-      occurs = diffDays % (recurrence.interval * 7) === 0;
+    case 'weekly': {
+      // A day list ("MO,WE,FR") repeats in weeks counted from the Monday of the first week; the start always counts.
+      const days = (recurrence.byDay ?? '').split(',').map((t) => WDAY_ABBR.indexOf(t.trim().slice(-2) as typeof WDAY_ABBR[number])).filter((d) => d >= 0);
+      if (!days.length) { occurs = diffDays % (recurrence.interval * 7) === 0; break; }
+      const week = Math.floor((diffDays + (baseDate.getDay() + 6) % 7) / 7);
+      occurs = diffDays === 0 || (week % recurrence.interval === 0 && days.includes(targetDate.getDay()));
       break;
+    }
     case 'monthly': {
       const monthDiff =
         (targetDate.getFullYear() - baseDate.getFullYear()) * 12 +

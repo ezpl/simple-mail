@@ -70,24 +70,40 @@ export function today(): string {
   return isoDay(new Date());
 }
 
-/** The due date after `due` under a simple RRULE, or null when the rule is not one the app steps through. */
+const ruleParts = (rrule: string) =>
+  Object.fromEntries(rrule.toUpperCase().split(';').map((p) => p.split('=')).filter(([k, v]) => k && v)) as Record<string, string>;
+
+/** The due date after `due` under an RRULE, or null when the series has ended or the rule is not one the app
+ *  steps through (any BY part other than a weekly day list). */
 export function nextDue(due: string, rrule: string): string | null {
-  const freq = /FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)/.exec(rrule)?.[1];
-  if (!due || !freq) return null;
-  const n = Number(/INTERVAL=(\d+)/.exec(rrule)?.[1] ?? 1);
+  const r = ruleParts(rrule);
+  if (!due || !['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'].includes(r.FREQ)) return null;
+  if (Object.keys(r).some((k) => k.startsWith('BY') && !(k === 'BYDAY' && r.FREQ === 'WEEKLY'))) return null;
+  const n = Math.max(1, Number(r.INTERVAL ?? 1) || 1);
   const [y, m, d] = due.split('-').map(Number);
-  const next = new Date(y, m - 1, d);
-  if (freq === 'DAILY') next.setDate(next.getDate() + n);
-  if (freq === 'WEEKLY') next.setDate(next.getDate() + 7 * n);
-  if (freq === 'MONTHLY') next.setMonth(next.getMonth() + n);
-  if (freq === 'YEARLY') next.setFullYear(next.getFullYear() + n);
+  let next = new Date(y, m - 1, d);
+  if (r.FREQ === 'DAILY') next.setDate(d + n);
+  if (r.FREQ === 'WEEKLY') {
+    const days = (r.BYDAY ?? '').split(',').map((t) => ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'].indexOf(t.slice(-2))).filter((x) => x >= 0);
+    // A day list steps to the next listed day, jumping the skipped weeks of an interval after Sunday.
+    if (!days.length) next.setDate(d + 7 * n);
+    else do { next.setDate(next.getDate() + (next.getDay() === 0 ? 7 * (n - 1) + 1 : 1)); } while (!days.includes(next.getDay()));
+  }
+  // A month too short for the day falls on its last day.
+  const months = r.FREQ === 'MONTHLY' ? n : r.FREQ === 'YEARLY' ? 12 * n : 0;
+  if (months) next = new Date(y, m - 1 + months, Math.min(d, new Date(y, m + months, 0).getDate()));
+  if (r.UNTIL && isoDay(next).replace(/-/g, '') > r.UNTIL.slice(0, 8)) return null;
   return isoDay(next);
 }
 
-/** Completing a repeating task moves it to its next due date instead of closing it. */
+/** Completing a repeating task moves it to its next due date instead of closing it; a COUNT counts down,
+ *  since the next DTSTART is the new due date. */
 export function completed(task: Task): Task {
   const next = nextDue(task.due, task.rrule);
-  return next ? { ...task, due: next, status: 'NEEDS-ACTION' } : { ...task, status: 'COMPLETED' };
+  const count = Number(ruleParts(task.rrule).COUNT ?? 0);
+  if (!next || count === 1) return { ...task, status: 'COMPLETED' };
+  const rrule = count ? task.rrule.replace(/COUNT=\d+/i, `COUNT=${count - 1}`) : task.rrule;
+  return { ...task, due: next, rrule, status: 'NEEDS-ACTION' };
 }
 
 const SHOW_IN_CALENDAR = 'tasks.showInCalendar';

@@ -735,6 +735,8 @@
     "alert1day": "1 jour avant",
     "deleteRecurring": "Supprimer l'événement récurrent",
     "deleteRecurringDesc": "« {title} » se répète. Que souhaitez-vous supprimer ?",
+    "editRecurring": "Modifier l’événement périodique",
+    "editRecurringDesc": "« {title} » se répète. Quelles occurrences modifier ?",
     "thisEventOnly": "Cet événement uniquement",
     "thisAndFuture": "Cet événement et les suivants",
     "allEvents": "Tous les événements",

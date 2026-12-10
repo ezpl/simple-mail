@@ -735,6 +735,8 @@
     "alert1day": "1일 전",
     "deleteRecurring": "반복 이벤트 삭제",
     "deleteRecurringDesc": "\"{title}\"은(는) 반복됩니다. 무엇을 삭제하시겠습니까?",
+    "editRecurring": "반복 일정 변경",
+    "editRecurringDesc": "\"{title}\" 일정이 반복됩니다. 어떤 일정을 변경할까요?",
     "thisEventOnly": "이 이벤트만",
     "thisAndFuture": "이 이벤트 및 향후 이벤트",
     "allEvents": "모든 이벤트",

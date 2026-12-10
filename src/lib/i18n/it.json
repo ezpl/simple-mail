@@ -735,6 +735,8 @@
     "alert1day": "1 giorno prima",
     "deleteRecurring": "Elimina evento ricorrente",
     "deleteRecurringDesc": "\"{title}\" si ripete. Cosa vuoi eliminare?",
+    "editRecurring": "Modifica evento ricorrente",
+    "editRecurringDesc": "\"{title}\" si ripete. Quali ricorrenze modificare?",
     "thisEventOnly": "Solo questo evento",
     "thisAndFuture": "Questo e gli eventi futuri",
     "allEvents": "Tutti gli eventi",

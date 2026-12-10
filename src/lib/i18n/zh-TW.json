@@ -735,6 +735,8 @@
     "alert1day": "提前 1 天",
     "deleteRecurring": "刪除重複事件",
     "deleteRecurringDesc": "「{title}」是重複事件。您要刪除什麼？",
+    "editRecurring": "變更週期性活動",
+    "editRecurringDesc": "「{title}」會重複。要變更哪些活動?",
     "thisEventOnly": "僅此事件",
     "thisAndFuture": "此事件及未來事件",
     "allEvents": "所有事件",

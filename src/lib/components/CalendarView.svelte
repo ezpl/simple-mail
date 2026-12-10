@@ -133,8 +133,9 @@
     events.filter((e) => (visibleCategories.includes(e.calendarId) || isTask(e)) &&
       !(since && (e.recurrence ? e.recurrence.endDate && new Date(e.recurrence.endDate + 'T23:59:59') < since : e.end < since))).map((e) => {
       const moved = drag?.moved && !drag.cancelled && drag.id === e.id ? drag : pendingMoves[e.id];
-      return moved ? { ...e, start: moved.start, end: moved.end } : e;
-    })
+      if (!moved) return [e];
+      return e.recurrence ? [e, { ...e, recurrence: undefined, start: moved.start, end: moved.end }] : [{ ...e, start: moved.start, end: moved.end }];
+    }).flat()
   );
 
   // ── Search results ──
@@ -313,10 +314,21 @@
 
   /** A virtual instance of a recurring event on `day`, or null when the series does not land on that day. */
   function getRecurringInstanceForDay(event: CalendarEvent, day: Date): CalendarEvent | null {
-    const instStart = since && day < since ? null : occurrenceOn(event, day);
-    if (!instStart) return null;
-    return { ...event, start: instStart, end: new Date(instStart.getTime() + event.end.getTime() - event.start.getTime()) };
+    // An occurrence that started on an earlier day and runs into this one shows here too.
+    const length = event.end.getTime() - event.start.getTime();
+    for (let k = 0; k <= Math.ceil(length / 86400000); k++) {
+      const from = new Date(day.getFullYear(), day.getMonth(), day.getDate() - k);
+      const instStart = since && from < since ? null : occurrenceOn(event, from);
+      if (!instStart) continue;
+      const end = new Date(instStart.getTime() + length);
+      if (k === 0 || end > startOfDay(day)) return { ...event, start: instStart, end };
+    }
+    return null;
   }
+
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  /** Whether a single event starts on `day` or runs into it from an earlier day. */
+  const onDay = (e: CalendarEvent, day: Date) => isSameDay(e.start, day) || (e.start < startOfDay(day) && e.end > startOfDay(day));
 
   function getEventsForDay(day: Date): CalendarEvent[] {
     const result: CalendarEvent[] = [];
@@ -324,7 +336,7 @@
       if (e.recurrence) {
         const inst = getRecurringInstanceForDay(e, day);
         if (inst && !inst.isAllDay) result.push(inst);
-      } else if (!e.isAllDay && isSameDay(e.start, day)) {
+      } else if (!e.isAllDay && onDay(e, day)) {
         result.push(e);
       }
     }
@@ -384,7 +396,7 @@
       if (e.recurrence) {
         const inst = getRecurringInstanceForDay(e, day);
         if (inst?.isAllDay) result.push(inst);
-      } else if (e.isAllDay && isSameDay(e.start, day)) {
+      } else if (e.isAllDay && onDay(e, day)) {
         result.push(e);
       }
     }
@@ -397,7 +409,7 @@
       if (e.recurrence) {
         const inst = getRecurringInstanceForDay(e, day);
         if (inst) result.push(inst);
-      } else if (isSameDay(e.start, day)) {
+      } else if (onDay(e, day)) {
         result.push(e);
       }
     }
@@ -430,9 +442,11 @@
     });
   }
 
-  function getEventStyle(event: CalendarEvent, column = 0, totalColumns = 1): string {
-    const startMinutes = event.start.getHours() * 60 + event.start.getMinutes();
-    const endMinutes = event.end.getHours() * 60 + event.end.getMinutes();
+  function getEventStyle(event: CalendarEvent, column = 0, totalColumns = 1, day = event.start): string {
+    // A part of an event that crosses midnight fills the day from its start or to its end.
+    const dayStart = startOfDay(day), dayEnd = new Date(dayStart.getFullYear(), dayStart.getMonth(), dayStart.getDate() + 1);
+    const startMinutes = event.start < dayStart ? 0 : event.start.getHours() * 60 + event.start.getMinutes();
+    const endMinutes = event.end >= dayEnd ? 24 * 60 : event.end.getHours() * 60 + event.end.getMinutes();
     const top = (startMinutes / 60) * HOUR_HEIGHT;
     const height = Math.max(((endMinutes - startMinutes) / 60) * HOUR_HEIGHT, 20);
     const widthPct = 100 / totalColumns;
@@ -563,7 +577,7 @@
   }
 
   // ── Drag an event to a new time or day ──
-  // Recurring events are not dragged: the edit path saves the whole series, with no single-occurrence edit.
+  // A dropped occurrence of a series asks which occurrences move, as an edit does.
   type DragKind = 'timed' | 'allDay' | 'month';
   let drag = $state<{
     id: string; kind: DragKind; x: number; y: number; origStart: Date; origEnd: Date;
@@ -602,7 +616,7 @@
   });
 
   function startDrag(e: PointerEvent, event: CalendarEvent, kind: DragKind) {
-    if (e.button !== 0 || event.recurrence || isInvitation(event) || isTask(event)) return;
+    if (e.button !== 0 || isInvitation(event) || isTask(event)) return;
     drag = { id: event.id, kind, x: e.clientX, y: e.clientY, origStart: event.start, origEnd: event.end, start: event.start, end: event.end, moved: false, cancelled: false };
     window.addEventListener('pointermove', moveDrag);
     window.addEventListener('pointerup', endDrag);
@@ -637,6 +651,7 @@
     if (d.cancelled || d.start.getTime() === d.origStart.getTime()) return;
     const original = events.find((ev) => ev.id === d.id);
     if (!original) return;
+    if (original.recurrence) { pendingEdit = { series: original, occStart: d.origStart, edited: { ...original, start: d.start, end: d.end } }; return; }
     pendingMoves[d.id] = { start: d.start, end: d.end };
     onSaveEvent?.({ ...original, start: d.start, end: d.end });
   }
@@ -698,6 +713,8 @@
   // ── Event Edit/Create Modal ──
   let showEventModal = $state(false);
   let editingEventId = $state<string | null>(null);
+  /** Start of the occurrence a series was opened from, for the choice of occurrences on save. */
+  let editingOccurrence: Date | null = null;
 
   let evTitle = $state('');
   let evDate = $state('');
@@ -833,6 +850,39 @@
     .map((c) => ({ value: calendarKey(c), label: accountGroups.length ? `${calendarDisplayName(c)} (${accountGroups.find((g) => g.id === c.accountId)?.label ?? ''})` : calendarDisplayName(c) })));
 
   let showDeleteRecurDialog = $state(false);
+  /** An edit or drop of one occurrence of a series, waiting for the choice of occurrences it applies to. */
+  let pendingEdit = $state<{ series: CalendarEvent; occStart: Date; edited: CalendarEvent; accountId?: string } | null>(null);
+
+  function closeRecurDialog() {
+    showDeleteRecurDialog = false;
+    pendingDeleteEvent = null;
+    pendingEdit = null;
+  }
+
+  const chooseRecur = (mode: 'single' | 'future' | 'all') => (pendingEdit ? applyRecurEdit(mode) : executeRecurDelete(mode));
+
+  function applyRecurEdit(mode: 'single' | 'future' | 'all') {
+    const p = pendingEdit;
+    pendingEdit = null;
+    const rec = p?.series.recurrence;
+    if (!p || !rec) return;
+    const { series, occStart, edited, accountId } = p;
+    const day = dayKey(occStart);
+    const length = edited.end.getTime() - edited.start.getTime();
+    if (mode === 'all' || (mode === 'future' && day === dayKey(series.start))) {
+      // The series keeps its first day; a change of day or time moves every occurrence alike.
+      const days = Math.round((startOfDay(edited.start).getTime() - startOfDay(occStart).getTime()) / 86400000);
+      const s = series.start;
+      const start = new Date(s.getFullYear(), s.getMonth(), s.getDate() + days, edited.start.getHours(), edited.start.getMinutes());
+      onSaveEvent?.({ ...edited, start, end: new Date(start.getTime() + length) }, accountId);
+      return;
+    }
+    // The series stops before this occurrence, or skips it; the change becomes an event of its own.
+    const before = new Date(occStart.getFullYear(), occStart.getMonth(), occStart.getDate() - 1);
+    onSaveEvent?.({ ...series, recurrence: mode === 'single' ? { ...rec, exdates: [...(rec.exdates ?? []), day] } : { ...rec, endDate: dayKey(before) } });
+    const recurrence = mode === 'single' || !edited.recurrence ? undefined : { ...edited.recurrence, exdates: edited.recurrence.exdates?.filter((d) => d > day) };
+    onSaveEvent?.({ ...edited, id: crypto.randomUUID(), uid: undefined, recurrence }, accountId);
+  }
   let pendingDeleteEvent = $state<CalendarEvent | null>(null);
   let pendingDeleteInstanceDate = $state<string>('');
 
@@ -902,6 +952,7 @@
 
   function openNewEvent(range?: { date: Date; from: number; to: number }) {
     editingEventId = null;
+    editingOccurrence = null;
     const d = range?.date ?? selectedSlot?.date ?? currentDate;
     const { from, to } = range ?? oneHourFrom(selectedSlot?.minutes ?? 9 * 60);
     evDate = dayKey(d);
@@ -930,6 +981,7 @@
     // Someone else's meeting opens read-only, with the answer buttons.
     if (isInvitation(event) || isTask(event)) { selectedEvent = event; return; }
     editingEventId = event.id;
+    editingOccurrence = event.recurrence ? event.start : null;
     const s = event.start;
     evDate = `${s.getFullYear()}-${String(s.getMonth() + 1).padStart(2, '0')}-${String(s.getDate()).padStart(2, '0')}`;
     evStartTime = `${String(s.getHours()).padStart(2, '0')}:${String(s.getMinutes()).padStart(2, '0')}`;
@@ -1015,13 +1067,17 @@
     // Auto-set yearly recurrence for birthday/anniversary calendars
     const catName = (cat?.name ?? '').toLowerCase();
     const isBirthdayOrAnniversary = catName.includes('birthday') || catName.includes('anniversary');
+    const series = editingEventId ? events.find((e) => e.id === editingEventId) : undefined;
+    const storedRec = series?.recurrence;
     const autoYearly = isBirthdayOrAnniversary && !evRepeats;
     const recurrence = (evRepeats || autoYearly) ? {
       freq: autoYearly ? 'yearly' : evRecurFreq,
       interval: autoYearly ? 1 : evRecurInterval,
       endDate: autoYearly ? undefined : (evRecurEndDate || undefined),
-      byDay: (!autoYearly && (evRecurFreq === 'monthly' || evRecurFreq === 'yearly') && evRecurByDayMode === 'weekday') ? deriveByDay(evDate) : undefined,
-      exdates: editingEventId ? events.find(e => e.id === editingEventId)?.recurrence?.exdates : undefined,
+      byDay: autoYearly ? undefined
+        : (evRecurFreq === 'monthly' || evRecurFreq === 'yearly') && evRecurByDayMode === 'weekday' ? deriveByDay(evDate)
+        : evRecurFreq === 'weekly' && storedRec?.freq === 'weekly' ? storedRec.byDay : undefined,
+      exdates: storedRec?.exdates,
     } : undefined;
 
     const ev: CalendarEvent = {
@@ -1042,9 +1098,10 @@
       alertMinutes: evAlertMinutes ?? undefined,
     };
 
+    showEventModal = false;
+    if (series?.recurrence && editingOccurrence) { pendingEdit = { series, occStart: editingOccurrence, edited: ev, accountId: evCalendarAccount }; return; }
     onSaveEvent?.(ev, evCalendarAccount);
     if (!editingEventId) selection = null;
-    showEventModal = false;
   }
 
   function deleteEvent() {
@@ -1053,7 +1110,7 @@
       if (ev) {
         // Build instance with the date from the edit form
         const [y, m, d] = evDate.split('-').map(Number);
-        const instanceEvent = { ...ev, start: new Date(y, m - 1, d) };
+        const instanceEvent = { ...ev, start: editingOccurrence ?? new Date(y, m - 1, d) };
         confirmDeleteEvent(instanceEvent);
       }
       return;
@@ -1660,7 +1717,7 @@
                       class:dragging={drag?.moved && drag.id === event.id}
                       class:tentative={isTentative(event)}
                       onpointerdown={(e) => startDrag(e, event, 'timed')}
-                      style={getEventStyle(event, column, totalColumns)}
+                      style={getEventStyle(event, column, totalColumns, day)}
                       onclick={() => (selectedEvent = event)}
                       data-tooltip={getEventTooltip(event)}
                       data-tooltip-position="right"
@@ -2000,12 +2057,12 @@
   </div>
 {/if}
 
-{#if showDeleteRecurDialog && pendingDeleteEvent}
+{#if (showDeleteRecurDialog && pendingDeleteEvent) || pendingEdit}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="ev-modal-overlay" onclick={() => { showDeleteRecurDialog = false; pendingDeleteEvent = null; }}
+  <div class="ev-modal-overlay" onclick={closeRecurDialog}
     onkeydown={(e) => {
       e.stopPropagation();
-      if (e.key === 'Escape') { showDeleteRecurDialog = false; pendingDeleteEvent = null; return; }
+      if (e.key === 'Escape') { closeRecurDialog(); return; }
       if (e.key === 'Tab') { e.preventDefault(); return; }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
@@ -2018,14 +2075,14 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <div class="ev-delete-recur-dialog" onclick={(e) => e.stopPropagation()} use:focusFirst>
-      <h3 class="ev-delete-recur-title">{t('calendar.deleteRecurring')}</h3>
-      <p class="ev-delete-recur-desc">{t('calendar.deleteRecurringDesc', { title: pendingDeleteEvent.title })}</p>
+      <h3 class="ev-delete-recur-title">{t(pendingEdit ? 'calendar.editRecurring' : 'calendar.deleteRecurring')}</h3>
+      <p class="ev-delete-recur-desc">{t(pendingEdit ? 'calendar.editRecurringDesc' : 'calendar.deleteRecurringDesc', { title: pendingEdit?.series.title ?? pendingDeleteEvent?.title ?? '' })}</p>
       <div class="ev-delete-recur-actions">
-        <button class="btn btn-secondary" onclick={() => executeRecurDelete('single')}>{t('calendar.thisEventOnly')}</button>
-        <button class="btn btn-secondary" onclick={() => executeRecurDelete('future')}>{t('calendar.thisAndFuture')}</button>
-        <button class="btn btn-danger" onclick={() => executeRecurDelete('all')}>{t('calendar.allEvents')}</button>
+        <button class="btn btn-secondary" onclick={() => chooseRecur('single')}>{t('calendar.thisEventOnly')}</button>
+        <button class="btn btn-secondary" onclick={() => chooseRecur('future')}>{t('calendar.thisAndFuture')}</button>
+        <button class="btn {pendingEdit ? 'btn-secondary' : 'btn-danger'}" onclick={() => chooseRecur('all')}>{t('calendar.allEvents')}</button>
       </div>
-      <button class="btn btn-secondary ev-delete-recur-cancel" onclick={() => { showDeleteRecurDialog = false; pendingDeleteEvent = null; }}>{t('common.cancel')}</button>
+      <button class="btn btn-secondary ev-delete-recur-cancel" onclick={closeRecurDialog}>{t('common.cancel')}</button>
     </div>
   </div>
 {/if}

@@ -735,6 +735,8 @@
     "alert1day": "1日前",
     "deleteRecurring": "繰り返しイベントを削除",
     "deleteRecurringDesc": "「{title}」は繰り返しイベントです。何を削除しますか？",
+    "editRecurring": "定期的な予定の変更",
+    "editRecurringDesc": "「{title}」は繰り返します。どの予定を変更しますか?",
     "thisEventOnly": "このイベントのみ",
     "thisAndFuture": "このイベント以降",
     "allEvents": "すべてのイベント",

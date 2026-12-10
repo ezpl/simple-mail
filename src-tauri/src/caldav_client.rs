@@ -686,8 +686,14 @@ pub fn parse_ical_events(ical_data: &str, resource_url: &str, etag: &str) -> Vec
                     }
                     "EXDATE" => {
                         if let Some(ref val) = prop.value {
+                            let tzid = tzid_param(prop);
                             for part in val.split(',') {
-                                match normalize_ical_date(part.trim()) {
+                                // Compared with the occurrence's local date, so a UTC or zoned value is read in local time.
+                                match normalize_ical_datetime(part.trim(), tzid.as_deref(), &zones) {
+                                    Some(d) if d.ends_with('Z') => match chrono::NaiveDateTime::parse_from_str(&d, "%Y-%m-%dT%H:%M:%SZ") {
+                                        Ok(t) => exdates.push(t.and_utc().with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()),
+                                        Err(_) => malformed = Some(part.to_string()),
+                                    },
                                     Some(d) if d.len() >= 10 => exdates.push(d[..10].to_string()),
                                     Some(_) => {}
                                     None => malformed = Some(part.to_string()),
@@ -1187,7 +1193,40 @@ pub async fn put_event(
     } else {
         event.resource_url.clone()
     };
-    put_ical(&resource_url, username, password, build_ical_event(event)).await
+    let mut ical = build_ical_event(event);
+    // Changed single occurrences (RECURRENCE-ID) are not read into the app; rewriting the series keeps them on the server.
+    if event.rrule.is_some() && !event.resource_url.is_empty() {
+        if let Ok(found) = multiget_raw(calendar_url, username, password, &[resource_url.clone()]).await {
+            if let Some((_, _, old)) = found.first() {
+                ical = keep_overrides(&ical, old);
+            }
+        }
+    }
+    put_ical(&resource_url, username, password, ical).await
+}
+
+/// `new` with the occurrence overrides of `old` added, and any VTIMEZONE they need that `new` lacks.
+fn keep_overrides(new: &str, old: &str) -> String {
+    let mut extra = String::new();
+    let mut block: Vec<&str> = Vec::new();
+    for line in old.lines() {
+        if line == "BEGIN:VEVENT" || line == "BEGIN:VTIMEZONE" {
+            block.clear();
+        }
+        block.push(line);
+        let keep = match line {
+            "END:VEVENT" => block.iter().any(|l| l.starts_with("RECURRENCE-ID")),
+            "END:VTIMEZONE" => block.iter().any(|l| l.starts_with("TZID:") && !new.contains(&format!("\r\n{l}\r\n"))),
+            _ => false,
+        };
+        if keep {
+            extra.extend(block.iter().map(|l| format!("{l}\r\n")));
+        }
+    }
+    match (extra.is_empty(), new.rfind("END:VCALENDAR")) {
+        (false, Some(at)) => format!("{}{}{}", &new[..at], extra, &new[at..]),
+        _ => new.to_string(),
+    }
 }
 
 /// PUT one iCalendar resource; returns the server's new etag.
@@ -1697,5 +1736,15 @@ mod tests {
             END:VCALENDAR\r\n";
         let uids: Vec<_> = parse_ical_events(ics, "", "").into_iter().map(|e| e.uid).collect();
         assert_eq!(uids, vec!["good"]);
+    }
+
+    #[test]
+    fn a_rewritten_series_keeps_its_changed_occurrences() {
+        let new = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:s\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let old = "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Oslo\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:s\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:s\r\nRECURRENCE-ID;TZID=Europe/Oslo:20261210T090000\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let kept = keep_overrides(new, old);
+        assert_eq!(parse_ical_events(&kept, "", "").len(), 2);
+        assert!(kept.contains("TZID:Europe/Oslo\r\n") && kept.contains("RRULE:FREQ=WEEKLY") && !kept.contains("FREQ=DAILY"));
     }
 }

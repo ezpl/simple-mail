@@ -735,6 +735,8 @@
     "alert1day": "1 day before",
     "deleteRecurring": "Delete recurring event",
     "deleteRecurringDesc": "\"{title}\" repeats. Delete which occurrences?",
+    "editRecurring": "Change recurring event",
+    "editRecurringDesc": "\"{title}\" repeats. Change which occurrences?",
     "thisEventOnly": "This event only",
     "thisAndFuture": "This & future events",
     "allEvents": "All events",
