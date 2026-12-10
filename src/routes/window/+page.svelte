@@ -178,12 +178,14 @@
   let confirmDelete = $state(false);
   async function handleDelete(confirmed = false) {
     if (!email || request?.kind !== 'message') return;
-    const forever = email.folder === 'deleted' || request.hasTrash === false;
+    // Every copy of a message delivered to two accounts goes with it.
+    const all = [{ accountId, id: email.id }, ...(request.copies ?? [])];
+    const forever = email.folder === 'deleted' || request.hasTrash === false || !!request.copies?.some((c) => !c.hasTrash);
     if (forever && !confirmed) { confirmDelete = true; return; }
     confirmDelete = false;
-    if (!forever) { fireDeleteEmail(accountId, email.id, false); win.close(); return; }
+    if (!forever) { all.forEach((c) => fireDeleteEmail(c.accountId, c.id, false)); win.close(); return; }
     try {
-      await deleteEmails(accountId, [email.id], true, true);
+      for (const c of all) await deleteEmails(c.accountId, [c.id], true, true);
       await emit('mail:local-change');
       win.close();
     } catch (err) {

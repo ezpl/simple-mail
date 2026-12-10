@@ -73,6 +73,7 @@
     type OutboundEmail,
   } from '$lib/data/dataService';
   import { whenSeen } from '$lib/readDelay';
+  import { asOne, groupCopies, primaryFirst, type Held } from '$lib/duplicates';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { save as dialogSave, open as dialogOpen } from '@tauri-apps/plugin-dialog';
@@ -2067,20 +2068,41 @@
   let listedFolder = $derived(unified ? 'inbox' : activeFolder);
   /** Each account's mail, the live list standing for the account on screen. */
   const mailOf = (a: Account) => (a.id === activeAccountId ? emails : a.emails);
-  /** In the combined inbox every account's mail and the account owning each message; a login shared by two accounts counts once. */
-  let pool = $derived.by(() => {
-    const owner = new Map<string, string>();
-    if (!unified) return { list: emails, owner };
-    const list: Email[] = [];
+  /** Every account's mail with the account owning each; a login shared by two accounts counts once. */
+  function allHeld(): Held[] {
+    const seen = new Set<string>();
+    const out: Held[] = [];
     for (const a of accounts) {
       for (const e of mailOf(a)) {
-        if (owner.has(e.id)) continue;
-        owner.set(e.id, a.id);
-        list.push(e);
+        if (seen.has(e.id)) continue;
+        seen.add(e.id);
+        out.push({ email: e, account: a.id });
       }
     }
-    return { list, owner };
+    return out;
+  }
+  /** The listed mail. In the combined inbox a message delivered to two accounts is listed once:
+   *  `copies` holds all of its copies and `head` the listed one, both by message id. */
+  let pool = $derived.by(() => {
+    const owner = new Map<string, string>();
+    const copies = new Map<string, Email[]>();
+    const head = new Map<string, string>();
+    if (!unified) return { list: emails, owner, copies, head };
+    const held = allHeld();
+    for (const h of held) owner.set(h.email.id, h.account);
+    const list = groupCopies(held).map((group) => {
+      if (group.length === 1) return group[0].email;
+      const members = primaryFirst(group, addressesOf).map((h) => h.email);
+      copies.set(members[0].id, members);
+      for (const e of members) head.set(e.id, members[0].id);
+      return asOne(members);
+    });
+    return { list, owner, copies, head };
   });
+  /** The messages with every copy of each, as the actions on them need. */
+  const withCopies = (list: Email[]) => list.flatMap((e) => pool.copies.get(e.id) ?? [e]);
+  /** How many listed messages these are. */
+  const shownCount = (list: Email[]) => new Set(list.map((e) => pool.head.get(e.id) ?? e.id)).size;
   let mailPool = $derived(pool.list);
   // True if at least one checked email is unread. Drives CommandBar's
   // Read/Unread toggle: any unread → show "Mark as read"; all read → show "Mark as unread".
@@ -2098,14 +2120,12 @@
     return [...groups];
   }
   let unifiedUnread = $derived.by(() => {
-    const ids = new Set<string>();
-    for (const a of accounts) for (const e of mailOf(a)) if (e.folder === 'inbox' && !e.isRead) ids.add(e.id);
-    return ids.size;
+    return groupCopies(allHeld()).filter((g) => g.some((h) => h.email.folder === 'inbox') && g.some((h) => !h.email.isRead)).length;
   });
-  const accountMark = (e: Email) => {
-    const a = accounts.find((x) => x.id === ownerOf(e.id));
-    return a && { name: accountName(a), colour: a.color };
-  };
+  const accountMarks = (e: Email) => withCopies([e]).flatMap((c) => {
+    const a = accounts.find((x) => x.id === ownerOf(c.id));
+    return a ? [{ name: accountName(a), colour: a.color }] : [];
+  });
 
   /** Show another account's mail as the working list without leaving the view. */
   function showAccount(id: string) {
@@ -2230,9 +2250,11 @@
     if (!id || selectedEmailId !== id) return;
     return whenSeen(() => {
       toRead = '';
-      if (mailPool.find((e) => e.id === id)?.isRead !== false) return;
-      patchEmail(id, { isRead: true });
-      fireMarkRead(ownerOf(id), id, true);
+      const m = mailPool.find((e) => e.id === id);
+      for (const e of m ? withCopies([m]).filter((c) => !c.isRead) : []) {
+        patchEmail(e.id, { isRead: true });
+        fireMarkRead(ownerOf(e.id), e.id, true);
+      }
     });
   });
 
@@ -2357,7 +2379,7 @@
 
   /** Mark messages of a conversation read at once, with one batched server call. */
   function handleMarkThreadRead(list: Email[]) {
-    const unread = list.filter((m) => !m.isRead);
+    const unread = withCopies(list).filter((m) => !m.isRead);
     if (unread.length === 0) return;
     unread.forEach((m) => patchEmail(m.id, { isRead: true }));
     sendReadState(unread, true);
@@ -3100,24 +3122,21 @@
 
   function handleMarkSelectedRead() {
     if (!activeAccountId) return;
-    const targets = getActionTargets().filter((e) => e.folder !== 'drafts' && !e.isRead);
+    const targets = withCopies(getActionTargets()).filter((e) => e.folder !== 'drafts' && !e.isRead);
     if (targets.length === 0) return;
     const entries: MailSingleUndo[] = targets.map((e) => ({
       view: 'mail', action: 'markRead', emailId: e.id, prevIsRead: e.isRead,
     }));
     targets.forEach((e) => patchEmail(e.id, { isRead: true }));
     sendReadState(targets, true);
-    if (entries.length === 1) {
-      pushUndo(entries[0], t('toast.markedRead'));
-    } else {
-      pushUndo({ view: 'mail', action: 'batch', entries }, t('toast.markedReadMany', { count: entries.length }));
-    }
+    const count = shownCount(targets);
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, count === 1 ? t('toast.markedRead') : t('toast.markedReadMany', { count }));
     clearBatchSelection();
   }
 
   function handleMarkSelectedUnread() {
     if (!activeAccountId) return;
-    const targets = getActionTargets().filter((e) => e.folder !== 'drafts' && e.isRead);
+    const targets = withCopies(getActionTargets()).filter((e) => e.folder !== 'drafts' && e.isRead);
     if (targets.length === 0) return;
     const entries: MailSingleUndo[] = targets.map((e) => ({
       view: 'mail', action: 'markUnread', emailId: e.id, prevIsRead: e.isRead,
@@ -3125,11 +3144,8 @@
     keepUnread(targets.map((e) => e.id));
     targets.forEach((e) => patchEmail(e.id, { isRead: false }));
     sendReadState(targets, false);
-    if (entries.length === 1) {
-      pushUndo(entries[0], t('toast.markedUnread'));
-    } else {
-      pushUndo({ view: 'mail', action: 'batch', entries }, t('toast.markedUnreadMany', { count: entries.length }));
-    }
+    const count = shownCount(targets);
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, count === 1 ? t('toast.markedUnread') : t('toast.markedUnreadMany', { count }));
     clearBatchSelection();
   }
 
@@ -3179,14 +3195,15 @@
   /** The last batched delete or move; an undo waits for it to settle. */
   let lastMailOp: Promise<unknown> = Promise.resolve();
 
-  function deleteMany(targets: Email[], forever = false) {
+  function deleteMany(listed: Email[], forever = false) {
+    const targets = withCopies(listed);
     // Mail already in Deleted, or on an account without a Deleted folder, only ever goes for good, and that is asked first.
     const hasTrash = (e: Email) => {
       const a = accounts.find((x) => x.id === ownerOf(e.id));
       return !a?.folders.length || a.folders.some((f) => f.id === 'deleted');
     };
     if (forever || targets.some((e) => !hasTrash(e) || e.folder === 'deleted')) {
-      folderModal = { kind: 'deleteForever', ids: targets.map((e) => e.id) };
+      folderModal = { kind: 'deleteForever', ids: listed.map((e) => e.id) };
       return;
     }
     const groups = byOwner(targets);
@@ -3201,13 +3218,13 @@
         const error = String(err).includes('needs confirmation') ? t('messageList.confirmationNeeded') : String(err);
         syncErrors = [t('messageList.changeFailed', { error })];
       })));
-    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, t('toast.deleted', { count: targets.length }));
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, t('toast.deleted', { count: listed.length }));
     clearBatchSelection();
   }
 
   /** Delete for good, after the confirmation. A refusal puts the messages back. */
   async function commitDeleteForever(ids: string[]) {
-    const gone = mailPool.filter((e) => ids.includes(e.id));
+    const gone = withCopies(mailPool.filter((e) => ids.includes(e.id)));
     const groups = byOwner(gone);
     undoMail = null; dismissToast();
     selectAfter(gone);
@@ -3233,23 +3250,43 @@
   /** Move messages at once in the list with one batched server call; a refusal puts them back and says why. */
   function moveMany(targets: Email[], targetFolder: string, action: 'move' | 'archive' | 'junk', toastKey: 'moved' | 'archived' | 'movedToJunk' | 'movedToInbox', extra: MailSingleUndo[] = [], targetAccount = '') {
     if (!activeAccountId || targets.length === 0) return;
-    // A folder of another account: each message's account is its source.
-    const across = targetAccount ? targets.filter((e) => ownerOf(e.id) !== targetAccount) : [];
-    if (across.length > 0) {
-      moveAcross(across, targetAccount, targetFolder);
-      targets = targets.filter((e) => !across.includes(e));
-      if (targets.length === 0) return;
+    const shown = targets.length;
+    // A folder of another account: each message's account is its source. Of a message with copies one
+    // goes across; each other stays with its account, in that folder if it has it, else in Archive.
+    const across: Email[] = [];
+    const own: Email[] = [];
+    const elsewhere = new Map<string, string>();
+    const hasFolder = (account: string, folder: string) => {
+      const a = accounts.find((x) => x.id === account);
+      return !a?.folders.length || a.folders.some((f) => f.id === folder);
+    };
+    for (const target of targets) {
+      const copies = pool.copies.get(target.id);
+      const primary = copies?.find((e) => ownerOf(e.id) === targetAccount) ?? copies?.[0] ?? target;
+      for (const e of copies ?? [target]) {
+        if (targetAccount && ownerOf(e.id) !== targetAccount) {
+          if (e.id === primary.id) { across.push(e); continue; }
+          if (!hasFolder(ownerOf(e.id), targetFolder)) elsewhere.set(e.id, 'archive');
+        }
+        own.push(e);
+      }
     }
+    if (across.length > 0) moveAcross(across, targetAccount, targetFolder);
+    const folderFor = (e: Email) => elsewhere.get(e.id) ?? targetFolder;
+    targets = own.filter((e) => e.folder !== folderFor(e));
+    if (targets.length === 0) return;
     const entries: MailSingleUndo[] = targets.map((e): MailSingleUndo => ({ view: 'mail', action, emailId: e.id, prevFolder: e.folder }));
     entries.push(...extra);
     selectAfter(targets);
-    targets.forEach((e) => patchEmail(e.id, { folder: targetFolder }));
-    lastMailOp = Promise.all(byOwner(targets).map(([accountId, list]) =>
-      moveEmails(accountId, list.map((e) => e.id), targetFolder).catch((err) => {
+    const moves = byOwner(targets).flatMap(([accountId, list]) =>
+      [...new Set(list.map(folderFor))].map((folder) => ({ accountId, folder, list: list.filter((e) => folderFor(e) === folder) })));
+    targets.forEach((e) => patchEmail(e.id, { folder: folderFor(e) }));
+    lastMailOp = Promise.all(moves.map(({ accountId, folder, list }) =>
+      moveEmails(accountId, list.map((e) => e.id), folder).catch((err) => {
         list.forEach((e) => patchEmail(e.id, { folder: e.folder }));
         syncErrors = [t('messageList.changeFailed', { error: String(err) })];
       })));
-    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, targets.length === 1 ? t(`toast.${toastKey}`) : t(`toast.${toastKey}Many`, { count: targets.length }));
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, shown === 1 ? t(`toast.${toastKey}`) : t(`toast.${toastKey}Many`, { count: shown }));
     clearBatchSelection();
   }
 
@@ -3314,7 +3351,11 @@
   function openMessageWindow(email: Email) {
     const acct = accounts.find((a) => a.id === ownerOf(email.id)) ?? activeAccount;
     const hasTrash = !acct?.folders.length || acct.folders.some((f) => f.id === 'deleted');
-    openMailWindow({ kind: 'message', accountId: acct?.id ?? activeAccountId, email, signature: acct?.signature ?? '', ownAddresses: loginAddresses, hasTrash });
+    openMailWindow({ kind: 'message', accountId: acct?.id ?? activeAccountId, email, signature: acct?.signature ?? '', ownAddresses: loginAddresses, hasTrash,
+      copies: pool.copies.get(email.id)?.filter((e) => e.id !== email.id).map((e) => {
+        const a = accounts.find((x) => x.id === ownerOf(e.id));
+        return { accountId: ownerOf(e.id), id: e.id, hasTrash: !a?.folders.length || a.folders.some((f) => f.id === 'deleted') };
+      }) });
   }
 
   function handleRowContextMenu(email: Email, ev: MouseEvent) {
@@ -3456,7 +3497,8 @@
     flagMany(expandThreads([email]));
   }
 
-  function flagMany(list: Email[]) {
+  function flagMany(listed: Email[]) {
+    const list = withCopies(listed);
     const now: FlagState = list.some((e) => e.isStarred) ? 'flagged' : list.some((e) => e.isCompleted) ? 'completed' : 'none';
     const next = NEXT_FLAG[now];
     // A flag no longer set takes its reminder with it.
@@ -3465,17 +3507,19 @@
     if (changed.length === 0) return;
     const entries: MailSingleUndo[] = changed.map((e) => ({ view: 'mail', action: 'flag', emailId: e.id, prev: flagOf(e) }));
     changed.forEach((e) => setFlag(e.id, next));
-    if (entries.length === 1) pushUndo(entries[0], t(FLAG_TOAST[next]));
-    else pushUndo({ view: 'mail', action: 'batch', entries }, t(`${FLAG_TOAST[next]}Many`, { count: entries.length }));
+    const count = shownCount(changed);
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, count === 1 ? t(FLAG_TOAST[next]) : t(`${FLAG_TOAST[next]}Many`, { count }));
   }
 
   /** One message to one flag state; a reminder stays only on a flagged message. */
   function flagTo(email: Email, flag: FlagState) {
     starMenu = null;
     if (flag !== 'flagged' && dueOf(email)) setReminder(reminderKey(email), null);
-    if (flagOf(email) === flag) return;
-    pushUndo({ view: 'mail', action: 'flag', emailId: email.id, prev: flagOf(email) }, t(FLAG_TOAST[flag]));
-    setFlag(email.id, flag);
+    const changed = withCopies([email]).filter((e) => flagOf(e) !== flag);
+    if (changed.length === 0) return;
+    const entries: MailSingleUndo[] = changed.map((e) => ({ view: 'mail', action: 'flag', emailId: e.id, prev: flagOf(e) }));
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, t(FLAG_TOAST[flag]));
+    changed.forEach((e) => setFlag(e.id, flag));
   }
 
   // ── Star reminders ──
@@ -4906,7 +4950,7 @@
                 {selectedEmail}
                 currentFolder={listedFolder}
                 folderName={unified ? t('folders.allInboxes') : folderTitle(activeFolders, activeFolder)}
-                accountOf={unified ? accountMark : undefined}
+                accountsOf={unified ? accountMarks : undefined}
                 onSelectEmail={handleSelectEmail}
                 onOpenWindow={openMessageWindow}
                 onOpenDraft={(email) => {

@@ -52,10 +52,10 @@
     /** The reminder menu for a message: arrow or right-click on its star. */
     onStarMenu?: (email: Email, ev: MouseEvent) => void;
     /** The account a message belongs to, marked on its row; given in the combined inbox. */
-    accountOf?: (email: Email) => { name: string; colour: string } | undefined;
+    accountsOf?: (email: Email) => { name: string; colour: string }[];
   }
 
-  let { emails, selectedEmail, currentFolder, folderName, onSelectEmail, onOpenDraft, onOpenWindow, onToggleStar, onTogglePin, onToggleFocused, onDeleteEmail, onClearSelection, onContextMenu, onPreviewMissing, visibleList = $bindable([]), active = false, checkedIds = $bindable(new Set<string>()), threaded = false, conversationOf = (e: Email) => [e], ownAddresses = [], folderLabel = (id: string) => id, threadRowIds = $bindable(new Set<string>()), onFocusList, onDragMessages, order, onStarMenu, accountOf }: Props = $props();
+  let { emails, selectedEmail, currentFolder, folderName, onSelectEmail, onOpenDraft, onOpenWindow, onToggleStar, onTogglePin, onToggleFocused, onDeleteEmail, onClearSelection, onContextMenu, onPreviewMissing, visibleList = $bindable([]), active = false, checkedIds = $bindable(new Set<string>()), threaded = false, conversationOf = (e: Email) => [e], ownAddresses = [], folderLabel = (id: string) => id, threadRowIds = $bindable(new Set<string>()), onFocusList, onDragMessages, order, onStarMenu, accountsOf }: Props = $props();
 
   let activeTab = $state<'focused' | 'other'>('focused');
   let filterSort = $state<'date' | 'starred' | 'unread'>('date');
@@ -454,7 +454,7 @@
       {@const isThread = row.members.length > 1}
       {@const unreadInThread = row.members.filter((m) => !m.isRead).length}
       {@const kind = responseKind(email)}
-      {@const acct = accountOf?.(email)}
+      {@const accts = accountsOf?.(email) ?? []}
       {#if row.child}
       <div
         class="email-item thread-child"
@@ -527,7 +527,7 @@
             </span>
           {/if}
         {/if}
-        {#if acct}<span class="account-line" style:background={acct.colour}></span>{/if}
+        {#each accts as a, i}<span class="account-line" style:background={a.colour} style:margin-right="{i * 5}px"></span>{/each}
 
             {#if isThread}
               <span class="cell-l1 sender-name">{participants(row.members)}</span>
@@ -610,7 +610,7 @@
               </span>
               {#if unreadInThread > 0}<span class="thread-unread" data-tooltip={t('messageList.unreadInConversation', { count: unreadInThread })}>{unreadInThread}</span>{/if}
             {/if}
-            {#if acct}<span class="account-name">{acct.name}</span>{/if}
+            {#if accts.length}<span class="account-name">{accts.map((a) => a.name).join(', ')}</span>{/if}
             <span class="email-date">{formatDate(email.date, clockNow())}</span>
             </span>
             {#if !isThread}<span class="cell-l3 email-preview">{email.preview}</span>{/if}

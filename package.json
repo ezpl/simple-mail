@@ -18,6 +18,7 @@
     "check:quote-strip": "node scripts/check-quote-strip.mjs",
     "check:meeting-cancel": "node scripts/check-meeting-cancel.mjs",
     "check:recent-folders": "node scripts/check-recent-folders.mjs",
+    "check:duplicate-mail": "node scripts/check-duplicate-mail.mjs",
     "bench:reading": "bash scripts/bench-reading.sh",
     "tauri": "node scripts/tauri.mjs",
     "version": "node scripts/sync-version.mjs && git add src-tauri/Cargo.toml src-tauri/Cargo.lock"
