@@ -1169,7 +1169,7 @@
     "runDone": "{count} messages moved.",
     "removeConfirm": "Remove this rule?",
     "needCriterion": "Fill in at least one criterion.",
-    "moveNeedsAccount": "A move to a folder needs one account: folders belong to an account.",
+    "moveEveryAccount": "An account without this folder leaves the message where it is.",
     "moveNeedsFolder": "Choose the folder to move to.",
     "summaryFrom": "From contains “{text}”",
     "summaryTo": "To contains “{text}”",

@@ -120,8 +120,8 @@ impl MailRule {
         self.enabled && (self.account_id.is_empty() || self.account_id == account_id)
     }
 
-    /// Whether the rule can be saved: a criterion, a known action, a folder for a move, and an account for a
-    /// move (folders belong to one account).
+    /// Whether the rule can be saved: a criterion, a known action and a folder for a move. A move for every
+    /// account goes to the folder of that id in each account that has one.
     pub fn check(&self) -> Result<(), String> {
         let plain = [&self.from_contains, &self.to_contains, &self.subject_contains];
         if plain.iter().all(|c| c.trim().is_empty()) && !self.uses_ai() {
@@ -129,7 +129,6 @@ impl MailRule {
         }
         match self.action.as_str() {
             "delete" | "junk" => Ok(()),
-            "move" if self.account_id.is_empty() => Err("a move to a folder needs one account".into()),
             "move" if self.target_folder.is_empty() || ["inbox", "deleted", "junk"].contains(&self.target_folder.as_str()) => {
                 Err("a move needs a folder".into())
             }
@@ -458,12 +457,26 @@ async fn evaluate(cfg: &AiConfig, ai_on: bool, rules: &[MailRule], account_id: &
 
 // ── Running ─────────────────────────────────────────────
 
+/// Whether the rule's move has somewhere to go in this account: a rule for every account passes over an
+/// account whose folder tree lacks its folder.
+fn has_target(conn: &Connection, rule: &MailRule, account_id: &str) -> bool {
+    if rule.action != "move" || !rule.account_id.is_empty() {
+        return true;
+    }
+    let Ok(login) = crate::login::resolve(conn, account_id) else { return false };
+    conn.query_row("SELECT 1 FROM folders WHERE account_id = ?1 AND id = ?2", rusqlite::params![login.as_str(), rule.target_folder], |_| Ok(()))
+        .optional()
+        .ok()
+        .flatten()
+        .is_some()
+}
+
 /// Run the rules on the account's new Inbox mail. Called after each sync, before AI sorting. Returns how many
 /// messages were moved.
 pub async fn run_on_new_mail(db: &Arc<Mutex<Connection>>, app: &AppHandle, account_id: &str) -> Result<usize, String> {
     let (rules, cfg, unseen, messages) = {
         let conn = db.lock().map_err(|e| e.to_string())?;
-        let rules = list(&conn).map_err(|e| e.to_string())?;
+        let rules: Vec<MailRule> = list(&conn).map_err(|e| e.to_string())?.into_iter().filter(|r| has_target(&conn, r, account_id)).collect();
         let cfg = ai_config::load_ai_config(&conn).map_err(|e| e.to_string())?;
         let unseen = unseen_ids(&conn, account_id)?;
         let messages = if rules.iter().any(|r| r.applies_to(account_id)) {
@@ -518,7 +531,7 @@ pub fn preview(conn: &Connection, rule: &MailRule, account_ids: &[String]) -> Re
     }
     let mut out = Vec::new();
     let mut logins = std::collections::HashSet::new();
-    for a in account_ids.iter().filter(|a| rule.account_id.is_empty() || **a == rule.account_id) {
+    for a in account_ids.iter().filter(|a| (rule.account_id.is_empty() || **a == rule.account_id) && has_target(conn, rule, a)) {
         let view = crate::login::view_of(conn, a).map_err(|e| e.to_string())?;
         // Accounts on one login without a mailbox filter see the same mail; count it once.
         if view.mailbox.is_none() && !logins.insert(view.login.as_str().to_string()) {

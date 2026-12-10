@@ -1766,10 +1766,12 @@
     draftUsed = true;
     ruleForm = { ...blankRule(), ...ruleDraft };
   });
+  // A rule for every account offers the folders of every account, each id once.
   let ruleFolderOptions = $derived.by(() => {
-    const acct = accounts.find((a) => a.id === ruleForm?.accountId);
-    return (acct?.folders ?? [])
-      .filter((f) => f.selectable !== false && !RESERVED_FOLDERS.includes(f.id))
+    const scope = ruleForm?.accountId ? accounts.filter((a) => a.id === ruleForm?.accountId) : accounts;
+    const seen = new Set<string>();
+    return scope.flatMap((a) => a.folders)
+      .filter((f) => f.selectable !== false && !RESERVED_FOLDERS.includes(f.id) && !seen.has(f.id) && seen.add(f.id))
       .map((f) => ({ value: f.id, label: folderDisplayName(f) }));
   });
   function accountName(id: string): string {
@@ -1783,7 +1785,7 @@
       r.subjectContains && t('rules.summarySubject', { text: r.subjectContains }),
       r.aiCriterion && `“${r.aiCriterion}”`,
     ].filter(Boolean).join(' · ');
-    const folder = accounts.find((a) => a.id === r.accountId)?.folders.find((f) => f.id === r.targetFolder);
+    const folder = accounts.filter((a) => !r.accountId || a.id === r.accountId).flatMap((a) => a.folders).find((f) => f.id === r.targetFolder);
     const action = r.action === 'move' ? t('rules.summaryMove', { folder: folder ? folderDisplayName(folder) : r.targetFolder })
       : r.action === 'delete' ? t('rules.actionDelete') : t('rules.actionJunk');
     return `${when} → ${action}${r.markRead ? ' · ' + t('rules.markRead') : ''}`;
@@ -1794,7 +1796,6 @@
     const r = ruleForm;
     const hasCriterion = [r.fromContains, r.toContains, r.subjectContains, rulesAiAvailable ? r.aiCriterion : ''].some((c) => c.trim());
     if (!hasCriterion) { ruleError = t('rules.needCriterion'); return; }
-    if (r.action === 'move' && !r.accountId) { ruleError = t('rules.moveNeedsAccount'); return; }
     if (r.action === 'move' && !r.targetFolder) { ruleError = t('rules.moveNeedsFolder'); return; }
     try {
       await saveMailRule({ ...r, aiCriterion: rulesAiAvailable ? r.aiCriterion.trim() : '' });
@@ -3456,12 +3457,9 @@
                 {#if f.action === 'move'}
                   <div class="form-row">
                     <span class="form-label">{t('rules.folder')}</span>
-                    {#if f.accountId}
-                      <Select bind:value={f.targetFolder} ariaLabel={t('rules.folder')} placeholder={t('rules.chooseFolder')} options={ruleFolderOptions} />
-                    {:else}
-                      <p class="dav-description">{t('rules.moveNeedsAccount')}</p>
-                    {/if}
+                    <Select bind:value={f.targetFolder} ariaLabel={t('rules.folder')} placeholder={t('rules.chooseFolder')} options={ruleFolderOptions} />
                   </div>
+                  {#if !f.accountId}<p class="dav-description">{t('rules.moveEveryAccount')}</p>{/if}
                 {/if}
                 <label class="form-row toggle-row">
                   <input type="checkbox" bind:checked={f.markRead} />
