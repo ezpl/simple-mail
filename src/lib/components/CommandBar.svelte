@@ -23,7 +23,8 @@
     showAllHeaders?: boolean;
     onSync?: () => void;
     onUndo?: () => void;
-    canUndo?: boolean;
+    /** What Undo reverses; empty when there is nothing to undo. */
+    undoAction?: string;
     syncing?: boolean;
     hasDav?: boolean;
     calendarViewMode?: CalendarViewMode;
@@ -59,7 +60,7 @@
     showAllHeaders = false,
     onSync,
     onUndo,
-    canUndo = false,
+    undoAction = '',
     syncing = false,
     hasDav = false,
     calendarViewMode = 'week',
@@ -156,8 +157,8 @@
       left.push({ kind: 'btn', id: 'newTask', primary: true, iconKey: 'newTask', label: t('tasks.newTask'), tooltip: t('tasks.newTask'), tooltipPosition: 'bottom', onClick: () => onNewTask?.() });
     }
 
-    if (canUndo) {
-      right.push({ kind: 'btn', id: 'undo', iconKey: 'undo', label: t('common.undo'), tooltip: t('commandBar.undoShortcut'), tooltipPosition: 'bottom', ariaLabel: t('common.undo'), onClick: () => onUndo?.() });
+    if (undoAction) {
+      right.push({ kind: 'btn', id: 'undo', iconKey: 'undo', label: t('common.undo'), tooltip: t('commandBar.undoShortcut', { action: undoAction }), tooltipPosition: 'bottom', ariaLabel: t('common.undo'), onClick: () => onUndo?.() });
     }
     if (activeView === 'mail') {
       right.push({ kind: 'btn', id: 'headers', iconKey: 'headers', label: t('commandBar.headers'), tooltip: showAllHeaders ? t('commandBar.hideHeaders') : t('commandBar.showHeaders'), tooltipPosition: 'bottom', active: showAllHeaders, ariaLabel: showAllHeaders ? t('commandBar.hideHeaders') : t('commandBar.showHeaders'), onClick: () => onToggleHeaders?.() });

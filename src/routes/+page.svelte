@@ -464,10 +464,22 @@
   });
   let lastSyncTime = new Map<string, number>(); // account id → last sync timestamp
 
-  // Undo state (single-level per view)
-  let undoMail = $state<UndoEntry | null>(null);
-  let undoCalendar = $state<UndoEntry | null>(null);
-  let undoContacts = $state<UndoEntry | null>(null);
+  // Undo state (single-level per view). Each entry expires on its own.
+  const UNDO_MS = 60_000;
+  type TimedUndo = UndoEntry & { label: string; until: number };
+  let undoMail = $state<TimedUndo | null>(null);
+  let undoCalendar = $state<TimedUndo | null>(null);
+  let undoContacts = $state<TimedUndo | null>(null);
+  const undoLabel = $derived((activeNav === 'mail' ? undoMail : activeNav === 'calendar' ? undoCalendar : activeNav === 'contacts' ? undoContacts : null)?.label ?? '');
+
+  function expireUndo(entry: TimedUndo | null, drop: () => void) {
+    if (!entry) return;
+    const timer = setTimeout(drop, entry.until - Date.now());
+    return () => clearTimeout(timer);
+  }
+  $effect(() => expireUndo(undoMail, () => { undoMail = null; }));
+  $effect(() => expireUndo(undoCalendar, () => { undoCalendar = null; }));
+  $effect(() => expireUndo(undoContacts, () => { undoContacts = null; }));
   let toastMessage = $state<string | null>(null);
   /** What the last save, delete or retry sent to attendees, or could not send. */
   let invitationNotice = $state<{ text: string; failed: boolean } | null>(null);
@@ -567,13 +579,13 @@
     }
   });
 
-  function pushUndo(entry: UndoEntry, message: string) {
-    if (entry.view === 'mail')     undoMail = entry;
-    if (entry.view === 'calendar') undoCalendar = entry;
-    if (entry.view === 'contacts') undoContacts = entry;
-    if (toastTimerId) clearTimeout(toastTimerId);
-    toastMessage = message;
-    toastTimerId = setTimeout(() => { toastMessage = null; toastTimerId = null; }, 5000);
+  function pushUndo(entry: UndoEntry, key: string, count = 1) {
+    const action = key === 'deleted' && count > 1 ? 'deletedMany' : key;
+    const timed = { ...entry, label: t(`undoAction.${action}`, { count }), until: Date.now() + UNDO_MS };
+    if (timed.view === 'mail')     undoMail = timed;
+    if (timed.view === 'calendar') undoCalendar = timed;
+    if (timed.view === 'contacts') undoContacts = timed;
+    showToast(t(`toast.${key}`, { count }));
   }
 
   function showToast(message: string) {
@@ -3155,7 +3167,7 @@
     targets.forEach((e) => patchEmail(e.id, { isRead: true }));
     sendReadState(targets, true);
     const count = shownCount(targets);
-    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, count === 1 ? t('toast.markedRead') : t('toast.markedReadMany', { count }));
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, count === 1 ? 'markedRead' : 'markedReadMany', count);
     clearBatchSelection();
   }
 
@@ -3170,7 +3182,7 @@
     targets.forEach((e) => patchEmail(e.id, { isRead: false }));
     sendReadState(targets, false);
     const count = shownCount(targets);
-    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, count === 1 ? t('toast.markedUnread') : t('toast.markedUnreadMany', { count }));
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, count === 1 ? 'markedUnread' : 'markedUnreadMany', count);
     clearBatchSelection();
   }
 
@@ -3243,7 +3255,7 @@
         const error = String(err).includes('needs confirmation') ? t('messageList.confirmationNeeded') : String(err);
         syncErrors = [t('messageList.changeFailed', { error })];
       })));
-    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, t('toast.deleted', { count: listed.length }));
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, 'deleted', listed.length);
     clearBatchSelection();
   }
 
@@ -3311,7 +3323,7 @@
         list.forEach((e) => patchEmail(e.id, { folder: e.folder }));
         syncErrors = [t('messageList.changeFailed', { error: String(err) })];
       })));
-    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, shown === 1 ? t(`toast.${toastKey}`) : t(`toast.${toastKey}Many`, { count: shown }));
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, shown === 1 ? toastKey : `${toastKey}Many`, shown);
     clearBatchSelection();
   }
 
@@ -3510,7 +3522,7 @@
     else emails = emails.map((e) => (e.id === emailId ? { ...e, ...patch } : e));
   }
 
-  const FLAG_TOAST = { flagged: 'toast.starred', completed: 'toast.completed', none: 'toast.unstarred' } as const;
+  const FLAG_TOAST = { flagged: 'starred', completed: 'completed', none: 'unstarred' } as const;
 
   function setFlag(id: string, flag: FlagState) {
     patchEmail(id, { isStarred: flag === 'flagged', isCompleted: flag === 'completed' });
@@ -3533,7 +3545,7 @@
     const entries: MailSingleUndo[] = changed.map((e) => ({ view: 'mail', action: 'flag', emailId: e.id, prev: flagOf(e) }));
     changed.forEach((e) => setFlag(e.id, next));
     const count = shownCount(changed);
-    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, count === 1 ? t(FLAG_TOAST[next]) : t(`${FLAG_TOAST[next]}Many`, { count }));
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, count === 1 ? FLAG_TOAST[next] : `${FLAG_TOAST[next]}Many`, count);
   }
 
   /** One message to one flag state; a reminder stays only on a flagged message. */
@@ -3543,7 +3555,7 @@
     const changed = withCopies([email]).filter((e) => flagOf(e) !== flag);
     if (changed.length === 0) return;
     const entries: MailSingleUndo[] = changed.map((e) => ({ view: 'mail', action: 'flag', emailId: e.id, prev: flagOf(e) }));
-    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, t(FLAG_TOAST[flag]));
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, FLAG_TOAST[flag]);
     changed.forEach((e) => setFlag(e.id, flag));
   }
 
@@ -3605,7 +3617,7 @@
     const members = expandThreads([email]);
     const newVal = !members.some((e) => e.isPinned);
     const entries: MailSingleUndo[] = members.map((e) => ({ view: 'mail', action: 'togglePin', emailId: e.id, prevIsPinned: e.isPinned }));
-    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, t(newVal ? 'toast.pinned' : 'toast.unpinned'));
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, newVal ? 'pinned' : 'unpinned');
     // Local-only: optimistic update is appropriate; the echo will redundantly confirm.
     members.forEach((e) => { patchEmail(e.id, { isPinned: newVal }); fireTogglePinned(e.id, newVal); });
   }
@@ -3635,7 +3647,7 @@
     if (members.length === 0) return;
     const entries: MailSingleUndo[] = members.map((e) => ({ view: 'mail', action: 'toggleFocused', emailId: e.id, prevIsFocused: e.isFocused ?? true }));
     entries.push(...senderRuleEntry(members, value ? 'priority' : 'regular'));
-    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, t('toast.focusToggled'));
+    pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, 'focusToggled');
     members.forEach((e) => { patchEmail(e.id, { isFocused: value, focusSource: 'manual' }); fireToggleFocused(e.id, value); });
   }
 
@@ -4485,9 +4497,9 @@
     if (opts.undo === false) {
       // Filed by the app, not by a person: nothing to undo.
     } else if (existing >= 0) {
-      pushUndo({ view: 'calendar', action: 'editEvent', prevEvent: { ...acct.calendarEvents[existing] } }, t('toast.eventUpdated'));
+      pushUndo({ view: 'calendar', action: 'editEvent', prevEvent: { ...acct.calendarEvents[existing] } }, 'eventUpdated');
     } else {
-      pushUndo({ view: 'calendar', action: 'createEvent', eventId: event.id }, t('toast.eventCreated'));
+      pushUndo({ view: 'calendar', action: 'createEvent', eventId: event.id }, 'eventCreated');
     }
 
     return fireSaveCalendarEvent({
@@ -4545,7 +4557,7 @@
     if (deleteMode === 'single' && instanceDate && event.recurrence) {
       // Add exception date — this is an edit, not a delete.
       const prevEvent = { ...event, recurrence: event.recurrence ? { ...event.recurrence } : undefined };
-      pushUndo({ view: 'calendar', action: 'editEvent', prevEvent }, t('toast.occurrenceRemoved'));
+      pushUndo({ view: 'calendar', action: 'editEvent', prevEvent }, 'occurrenceRemoved');
       const exdates = [...(event.recurrence.exdates ?? []), instanceDate];
       fireSaveCalendarEvent({
         accountId: acct.id, eventId: event.id, title: event.title,
@@ -4565,7 +4577,7 @@
       d.setDate(d.getDate() - 1);
       const endDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       const prevEvent = { ...event, recurrence: event.recurrence ? { ...event.recurrence } : undefined };
-      pushUndo({ view: 'calendar', action: 'editEvent', prevEvent }, t('toast.futureOccurrencesRemoved'));
+      pushUndo({ view: 'calendar', action: 'editEvent', prevEvent }, 'futureOccurrencesRemoved');
       fireSaveCalendarEvent({
         accountId: acct.id, eventId: event.id, title: event.title,
         start: event.start.toISOString(), end: event.end.toISOString(),
@@ -4580,7 +4592,7 @@
     }
 
     // Mode "all" or non-recurring: delete entire event.
-    pushUndo({ view: 'calendar', action: 'deleteEvent', prevEvent: { ...event } }, t('toast.eventDeleted'));
+    pushUndo({ view: 'calendar', action: 'deleteEvent', prevEvent: { ...event } }, 'eventDeleted');
     fireDeleteCalendarEvent(acct.id, eventId, event);
   }
 
@@ -4617,9 +4629,9 @@
 
     const existing = acct.contacts.findIndex((c) => c.id === contact.id);
     if (existing >= 0) {
-      pushUndo({ view: 'contacts', action: 'editContact', prevContact: { ...acct.contacts[existing] } }, t('toast.contactUpdated'));
+      pushUndo({ view: 'contacts', action: 'editContact', prevContact: { ...acct.contacts[existing] } }, 'contactUpdated');
     } else {
-      pushUndo({ view: 'contacts', action: 'createContact', contactId: contact.id }, t('toast.contactCreated'));
+      pushUndo({ view: 'contacts', action: 'createContact', contactId: contact.id }, 'contactCreated');
     }
 
     // Optimistic, like mail: the edit shows at once, the upserted echo confirms it
@@ -4675,7 +4687,7 @@
 
     const contactToDelete = acct.contacts.find((c) => c.id === contactId);
     if (contactToDelete) {
-      pushUndo({ view: 'contacts', action: 'deleteContact', prevContact: { ...contactToDelete }, accountId: acct.id }, t('toast.contactDeleted'));
+      pushUndo({ view: 'contacts', action: 'deleteContact', prevContact: { ...contactToDelete }, accountId: acct.id }, 'contactDeleted');
       // Optimistic removal; restored by the save-failed echo if the DELETE fails.
       pendingContactOps.set(contactId, { accountId: acct.id, prev: { ...contactToDelete } });
       accounts = accounts.map((a) => (a.id === acct.id ? { ...a, contacts: a.contacts.filter((c) => c.id !== contactId) } : a));
@@ -4823,7 +4835,7 @@
         {showAllHeaders}
         onToggleHeaders={() => (showAllHeaders = !showAllHeaders)}
         onUndo={performUndo}
-        canUndo={activeNav === 'mail' ? !!undoMail : activeNav === 'calendar' ? !!undoCalendar : activeNav === 'contacts' ? !!undoContacts : false}
+        undoAction={undoLabel}
         onSync={activeNav === 'calendar' ? handleSyncCalendars : activeNav === 'contacts' ? handleSyncContacts : handleSyncCurrentAccount}
         {syncing}
         hasDav={activeNav === 'calendar' ? !!activeAccount?.calDavSettings?.url : !!activeAccount?.cardDavSettings?.url}
@@ -5358,7 +5370,7 @@
 {#if toastMessage}
   <div class="undo-toast" role="status">
     <span>{toastMessage}</span>
-    <button class="undo-toast-btn" onclick={() => { performUndo(); }}>{t('common.undo')}</button>
+    <button class="undo-toast-btn" title={undoLabel ? t('commandBar.undoShortcut', { action: undoLabel }) : undefined} onclick={() => { performUndo(); }}>{t('common.undo')}</button>
     <button class="undo-toast-dismiss" onclick={dismissToast} aria-label={t('toast.dismiss')}>
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
