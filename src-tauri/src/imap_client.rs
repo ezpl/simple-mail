@@ -1237,6 +1237,27 @@ pub async fn move_messages(session: &mut ImapSession, from_folder: &str, to_fold
         .collect())
 }
 
+/// One message as the server holds it, for storing on another server: raw bytes, its flags as an APPEND
+/// flag list, and its arrival time as an APPEND date.
+pub async fn fetch_for_copy(session: &mut ImapSession, folder: &str, uid: u32) -> Result<(Vec<u8>, String, Option<String>)> {
+    session.select(folder).await?;
+    let fetches: Vec<Fetch> = session.uid_fetch(uid.to_string(), "(FLAGS INTERNALDATE BODY.PEEK[])").await?.try_collect().await?;
+    let f = fetches.iter().find(|f| f.body().is_some()).with_context(|| format!("no message with UID {uid} in {folder}"))?;
+    let flags: Vec<String> = f
+        .flags()
+        .filter_map(|fl| match fl {
+            Flag::Seen => Some("\\Seen".to_string()),
+            Flag::Answered => Some("\\Answered".to_string()),
+            Flag::Flagged => Some("\\Flagged".to_string()),
+            Flag::Draft => Some("\\Draft".to_string()),
+            Flag::Custom(c) if !c.starts_with('\\') => Some(c.to_string()),
+            _ => None,
+        })
+        .collect();
+    let date = f.internal_date().map(|d| d.format("\"%d-%b-%Y %H:%M:%S %z\"").to_string());
+    Ok((f.body().unwrap_or_default().to_vec(), format!("({})", flags.join(" ")), date))
+}
+
 /// Delete many messages for good: one STORE \Deleted and one expunge of just those UIDs.
 pub async fn delete_messages(session: &mut ImapSession, folder: &str, uids: &[u32]) -> Result<()> {
     if uids.is_empty() {

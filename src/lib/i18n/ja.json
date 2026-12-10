@@ -71,7 +71,8 @@
     "colourPurple": "紫",
     "colourPink": "ピンク",
     "outbox": "送信トレイ",
-    "starred": "スター付き"
+    "starred": "スター付き",
+    "allInboxes": "すべての受信トレイ"
   },
   "messageList": {
     "priority": "優先",
@@ -1028,7 +1029,8 @@
     "contactDeleteFailed": "{name} を削除できませんでした: {error}",
     "contactSaveFailed": "{name} を保存できませんでした: {error}",
     "contactFallback": "連絡先",
-    "dismiss": "閉じる"
+    "dismiss": "閉じる",
+    "movedToAccount": "{count} 件を {account} に移動しました"
   },
   "updates": {
     "title": "アップデート",

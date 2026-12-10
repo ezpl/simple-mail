@@ -1121,6 +1121,110 @@ pub async fn move_emails(db: &Arc<Mutex<Connection>>, account_id: &str, ids: &[S
     Ok(())
 }
 
+/// The two servers of a move between accounts.
+trait Transfer {
+    /// Store one message in the target; Ok only once the target has confirmed it.
+    async fn store(&mut self, uid: u32) -> Result<(), String>;
+    /// Remove messages from the source for good.
+    async fn remove(&mut self, uids: &[u32]) -> Result<(), String>;
+}
+
+/// Store each message in the target, then remove from the source only those the target took; the first
+/// refusal ends the run. Returns the UIDs removed and the refusal.
+async fn transfer(t: &mut impl Transfer, uids: &[u32]) -> (Vec<u32>, Result<(), String>) {
+    let mut stored = Vec::new();
+    let mut outcome = Ok(());
+    for &uid in uids {
+        match t.store(uid).await {
+            Ok(()) => stored.push(uid),
+            Err(e) => {
+                outcome = Err(e);
+                break;
+            }
+        }
+    }
+    if !stored.is_empty() {
+        if let Err(e) = t.remove(&stored).await {
+            return (Vec::new(), Err(e));
+        }
+    }
+    (stored, outcome)
+}
+
+struct ImapTransfer {
+    from: imap_client::ImapSession,
+    from_folder: String,
+    to: imap_client::ImapSession,
+    to_folder: String,
+}
+
+impl Transfer for ImapTransfer {
+    async fn store(&mut self, uid: u32) -> Result<(), String> {
+        let (raw, flags, date) = imap_client::fetch_for_copy(&mut self.from, &self.from_folder, uid).await.map_err(|e| format!("{e:#}"))?;
+        self.to.append(&self.to_folder, Some(&flags), date.as_deref(), raw).await.map_err(|e| format!("{e:#}"))
+    }
+
+    async fn remove(&mut self, uids: &[u32]) -> Result<(), String> {
+        imap_client::delete_messages(&mut self.from, &self.from_folder, uids).await.map_err(|e| format!("{e:#}"))
+    }
+}
+
+/// Move messages to a folder of another account. Each message, raw with its flags and date, is stored in the
+/// target first and removed from the source only once the target has it; the target's copy arrives with its
+/// next sync. Accounts on one login move as within one account.
+pub async fn move_to_account(db: &Arc<Mutex<Connection>>, account_id: &str, ids: &[String], target_account: &str, target: &str) -> Result<(), String> {
+    let (login, settings, target_login, target_settings, rows) = {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        let (login, settings) = settings_of(&conn, account_id)?;
+        let (target_login, target_settings) = settings_of(&conn, target_account)?;
+        (login, settings, target_login, target_settings, batch_rows(&conn, account_id, ids)?)
+    };
+    if login == target_login {
+        return move_emails(db, account_id, ids, target).await;
+    }
+    if rows.is_empty() {
+        return Ok(());
+    }
+    if rows.iter().any(|r| r.uid.is_none()) {
+        return Err("a message is not on the server yet".to_string());
+    }
+    let (Some(settings), Some(target_settings)) = (settings, target_settings) else {
+        return Err("no mail server settings".to_string());
+    };
+    let mut from = imap_client::connect(&settings).await.map_err(|e| format!("{e:#}"))?;
+    let from_remote = imap_client::list_folders(&mut from, &settings.folder_roles).await.map_err(|e| format!("{e:#}"))?;
+    let mut to = imap_client::connect(&target_settings).await.map_err(|e| format!("{e:#}"))?;
+    let to_remote = imap_client::list_folders(&mut to, &target_settings.folder_roles).await.map_err(|e| format!("{e:#}"))?;
+    let Some(to_folder) = to_remote.iter().find(|(_, l)| l == target).map(|(n, _)| n.clone()) else {
+        return Err(format!("no server folder for {target}"));
+    };
+    let mut t = ImapTransfer { from, from_folder: String::new(), to, to_folder };
+    let mut result = Ok(());
+    for (folder, group) in by_folder(rows) {
+        let Some(name) = from_remote.iter().find(|(_, l)| *l == folder).map(|(n, _)| n.clone()) else {
+            result = Err(format!("no server folder for {folder}"));
+            break;
+        };
+        t.from_folder = name;
+        let uids: Vec<u32> = group.iter().filter_map(|r| r.uid).collect();
+        let (removed, outcome) = transfer(&mut t, &uids).await;
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        for r in group.iter().filter(|r| r.uid.is_some_and(|u| removed.contains(&u))) {
+            conn.execute("DELETE FROM email_recipients WHERE email_id = ?1", [&r.id]).ok();
+            conn.execute("DELETE FROM imap_uid_map WHERE email_id = ?1", [&r.id]).ok();
+            conn.execute("DELETE FROM emails WHERE id = ?1 AND account_id = ?2", rusqlite::params![r.id, login]).map_err(|e| e.to_string())?;
+        }
+        drop(conn);
+        if outcome.is_err() {
+            result = outcome;
+            break;
+        }
+    }
+    let _ = t.from.logout().await;
+    let _ = t.to.logout().await;
+    result
+}
+
 /// Whether a delete removes messages for good. Only a confirmed request does: an unconfirmed one moves what is not
 /// yet in Deleted there and leaves what already is, so a list that has not yet seen a message reach Deleted never
 /// turns an ordinary delete into a refusal.
@@ -1269,5 +1373,37 @@ mod batch_tests {
         assert!(super::goes_for_good(&["inbox", "deleted"], false, true));
         assert!(super::goes_for_good(&["inbox"], true, true));
         assert!(!super::goes_for_good(&["inbox", "junk"], false, true));
+    }
+
+    struct Fake {
+        refuse: u32,
+        stored: Vec<u32>,
+        removed: Vec<u32>,
+    }
+
+    impl super::Transfer for Fake {
+        async fn store(&mut self, uid: u32) -> Result<(), String> {
+            if uid == self.refuse {
+                return Err("refused".to_string());
+            }
+            self.stored.push(uid);
+            Ok(())
+        }
+        async fn remove(&mut self, uids: &[u32]) -> Result<(), String> {
+            self.removed.extend_from_slice(uids);
+            Ok(())
+        }
+    }
+
+    /// A move between accounts removes from the source only what the target has stored.
+    #[tokio::test]
+    async fn a_move_between_accounts_removes_only_what_the_target_stored() {
+        let mut f = Fake { refuse: 2, stored: vec![], removed: vec![] };
+        let (removed, outcome) = super::transfer(&mut f, &[1, 2, 3]).await;
+        assert!(outcome.is_err());
+        assert_eq!((removed, f.stored, f.removed), (vec![1], vec![1], vec![1]));
+        let mut f = Fake { refuse: 1, stored: vec![], removed: vec![] };
+        let (removed, outcome) = super::transfer(&mut f, &[1, 2]).await;
+        assert!(outcome.is_err() && removed.is_empty() && f.removed.is_empty());
     }
 }

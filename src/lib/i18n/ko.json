@@ -71,7 +71,8 @@
     "colourPurple": "보라색",
     "colourPink": "분홍색",
     "outbox": "보낼 편지함",
-    "starred": "별표"
+    "starred": "별표",
+    "allInboxes": "모든 받은편지함"
   },
   "messageList": {
     "priority": "중요",
@@ -1028,7 +1029,8 @@
     "contactDeleteFailed": "{name} 삭제 실패: {error}",
     "contactSaveFailed": "{name} 저장 실패: {error}",
     "contactFallback": "연락처",
-    "dismiss": "닫기"
+    "dismiss": "닫기",
+    "movedToAccount": "{count}개를 {account}(으)로 이동함"
   },
   "updates": {
     "title": "업데이트",

@@ -12,6 +12,7 @@
   import { restoreRemoteImages, sanitizeComposeHtml } from '$lib/sanitizeHtml';
   import { replyRecipient, replySubject, buildQuotedBody, signatureBlock as sharedSignatureBlock } from '$lib/replyBody';
   import RichEditor from './RichEditor.svelte';
+  import Select from './Select.svelte';
   import { stripReplyPrefixes } from '$lib/threading';
 
   interface Attachment {
@@ -45,9 +46,13 @@
     onAiDraft?: () => void;
     /** Lowercased addresses and aliases of the account the message reached. */
     ownAddresses?: string[];
+    /** The accounts the message can be sent from; the field shows with two or more. */
+    fromAccounts?: { id: string; email: string }[];
+    fromAccountId?: string;
+    onChangeFrom?: (accountId: string) => void;
   }
 
-  let { ownAddresses = [], mode, replyTo = null, draft = null, accountId = '', signature = '', onDraftChange, onSend, onDiscard, onDelete, onSaveDraft, isSavedDraft = false, autoFocus = true, aiDraftEnabled = false, aiDraftLoading = false, onAiDraft }: Props = $props();
+  let { ownAddresses = [], mode, replyTo = null, draft = null, accountId = '', signature = '', onDraftChange, onSend, onDiscard, onDelete, onSaveDraft, isSavedDraft = false, autoFocus = true, aiDraftEnabled = false, aiDraftLoading = false, onAiDraft, fromAccounts = [], fromAccountId = '', onChangeFrom }: Props = $props();
 
   // Pre-fill fields based on compose mode
   let toField = $state('');
@@ -585,6 +590,15 @@
 
   <!-- Address Fields -->
   <div class="compose-fields">
+    {#if fromAccounts.length > 1}
+      <div class="field-row">
+        <span class="field-label">{t('readingPane.from')}</span>
+        <div class="from-field">
+          <Select value={fromAccountId} ariaLabel={t('readingPane.from')} onchange={(v) => onChangeFrom?.(v as string)}
+            options={fromAccounts.map((a) => ({ value: a.id, label: a.email }))} />
+        </div>
+      </div>
+    {/if}
     <div class="field-row">
       <label class="field-label" for="compose-to">{t('compose.to')}</label>
       <div class="chip-field">
@@ -910,6 +924,10 @@
     font-weight: 500;
     align-self: flex-start;
     padding-top: 8px;
+  }
+
+  .from-field {
+    padding: 4px 0;
   }
 
   .chip-field {

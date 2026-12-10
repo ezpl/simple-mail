@@ -71,7 +71,8 @@
     "colourPurple": "Violet",
     "colourPink": "Rose",
     "outbox": "Boîte d'envoi",
-    "starred": "Suivis"
+    "starred": "Suivis",
+    "allInboxes": "Toutes les boîtes de réception"
   },
   "messageList": {
     "priority": "Priorité",
@@ -1028,7 +1029,8 @@
     "contactDeleteFailed": "Échec de la suppression de {name} : {error}",
     "contactSaveFailed": "Échec de l’enregistrement de {name} : {error}",
     "contactFallback": "ce contact",
-    "dismiss": "Fermer"
+    "dismiss": "Fermer",
+    "movedToAccount": "{count} déplacés vers {account}"
   },
   "updates": {
     "title": "Mises à jour",

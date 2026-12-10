@@ -868,6 +868,13 @@ export async function moveEmails(accountId: string, emailIds: string[], targetFo
   await inv('move_emails', { accountId, emailIds, targetFolder });
 }
 
+/** Move messages to a folder of another account; rejects when either server refuses. */
+export async function moveEmailsToAccount(accountId: string, emailIds: string[], targetAccountId: string, targetFolder: string): Promise<void> {
+  const inv = await getInvoke();
+  if (!isTauri() || !inv) return;
+  await inv('move_emails_to_account', { accountId, emailIds, targetAccountId, targetFolder });
+}
+
 /** Delete many messages; mail already in Deleted, or `permanent`, goes for good and needs `confirmed`. */
 export async function deleteEmails(accountId: string, emailIds: string[], permanent: boolean, confirmed: boolean): Promise<void> {
   const inv = await getInvoke();

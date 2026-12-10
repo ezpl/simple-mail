@@ -193,7 +193,7 @@
   import { loadRemoteImages, applyRemoteImagesSetting } from '$lib/remoteImages.svelte';
   import { openMailWindow, openMailArg, launchMailArg } from '$lib/mailWindow';
   import { folderColour, loadFolderColours, setFolderColour, moveFolderColours, type FolderColour } from '$lib/folderColours.svelte';
-  import { createFolder, relocateFolder, deleteFolder, moveEmails, deleteEmails, setReadMany, markFolderRead, watchInbox, unsubscribe as leaveMailingList } from '$lib/data/dataService';
+  import { createFolder, relocateFolder, deleteFolder, moveEmails, moveEmailsToAccount, deleteEmails, setReadMany, markFolderRead, watchInbox, unsubscribe as leaveMailingList } from '$lib/data/dataService';
   import type { PendingActivity } from '$lib/networkActivity.svelte';
   import { startBenchIfConfigured, installBenchConsole } from '$lib/bench';
   import { ensureReadableTextColors } from '$lib/readableColors';
@@ -214,7 +214,7 @@
     | { view: 'mail'; action: 'toggleStar';     emailId: string; prevIsStarred: boolean }
     | { view: 'mail'; action: 'togglePin';      emailId: string; prevIsPinned: boolean }
     | { view: 'mail'; action: 'toggleFocused';  emailId: string; prevIsFocused: boolean }
-    | { view: 'mail'; action: 'senderRule';     done: Promise<SenderChoiceUndo> };
+    | { view: 'mail'; action: 'senderRule';     accountId: string; done: Promise<SenderChoiceUndo> };
 
   type UndoEntry =
     | MailSingleUndo
@@ -587,39 +587,37 @@
       case 'markRead':
       case 'markUnread':
         patchEmail(entry.emailId, { isRead: entry.prevIsRead });
-        fireMarkRead(activeAccountId, entry.emailId, entry.prevIsRead);
+        fireMarkRead(ownerOf(entry.emailId), entry.emailId, entry.prevIsRead);
         break;
       case 'delete':
         // Re-home the row locally now (soft delete left it in 'deleted');
         // applyFolderEcho reconciles, restoring prevFolder on IMAP failure.
         patchEmail(entry.email.id, { folder: entry.prevFolder });
-        fireMoveEmail(activeAccountId, entry.email.id, entry.prevFolder);
+        fireMoveEmail(ownerOf(entry.email.id), entry.email.id, entry.prevFolder);
         if (entry.due) setReminder(reminderKey(entry.email), entry.due);
         break;
       case 'move':
       case 'archive':
       case 'junk':
         patchEmail(entry.emailId, { folder: entry.prevFolder });
-        fireMoveEmail(activeAccountId, entry.emailId, entry.prevFolder);
+        fireMoveEmail(ownerOf(entry.emailId), entry.emailId, entry.prevFolder);
         break;
       case 'toggleStar':
         patchEmail(entry.emailId, { isStarred: entry.prevIsStarred });
-        fireToggleStar(activeAccountId, entry.emailId, entry.prevIsStarred);
+        fireToggleStar(ownerOf(entry.emailId), entry.emailId, entry.prevIsStarred);
         break;
       case 'togglePin':
         // Local-only: keep the optimistic UI update; echo will redundantly confirm.
-        emails = emails.map(e => e.id === entry.emailId ? { ...e, isPinned: entry.prevIsPinned } : e);
+        patchEmail(entry.emailId, { isPinned: entry.prevIsPinned });
         fireTogglePinned(entry.emailId, entry.prevIsPinned);
         break;
       case 'toggleFocused':
-        emails = emails.map(e => e.id === entry.emailId ? { ...e, isFocused: entry.prevIsFocused } : e);
+        patchEmail(entry.emailId, { isFocused: entry.prevIsFocused });
         fireToggleFocused(entry.emailId, entry.prevIsFocused);
         break;
-      case 'senderRule': {
-        const accountId = activeAccountId;
-        void entry.done.then((u) => undoSenderChoice(accountId, u)).catch(() => {});
+      case 'senderRule':
+        void entry.done.then((u) => undoSenderChoice(entry.accountId, u)).catch(() => {});
         break;
-      }
     }
   }
 
@@ -1224,6 +1222,7 @@
         const startAccount = accounts.find((a) => a.id === (accountView === 'all' ? lastAccountId : accountView)) ?? accounts[0];
         applyAccountState(startAccount.id, accounts);
         if (lastFolder && (lastFolder === 'outbox' || lastFolder === 'starred' || startAccount.folders.some((f) => f.id === lastFolder))) handleSelectFolder(lastFolder);
+        if (accounts.length > 1 && accountView === 'all') handleSelectFolder(UNIFIED);
         contactLists = await allContactLists();
         try { hiddenBooks = JSON.parse((await loadSetting('contacts.hiddenBooks')) ?? '{}'); } catch { hiddenBooks = {}; }
         startupStatus = 'ready';
@@ -1454,6 +1453,7 @@
   function chooseAccountView(value: string) {
     accountView = value;
     if (value !== 'all') void handleSelectAccount(value);
+    if (value !== 'all' && unified) handleSelectFolder('inbox');
   }
 
   /** A folder action in another account's pane first puts that account on screen. */
@@ -1640,10 +1640,11 @@
   async function handleOutboxEdit(o: OutboxEntry) {
     try { await deleteOutboxMessage(o.id, true); } catch (e) { showToast(String(e)); return; }
     await refreshOutbox();
-    const original = o.replyToEmailId ? emails.find((e) => e.id === o.replyToEmailId) ?? null : null;
+    const original = o.replyToEmailId ? mailPool.find((e) => e.id === o.replyToEmailId) ?? null : null;
     const draftId = createDraftEmail();
     composeAutoFocus = true;
     activeDraftId = draftId;
+    composeFrom = activeAccountId;
     composeMode = original ? 'reply' : 'new';
     composeReplyTo = original;
     composeDraft = {
@@ -1669,11 +1670,6 @@
   let selectedEmailId = $state<string>('');
   let checkedEmailIds = $state<Set<string>>(new Set());
   let multiSelectCount = $derived(checkedEmailIds.size);
-  // True if at least one checked email is unread. Drives CommandBar's
-  // Read/Unread toggle: any unread → show "Mark as read"; all read → show "Mark as unread".
-  let multiSelectHasUnread = $derived(
-    emails.some((e) => checkedEmailIds.has(e.id) && !e.isRead)
-  );
 
   // Checked drives active:
   //   exactly 1 checked → that mail is active (shown in ReadingPane)
@@ -1836,13 +1832,7 @@
         emails = [...acct.emails];
         calendarCategories = allCategories();
         activeFolder = prevFolder;
-        // Keep selected email if it still exists, else pick first in folder
-        const folderMails = acct.emails.filter((e) => e.folder === prevFolder);
-        if (folderMails.some((e) => e.id === prevSelectedId)) {
-          selectedEmailId = prevSelectedId;
-        } else {
-          selectedEmailId = folderMails[0]?.id ?? '';
-        }
+        restoreSelection(prevSelectedId);
       } else if (refreshed.length > 0) {
         applyAccountState(refreshed[0].id, refreshed);
       }
@@ -1862,8 +1852,7 @@
     if (!acct) return;
     accounts = refreshed;
     emails = [...acct.emails];
-    const folderMails = acct.emails.filter((e) => inFolder(e, activeFolder));
-    if (!folderMails.some((e) => e.id === selectedEmailId)) selectedEmailId = folderMails[0]?.id ?? '';
+    restoreSelection(selectedEmailId);
   }
 
   /** An Inbox sync asked for by IMAP IDLE; waits for a running sync rather than being dropped. */
@@ -1897,10 +1886,7 @@
         emails = [...acct.emails];
         calendarCategories = allCategories();
         activeFolder = prevFolder;
-        const folderMails = acct.emails.filter((e) => e.folder === prevFolder);
-        selectedEmailId = folderMails.some((e) => e.id === prevSelectedId)
-          ? prevSelectedId
-          : folderMails[0]?.id ?? '';
+        restoreSelection(prevSelectedId);
       }
     } catch (e) {
       console.error('Post-send sync failed:', e);
@@ -1976,12 +1962,7 @@
         emails = [...acct.emails];
         calendarCategories = allCategories();
         activeFolder = prevFolder;
-        const folderMails = acct.emails.filter((e) => e.folder === prevFolder);
-        if (folderMails.some((e) => e.id === prevSelectedId)) {
-          selectedEmailId = prevSelectedId;
-        } else {
-          selectedEmailId = folderMails[0]?.id ?? '';
-        }
+        restoreSelection(prevSelectedId);
       } else if (refreshed.length > 0) {
         applyAccountState(refreshed[0].id, refreshed);
       }
@@ -2030,10 +2011,7 @@
         emails = [...acct.emails];
         calendarCategories = allCategories();
         activeFolder = prevFolder;
-        const folderMails = acct.emails.filter((e) => e.folder === prevFolder);
-        selectedEmailId = folderMails.some((e) => e.id === prevSelectedId)
-          ? prevSelectedId
-          : folderMails[0]?.id ?? '';
+        restoreSelection(prevSelectedId);
       }
     } catch (e) {
       errors.push(`Reload failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -2080,8 +2058,77 @@
   // visible even if you've muted yourself — the filter only applies to the
   // sender on received mail).
   const mailSince = $derived(sinceDate(shownSince.mail));
-  let folderEmails = $derived(activeFolder === 'outbox' ? outboxEmails : emails.filter((e) =>
-    inFolder(e, activeFolder) &&
+  // ── Combined inbox: every account's Inbox in one list ──
+  const UNIFIED = 'unified';
+  let unified = $derived(activeFolder === UNIFIED);
+  /** The folder whose messages are listed: Inbox in the combined inbox. */
+  let listedFolder = $derived(unified ? 'inbox' : activeFolder);
+  /** Each account's mail, the live list standing for the account on screen. */
+  const mailOf = (a: Account) => (a.id === activeAccountId ? emails : a.emails);
+  /** In the combined inbox every account's mail and the account owning each message; a login shared by two accounts counts once. */
+  let pool = $derived.by(() => {
+    const owner = new Map<string, string>();
+    if (!unified) return { list: emails, owner };
+    const list: Email[] = [];
+    for (const a of accounts) {
+      for (const e of mailOf(a)) {
+        if (owner.has(e.id)) continue;
+        owner.set(e.id, a.id);
+        list.push(e);
+      }
+    }
+    return { list, owner };
+  });
+  let mailPool = $derived(pool.list);
+  // True if at least one checked email is unread. Drives CommandBar's
+  // Read/Unread toggle: any unread → show "Mark as read"; all read → show "Mark as unread".
+  let multiSelectHasUnread = $derived(
+    mailPool.some((e) => checkedEmailIds.has(e.id) && !e.isRead)
+  );
+  const ownerOf = (emailId: string) => pool.owner.get(emailId) ?? activeAccountId;
+  /** Messages grouped by the account owning each. */
+  function byOwner(list: Email[]): [string, Email[]][] {
+    const groups = new Map<string, Email[]>();
+    for (const e of list) {
+      const o = ownerOf(e.id);
+      groups.set(o, [...(groups.get(o) ?? []), e]);
+    }
+    return [...groups];
+  }
+  let unifiedUnread = $derived.by(() => {
+    const ids = new Set<string>();
+    for (const a of accounts) for (const e of mailOf(a)) if (e.folder === 'inbox' && !e.isRead) ids.add(e.id);
+    return ids.size;
+  });
+  const accountMark = (e: Email) => {
+    const a = accounts.find((x) => x.id === ownerOf(e.id));
+    return a && { name: accountName(a), colour: a.color };
+  };
+
+  /** Show another account's mail as the working list without leaving the view. */
+  function showAccount(id: string) {
+    if (id === activeAccountId) return;
+    const current = emails;
+    accounts = accounts.map((a) => (a.id === activeAccountId ? { ...a, emails: current } : a));
+    activeAccountId = id;
+    emails = [...(accounts.find((a) => a.id === id)?.emails ?? [])];
+  }
+
+  // In the combined inbox the account on screen follows the selected message, so reading and answering
+  // act for the account that received it. An open composer keeps its account.
+  $effect(() => {
+    const id = selectedEmailId;
+    if (!unified || !id || composeMode) return;
+    untrack(() => showAccount(ownerOf(id)));
+  });
+
+  /** After a reload the selected message stays selected while it is still listed, else the first listed one. */
+  function restoreSelection(prevId: string) {
+    selectedEmailId = folderEmails.some((e) => e.id === prevId) ? prevId : folderEmails[0]?.id ?? '';
+  }
+
+  let folderEmails = $derived(activeFolder === 'outbox' ? outboxEmails : mailPool.filter((e) =>
+    inFolder(e, listedFolder) &&
     !(mailSince && e.date < mailSince) &&
     !e.isSending &&
     !(e.folder !== 'sent' && e.folder !== 'drafts' && mutedAddresses.has(e.from.email.toLowerCase()))
@@ -2094,7 +2141,7 @@
       : folderEmails.filter((e) => emailMatchesQuery(e, parsedSearchClauses))
   );
 
-  let selectedEmail = $derived(emails.find((e) => e.id === selectedEmailId) ?? outboxEmails.find((e) => e.id === selectedEmailId) ?? null);
+  let selectedEmail = $derived(mailPool.find((e) => e.id === selectedEmailId) ?? outboxEmails.find((e) => e.id === selectedEmailId) ?? null);
   let selectedOutbox = $derived(selectedEmailId.startsWith('outbox:') ? outboxEntries.find((o) => `outbox:${o.id}` === selectedEmailId) ?? null : null);
 
   // The body loads for whatever is selected, however it came to be selected
@@ -2115,13 +2162,13 @@
     const email = selectedEmail;
     if (!email || email.body || email.folder === 'drafts') return;
     if (!activeAccountId || fetchingBodyId === email.id) return;
-    const accountId = activeAccountId;
+    const accountId = ownerOf(email.id);
     const id = email.id;
     const timer = setTimeout(() => {
       // Re-check on the live state: the selection may have moved on, or the
       // body may have arrived by another route (a scroll window, the
       // downloader) while waiting.
-      const current = emails.find((e) => e.id === id);
+      const current = mailPool.find((e) => e.id === id);
       if (selectedEmailId !== id || !current || current.body || fetchingBodyId === id) return;
       fetchingBodyId = id;
       bodyFetchFailedId = null;
@@ -2185,7 +2232,7 @@
     // A conversation shown as a chat is read card by card, so opening it marks nothing.
     if (!email.isRead && !readingPaneRef?.opensAsChat(email, threadedList ? conversationOf(email) : [], threadKeys.get(email.id) ?? '')) {
       patchEmail(email.id, { isRead: true });
-      fireMarkRead(activeAccountId, email.id, true);
+      fireMarkRead(ownerOf(email.id), email.id, true);
     }
 
     // The body fetch follows the selection itself — see the effect on
@@ -2228,7 +2275,7 @@
   function handleConversationBody(email: Email) {
     if (!activeAccountId || conversationBodyFetches.has(email.id) || fetchingBodyId === email.id) return;
     conversationBodyFetches.add(email.id);
-    void fireFetchEmailBody(activeAccountId, email.id).then((accepted) => {
+    void fireFetchEmailBody(ownerOf(email.id), email.id).then((accepted) => {
       if (!accepted) conversationBodyFetches.delete(email.id);
     });
   }
@@ -2276,7 +2323,7 @@
     };
     pendingQuickReplies = [...pendingQuickReplies, pending];
     // Answering a message reads it and everything before it in the conversation, in the listed folder.
-    handleMarkThreadRead(conversationOf(target).filter((m) => m.folder === activeFolder && m.date <= target.date));
+    handleMarkThreadRead(conversationOf(target).filter((m) => m.folder === listedFolder && m.date <= target.date));
     if (delay > 0) {
       void startDelayedSend(accountId, outbound, delay, {
         draft, mode: options.all ? 'replyAll' : 'reply', replyTo: target, quick: { pendingId: pending.id, text, options },
@@ -2310,6 +2357,7 @@
   /** Continue a quick reply in the full composer, the typed text kept. */
   function handleFullReply(target: Email, text: string, options: QuickReplyOptions) {
     activeDraftId = createDraftEmail();
+    composeFrom = options.accountId || activeAccountId;
     composeAutoFocus = true;
     composeMode = options.all ? 'replyAll' : 'reply';
     composeReplyTo = target;
@@ -2324,7 +2372,7 @@
   function handlePreviewMissing(email: Email) {
     if (!activeAccountId || previewFetchesInFlight.has(email.id)) return;
     previewFetchesInFlight.add(email.id);
-    fireFetchPreviewsAround(activeAccountId, email.id, 20, 10);
+    fireFetchPreviewsAround(ownerOf(email.id), email.id, 20, 10);
     // The echo arrives via mail:email-previews-fetched (applyPreviewsEcho).
     // We optimistically clear the in-flight marker after a short window so a
     // failed fetch (no event) doesn't prevent a retry on the next scroll-in.
@@ -2526,6 +2574,7 @@
     if (!accounts.some((a) => a.id === ev.accountId)) return;
     accounts = accounts.filter((a) => a.id !== ev.accountId);
     if (accountView === ev.accountId) accountView = 'all';
+    if (unified && accounts.length < 2) handleSelectFolder('inbox');
     if (activeAccountId === ev.accountId) {
       const fallback = accounts[0];
       if (fallback) {
@@ -2700,7 +2749,7 @@
 
   // Conversations span folders, Archive included; Trash, Junk and drafts never join one, and an
   // ignored sender's mail stays out as it does from the folder list.
-  let threadPool = $derived(emails.filter((e) =>
+  let threadPool = $derived(mailPool.filter((e) =>
     e.folder !== 'deleted' && e.folder !== 'drafts' && e.folder !== 'junk' && !e.isSending &&
     !(e.folder !== 'sent' && mutedAddresses.has(e.from.email.toLowerCase()))
   ));
@@ -2741,7 +2790,7 @@
     for (const target of targets) {
       const whole = threadRowIds.has(target.id);
       for (const m of whole ? conversationOf(target) : [target]) {
-        if (whole && m.folder !== activeFolder) continue;
+        if (whole && m.folder !== listedFolder) continue;
         out.set(m.id, m);
       }
     }
@@ -2992,7 +3041,7 @@
   function handleSelectFolder(folderId: string) {
     activeFolder = folderId;
     checkedEmailIds = new Set();
-    const fe = emails.filter((e) => inFolder(e, folderId));
+    const fe = folderEmails;
 
     // When switching folders, close any open compose (draft stays saved in emails array)
     if (composeMode && activeDraftId) {
@@ -3017,7 +3066,7 @@
    */
   function getActionTargets(conversations: 'single' | 'all' | 'removing' = 'all'): Email[] {
     const base = checkedEmailIds.size > 0
-      ? emails.filter((e) => checkedEmailIds.has(e.id))
+      ? mailPool.filter((e) => checkedEmailIds.has(e.id))
       : selectedEmail ? [selectedEmail] : [];
     return conversations === 'single' ? base : expandThreads(base, conversations === 'removing');
   }
@@ -3085,11 +3134,12 @@
 
   /** Read state to the server in one batched call; a refusal puts the old state back. */
   function sendReadState(targets: Email[], read: boolean) {
-    const accountId = activeAccountId;
-    setReadMany(accountId, targets.map((e) => e.id), read).catch((err) => {
-      targets.forEach((e) => patchEmail(e.id, { isRead: e.isRead }));
-      syncErrors = [t('messageList.changeFailed', { error: String(err) })];
-    });
+    for (const [accountId, list] of byOwner(targets)) {
+      setReadMany(accountId, list.map((e) => e.id), read).catch((err) => {
+        list.forEach((e) => patchEmail(e.id, { isRead: e.isRead }));
+        syncErrors = [t('messageList.changeFailed', { error: String(err) })];
+      });
+    }
   }
 
   /** The row to select once `gone` leave the list: the next one after them, else the one before. */
@@ -3107,69 +3157,106 @@
 
   function deleteMany(targets: Email[], forever = false) {
     // Mail already in Deleted, or on an account without a Deleted folder, only ever goes for good, and that is asked first.
-    const hasTrash = !activeAccount?.folders.length || activeAccount.folders.some((f) => f.id === 'deleted');
-    if (forever || !hasTrash || targets.some((e) => e.folder === 'deleted')) {
+    const hasTrash = (e: Email) => {
+      const a = accounts.find((x) => x.id === ownerOf(e.id));
+      return !a?.folders.length || a.folders.some((f) => f.id === 'deleted');
+    };
+    if (forever || targets.some((e) => !hasTrash(e) || e.folder === 'deleted')) {
       folderModal = { kind: 'deleteForever', ids: targets.map((e) => e.id) };
       return;
     }
-    const accountId = activeAccountId;
+    const groups = byOwner(targets);
     selectAfter(targets);
     targets.forEach((e) => applyOptimisticDelete(e));
     const entries: MailSingleUndo[] = targets.map((e) => ({
       view: 'mail', action: 'delete', email: { ...e }, prevFolder: e.folder, due: dueOf(e),
     }));
-    lastMailOp = deleteEmails(accountId, targets.map((e) => e.id), false, false).then(() => forgetReminders(targets.map(reminderKey))).catch((err) => {
-      targets.forEach((e) => patchEmail(e.id, { folder: e.folder }));
-      const error = String(err).includes('needs confirmation') ? t('messageList.confirmationNeeded') : String(err);
-      syncErrors = [t('messageList.changeFailed', { error })];
-    });
+    lastMailOp = Promise.all(groups.map(([accountId, list]) =>
+      deleteEmails(accountId, list.map((e) => e.id), false, false).then(() => forgetReminders(list.map(reminderKey))).catch((err) => {
+        list.forEach((e) => patchEmail(e.id, { folder: e.folder }));
+        const error = String(err).includes('needs confirmation') ? t('messageList.confirmationNeeded') : String(err);
+        syncErrors = [t('messageList.changeFailed', { error })];
+      })));
     pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, t('toast.deleted', { count: targets.length }));
     clearBatchSelection();
   }
 
   /** Delete for good, after the confirmation. A refusal puts the messages back. */
   async function commitDeleteForever(ids: string[]) {
-    const accountId = activeAccountId;
-    const gone = emails.filter((e) => ids.includes(e.id));
+    const gone = mailPool.filter((e) => ids.includes(e.id));
+    const groups = byOwner(gone);
     undoMail = null; dismissToast();
     selectAfter(gone);
-    emails = emails.filter((e) => !ids.includes(e.id));
+    dropEmails(new Set(ids));
     clearBatchSelection();
-    try {
-      await deleteEmails(accountId, ids, true, true);
-      forgetReminders(gone.map(reminderKey));
-    } catch (err) {
-      emails = [...emails, ...gone];
-      syncErrors = [t('messageList.changeFailed', { error: String(err) })];
+    for (const [accountId, list] of groups) {
+      try {
+        await deleteEmails(accountId, list.map((e) => e.id), true, true);
+        forgetReminders(list.map(reminderKey));
+      } catch (err) {
+        void reloadFromDb();
+        syncErrors = [t('messageList.changeFailed', { error: String(err) })];
+      }
     }
   }
 
+  /** Take messages out of every list holding them. */
+  function dropEmails(ids: Set<string>) {
+    emails = emails.filter((e) => !ids.has(e.id));
+    accounts = accounts.map((a) => (a.id !== activeAccountId && a.emails.some((e) => ids.has(e.id)) ? { ...a, emails: a.emails.filter((e) => !ids.has(e.id)) } : a));
+  }
+
   /** Move messages at once in the list with one batched server call; a refusal puts them back and says why. */
-  function moveMany(targets: Email[], targetFolder: string, action: 'move' | 'archive' | 'junk', toastKey: 'moved' | 'archived' | 'movedToJunk' | 'movedToInbox', extra: MailSingleUndo[] = []) {
+  function moveMany(targets: Email[], targetFolder: string, action: 'move' | 'archive' | 'junk', toastKey: 'moved' | 'archived' | 'movedToJunk' | 'movedToInbox', extra: MailSingleUndo[] = [], targetAccount = '') {
     if (!activeAccountId || targets.length === 0) return;
-    const accountId = activeAccountId;
+    // A folder of another account: each message's account is its source.
+    const across = targetAccount ? targets.filter((e) => ownerOf(e.id) !== targetAccount) : [];
+    if (across.length > 0) {
+      moveAcross(across, targetAccount, targetFolder);
+      targets = targets.filter((e) => !across.includes(e));
+      if (targets.length === 0) return;
+    }
     const entries: MailSingleUndo[] = targets.map((e): MailSingleUndo => ({ view: 'mail', action, emailId: e.id, prevFolder: e.folder }));
     entries.push(...extra);
     selectAfter(targets);
     targets.forEach((e) => patchEmail(e.id, { folder: targetFolder }));
-    lastMailOp = moveEmails(accountId, targets.map((e) => e.id), targetFolder).catch((err) => {
-      targets.forEach((e) => patchEmail(e.id, { folder: e.folder }));
-      syncErrors = [t('messageList.changeFailed', { error: String(err) })];
-    });
+    lastMailOp = Promise.all(byOwner(targets).map(([accountId, list]) =>
+      moveEmails(accountId, list.map((e) => e.id), targetFolder).catch((err) => {
+        list.forEach((e) => patchEmail(e.id, { folder: e.folder }));
+        syncErrors = [t('messageList.changeFailed', { error: String(err) })];
+      })));
     pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, targets.length === 1 ? t(`toast.${toastKey}`) : t(`toast.${toastKey}Many`, { count: targets.length }));
+    clearBatchSelection();
+  }
+
+  /** Move to a folder of another account: stored there first, removed from the source once stored. The
+   *  messages leave the list at once; the copies show when the target account has synced that folder. */
+  function moveAcross(targets: Email[], targetAccount: string, targetFolder: string) {
+    const groups = byOwner(targets);
+    undoMail = null;
+    selectAfter(targets);
+    dropEmails(new Set(targets.map((e) => e.id)));
+    const target = accounts.find((a) => a.id === targetAccount);
+    lastMailOp = Promise.all(groups.map(([accountId, list]) => moveEmailsToAccount(accountId, list.map((e) => e.id), targetAccount, targetFolder)))
+      .then(() => handleSyncAccount(targetAccount, targetFolder))
+      .catch((err) => {
+        void reloadFromDb();
+        syncErrors = [t('messageList.changeFailed', { error: String(err) })];
+      });
+    showToast(t('toast.movedToAccount', { count: targets.length, account: target ? accountName(target) : '' }));
     clearBatchSelection();
   }
 
   // ── Dragging messages onto a folder ──
   let dragIds: string[] = [];
   function handleDragMessages(ids: string[]): number {
-    dragIds = expandThreads(emails.filter((e) => ids.includes(e.id))).map((e) => e.id);
+    dragIds = expandThreads(mailPool.filter((e) => ids.includes(e.id))).map((e) => e.id);
     return dragIds.length;
   }
-  function handleDropMessages(folderId: string) {
-    const targets = emails.filter((e) => dragIds.includes(e.id) && e.folder !== folderId);
+  function handleDropMessages(folderId: string, accountId: string) {
+    const targets = mailPool.filter((e) => dragIds.includes(e.id) && (e.folder !== folderId || ownerOf(e.id) !== accountId));
     dragIds = [];
-    moveMany(targets, folderId, 'move', 'moved');
+    moveMany(targets, folderId, 'move', 'moved', [], accountId);
   }
 
   /** Optimistically mirror the backend's up-front local change so the list
@@ -3178,11 +3265,8 @@
    * it. applyFolderEcho / applyRemovedEcho reconcile when the echo arrives —
    * including the backend's folder rollback if the IMAP move fails. */
   function applyOptimisticDelete(email: Email) {
-    if (email.folder === 'deleted') {
-      emails = emails.filter((e) => e.id !== email.id);
-    } else {
-      emails = emails.map((e) => (e.id === email.id ? { ...e, folder: 'deleted' } : e));
-    }
+    if (email.folder === 'deleted') dropEmails(new Set([email.id]));
+    else patchEmail(email.id, { folder: 'deleted' });
   }
 
   function handleDeleteEmail(email: Email, wholeConversation = true) {
@@ -3204,8 +3288,9 @@
 
   let rowMenu = $state<{ x: number; y: number; open: boolean } | null>(null);
   function openMessageWindow(email: Email) {
-    const hasTrash = !activeAccount?.folders.length || activeAccount.folders.some((f) => f.id === 'deleted');
-    openMailWindow({ kind: 'message', accountId: activeAccountId, email, signature: activeAccount?.signature ?? '', ownAddresses: loginAddresses, hasTrash });
+    const acct = accounts.find((a) => a.id === ownerOf(email.id)) ?? activeAccount;
+    const hasTrash = !acct?.folders.length || acct.folders.some((f) => f.id === 'deleted');
+    openMailWindow({ kind: 'message', accountId: acct?.id ?? activeAccountId, email, signature: acct?.signature ?? '', ownAddresses: loginAddresses, hasTrash });
   }
 
   function handleRowContextMenu(email: Email, ev: MouseEvent) {
@@ -3239,13 +3324,20 @@
     movePickerReturn = null;
   }
 
-  function handleMoveEmail(targetFolder: string) {
+  function handleMoveEmail(targetFolder: string, targetAccount = '') {
     rowMenu = null;
     if (!activeAccountId) return;
-    recentMoveFolders = rememberFolder(recentMoveFolders, targetFolder);
-    fireSetSetting(recentFoldersKey, JSON.stringify(recentMoveFolders));
-    moveMany(getActionTargets().filter((e) => e.folder !== targetFolder), targetFolder, 'move', 'moved');
+    if (!targetAccount) {
+      recentMoveFolders = rememberFolder(recentMoveFolders, targetFolder);
+      fireSetSetting(recentFoldersKey, JSON.stringify(recentMoveFolders));
+    }
+    const account = targetAccount || activeAccountId;
+    moveMany(getActionTargets().filter((e) => e.folder !== targetFolder || ownerOf(e.id) !== account), targetFolder, 'move', 'moved', [], account);
   }
+  /** The other accounts' folders, offered in the move menus. */
+  let moveAccounts = $derived(accounts.length > 1
+    ? accounts.filter((a) => a.id !== activeAccountId).map((a) => ({ id: a.id, name: accountLabel(a), folders: foldersOf(a) }))
+    : []);
 
   function handleArchiveSelectedEmail() {
     if (!activeAccountId) return;
@@ -3323,7 +3415,8 @@
    * front and emits mail:email-flag-changed — carrying the rolled-back value
    * on IMAP failure — which applyFlagEcho reconciles (idempotent set). */
   function patchEmail(emailId: string, patch: Partial<Email>) {
-    emails = emails.map((e) => (e.id === emailId ? { ...e, ...patch } : e));
+    if (unified && ownerOf(emailId) !== activeAccountId) patchEmailEverywhere(emailId, (e) => ({ ...e, ...patch }));
+    else emails = emails.map((e) => (e.id === emailId ? { ...e, ...patch } : e));
   }
 
   function handleToggleStar(email: Email) {
@@ -3333,19 +3426,19 @@
     if (conversation.length > 1) {
       const newVal = !conversation.some((e) => e.isStarred);
       const entries: MailSingleUndo[] = conversation.map((e) => ({ view: 'mail', action: 'toggleStar', emailId: e.id, prevIsStarred: e.isStarred }));
-      conversation.forEach((e) => { patchEmail(e.id, { isStarred: newVal }); fireToggleStar(activeAccountId, e.id, newVal); });
+      conversation.forEach((e) => { patchEmail(e.id, { isStarred: newVal }); fireToggleStar(ownerOf(e.id), e.id, newVal); });
       pushUndo({ view: 'mail', action: 'batch', entries }, t(newVal ? 'toast.starredMany' : 'toast.unstarredMany', { count: entries.length }));
       return;
     }
     pushUndo({ view: 'mail', action: 'toggleStar', emailId: email.id, prevIsStarred: email.isStarred }, t(email.isStarred ? 'toast.unstarred' : 'toast.starred'));
     const newVal = !email.isStarred;
     patchEmail(email.id, { isStarred: newVal });
-    fireToggleStar(activeAccountId, email.id, newVal);
+    fireToggleStar(ownerOf(email.id), email.id, newVal);
   }
 
   // ── Star reminders ──
   let starMenu = $state<{ emailId: string; x: number; y: number } | null>(null);
-  let starMenuEmail = $derived(starMenu ? emails.find((e) => e.id === starMenu!.emailId) ?? null : null);
+  let starMenuEmail = $derived(starMenu ? mailPool.find((e) => e.id === starMenu!.emailId) ?? null : null);
 
   /** The reminder menu, under the control clicked or at the pointer for a right-click. */
   function openStarMenu(email: Email, ev: MouseEvent) {
@@ -3362,7 +3455,7 @@
     if (!email.isStarred) {
       pushUndo({ view: 'mail', action: 'toggleStar', emailId: email.id, prevIsStarred: false }, t('toast.starred'));
       patchEmail(email.id, { isStarred: true });
-      fireToggleStar(activeAccountId, email.id, true);
+      fireToggleStar(ownerOf(email.id), email.id, true);
     }
     setReminder(reminderKey(email), at);
   }
@@ -3382,13 +3475,13 @@
   /** Insert: star or unstar the checked messages, else the selected one. */
   function toggleStarSelection() {
     if (checkedEmailIds.size === 0) { if (selectedEmail) handleToggleStar(selectedEmail); return; }
-    const targets = emails.filter((e) => checkedEmailIds.has(e.id));
+    const targets = mailPool.filter((e) => checkedEmailIds.has(e.id));
     const newVal = !targets.every((e) => e.isStarred);
     const changed = targets.filter((e) => e.isStarred !== newVal);
     if (changed.length === 0) return;
     if (!newVal) changed.forEach((e) => { if (dueOf(e)) setReminder(reminderKey(e), null); });
     const entries: MailSingleUndo[] = changed.map((e) => ({ view: 'mail', action: 'toggleStar', emailId: e.id, prevIsStarred: e.isStarred }));
-    changed.forEach((e) => { patchEmail(e.id, { isStarred: newVal }); fireToggleStar(activeAccountId, e.id, newVal); });
+    changed.forEach((e) => { patchEmail(e.id, { isStarred: newVal }); fireToggleStar(ownerOf(e.id), e.id, newVal); });
     pushUndo({ view: 'mail', action: 'batch', entries }, t(newVal ? 'toast.starredMany' : 'toast.unstarredMany', { count: entries.length }));
   }
 
@@ -3417,9 +3510,7 @@
     const entries: MailSingleUndo[] = members.map((e) => ({ view: 'mail', action: 'togglePin', emailId: e.id, prevIsPinned: e.isPinned }));
     pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, t(newVal ? 'toast.pinned' : 'toast.unpinned'));
     // Local-only: optimistic update is appropriate; the echo will redundantly confirm.
-    const ids = new Set(members.map((e) => e.id));
-    emails = emails.map((e) => (ids.has(e.id) ? { ...e, isPinned: newVal } : e));
-    members.forEach((e) => fireTogglePinned(e.id, newVal));
+    members.forEach((e) => { patchEmail(e.id, { isPinned: newVal }); fireTogglePinned(e.id, newVal); });
   }
 
   function handleToggleFocused(email: Email) {
@@ -3434,10 +3525,12 @@
 
   /** An undo entry for the sender rule a choice writes; the rule is written now. */
   function senderRuleEntry(list: Email[], choice: 'priority' | 'regular' | 'junk' | 'not_junk'): MailSingleUndo[] {
-    const senders = otherSenders(list);
-    if (!activeAccountId || senders.length === 0) return [];
-    const done = recordSenderChoice(activeAccountId, senders, choice).catch(() => [] as SenderChoiceUndo);
-    return [{ view: 'mail', action: 'senderRule', done }];
+    return byOwner(list).flatMap(([accountId, own]): MailSingleUndo[] => {
+      const senders = otherSenders(own);
+      if (senders.length === 0) return [];
+      const done = recordSenderChoice(accountId, senders, choice).catch(() => [] as SenderChoiceUndo);
+      return [{ view: 'mail', action: 'senderRule', accountId, done }];
+    });
   }
 
   /** Move messages to Priority or Regular by hand, and remember the choice for their senders. */
@@ -3446,9 +3539,7 @@
     const entries: MailSingleUndo[] = members.map((e) => ({ view: 'mail', action: 'toggleFocused', emailId: e.id, prevIsFocused: e.isFocused ?? true }));
     entries.push(...senderRuleEntry(members, value ? 'priority' : 'regular'));
     pushUndo(entries.length === 1 ? entries[0] : { view: 'mail', action: 'batch', entries }, t('toast.focusToggled'));
-    const ids = new Set(members.map((e) => e.id));
-    emails = emails.map((e) => (ids.has(e.id) ? { ...e, isFocused: value, focusSource: 'manual' } : e));
-    members.forEach((e) => fireToggleFocused(e.id, value));
+    members.forEach((e) => { patchEmail(e.id, { isFocused: value, focusSource: 'manual' }); fireToggleFocused(e.id, value); });
   }
 
   /** The whole text of HTML, whitespace collapsed. Parsed into an inert
@@ -3530,6 +3621,7 @@
     if (activeDraftId && activeDraftId !== email.id) flushPersistDraft();
     composeAutoFocus = focus;
     activeDraftId = email.id;
+    composeFrom = activeAccountId;
     composeMode = 'new';
     composeReplyTo = null;
     const d = email.draftData ?? buildDraftFromEmail(email);
@@ -3830,7 +3922,13 @@
     focusedPane = 'compose';
   }
 
+  /** The account the open composer sends from. */
+  let composeFrom = $state('');
+
   function handleCompose(mode: ComposeMode) {
+    // New mail from the combined inbox starts from the first account.
+    if (mode === 'new' && unified && accounts[0]) showAccount(accounts[0].id);
+    composeFrom = activeAccountId;
     // If already composing, the current draft is already saved in emails array via handleDraftChange
     // Just create a new draft
     const draftId = createDraftEmail();
@@ -3891,6 +3989,7 @@
     const mode = composeMode;
     const replyTo = composeReplyTo;
     const accountId = activeAccountId;
+    const from = composeFrom || accountId;
 
     // The first send asks once whether to hold messages back for a moment.
     if (sendDelay.seconds === null) setSendDelay(await askSendDelay());
@@ -3915,15 +4014,14 @@
     focusedPane = 'messages';
 
     // Select the next visible email in the current folder
-    const fe = emails.filter((e) => e.folder === activeFolder && !e.isSending);
-    selectedEmailId = fe[0]?.id ?? '';
+    selectedEmailId = folderEmails[0]?.id ?? '';
 
     // Fire the send — backend queues to outbox, spawns SMTP + IMAP APPEND,
     // emits `mail:sent` on success and `mail:send-failed` on SMTP rejection.
     // The compose-side cleanup happens immediately; the post-send sync is
     // triggered by the mail:sent listener wired in onMount.
-    if (delay > 0) void startDelayedSend(accountId, outbound, delay, restore);
-    else fireSendEmail(accountId, outbound);
+    if (delay > 0) void startDelayedSend(from, outbound, delay, restore);
+    else fireSendEmail(from, outbound);
 
     // The \Answered flag is no longer set optimistically here: the backend sets
     // it only once SMTP accepts (replyToEmailId on the outbound), then emits a
@@ -3969,11 +4067,10 @@
     focusedPane = 'messages';
 
     // Restore selection to the original email, or fall back to first in folder
-    if (previousEmailId && emails.some((e) => e.id === previousEmailId)) {
+    if (previousEmailId && mailPool.some((e) => e.id === previousEmailId)) {
       selectedEmailId = previousEmailId;
     } else {
-      const fe = emails.filter((e) => e.folder === activeFolder);
-      selectedEmailId = fe[0]?.id ?? '';
+      selectedEmailId = folderEmails[0]?.id ?? '';
     }
   }
 
@@ -4604,7 +4701,7 @@
       <CommandBar
         activeView={activeNav}
         email={selectedEmail}
-        currentFolder={activeFolder}
+        currentFolder={listedFolder}
         folders={activeFolders}
         onCompose={handleCompose}
         onMarkRead={handleMarkSelectedRead}
@@ -4613,6 +4710,7 @@
         onArchive={handleArchiveSelectedEmail}
         onJunk={handleJunkSelectedEmail}
         onMove={handleMoveEmail}
+        {moveAccounts}
         onPrint={handlePrint}
         {showAllHeaders}
         onToggleHeaders={() => (showAllHeaders = !showAllHeaders)}
@@ -4678,7 +4776,7 @@
           {#if rowMenu.open}
             {@const top = Math.max(8, Math.min(rowMenu.y, window.innerHeight - 420))}
             <div class="row-submenu" style="top: {top}px; max-height: calc(100vh - {top + 8}px); {rowMenu.x + 448 > window.innerWidth ? `right: ${window.innerWidth - rowMenu.x}px` : `left: ${rowMenu.x + 244}px`};">
-              <MoveMenu folders={activeFolders} currentFolder={activeFolder} recent={recentMoveFolders} onMove={handleMoveEmail} />
+              <MoveMenu folders={activeFolders} currentFolder={listedFolder} recent={recentMoveFolders} others={moveAccounts} onMove={handleMoveEmail} />
             </div>
           {/if}
         </div>
@@ -4695,7 +4793,7 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="row-menu-backdrop" onclick={closeMovePicker} oncontextmenu={(e) => { e.preventDefault(); closeMovePicker(); }}></div>
         <div class="row-submenu" role="menu" tabindex="-1" style="left: {movePicker.x}px; top: {movePicker.y}px; max-height: calc(100vh - {movePicker.y + 8}px);">
-          <MoveMenu folders={activeFolders} currentFolder={activeFolder} recent={recentMoveFolders} filterable onMove={(id) => { closeMovePicker(); handleMoveEmail(id); }} onCancel={closeMovePicker} />
+          <MoveMenu folders={activeFolders} currentFolder={listedFolder} recent={recentMoveFolders} others={moveAccounts} filterable onMove={(id, acct) => { closeMovePicker(); handleMoveEmail(id, acct); }} onCancel={closeMovePicker} />
         </div>
       {/if}
 
@@ -4722,6 +4820,15 @@
                       options={[{ value: 'all', label: t('folders.allAccounts') }, ...accounts.map((a) => ({ value: a.id, label: accountLabel(a) }))]} />
                   </div>
                 {/if}
+                {#if accountView === 'all' && accounts.length > 1}
+                  <button class="unified-row" class:selected={unified} onclick={() => handleSelectFolder(UNIFIED)}>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M22 12h-6l-2 3h-4l-2-3H2" /><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+                    </svg>
+                    <span class="unified-name">{t('folders.allInboxes')}</span>
+                    {#if unifiedUnread > 0}<span class="unified-count">{unifiedUnread}</span>{/if}
+                  </button>
+                {/if}
                 {#each sidebarAccounts as acct (acct.id)}
                   {@const current = acct.id === activeAccountId}
                   {#if accountView === 'all' && accounts.length > 1}
@@ -4744,7 +4851,7 @@
                   onRenameFolder={inAccount(acct.id, handleRenameFolder)}
                   onMoveFolder={inAccount(acct.id, handleMoveFolder)}
                   onDeleteFolder={inAccount(acct.id, handleDeleteFolder)}
-                  onDropMessages={handleDropMessages}
+                  onDropMessages={(folder: string) => handleDropMessages(folder, acct.id)}
                   dueCount={current ? dueCount : dueCountOf(acct.emails)}
                   onToggleFolderFavorite={inAccount(acct.id, handleToggleFolderFavorite)}
                   onEmptyFolder={inAccount(acct.id, handleEmptyFolder)}
@@ -4764,8 +4871,9 @@
                 bind:this={messageListRef}
                 emails={filteredEmails}
                 {selectedEmail}
-                currentFolder={activeFolder}
-                folderName={folderTitle(activeFolders, activeFolder)}
+                currentFolder={listedFolder}
+                folderName={unified ? t('folders.allInboxes') : folderTitle(activeFolders, activeFolder)}
+                accountOf={unified ? accountMark : undefined}
                 onSelectEmail={handleSelectEmail}
                 onOpenWindow={openMessageWindow}
                 onOpenDraft={(email) => {
@@ -4818,6 +4926,9 @@
               {aiDraftLoading}
               onAiDraft={handleAiDraft}
               ownAddresses={loginAddresses}
+              fromAccounts={accounts.map((a) => ({ id: a.id, email: a.email }))}
+              fromAccountId={composeFrom}
+              onChangeFrom={(id) => (composeFrom = id)}
             /></div>
             {/key}
           {:else}
@@ -5295,6 +5406,41 @@
 
   .account-view {
     padding: 8px 12px;
+  }
+
+  .unified-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 8px 6px 16px;
+    font-size: 13px;
+    color: var(--text-primary);
+    border-left: 4px solid transparent;
+    text-align: left;
+  }
+
+  .unified-row:hover {
+    background: var(--bg-hover);
+  }
+
+  .unified-row.selected {
+    background: var(--bg-selected);
+    border-left-color: var(--accent-text-active);
+    font-weight: 600;
+  }
+
+  .unified-name {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .unified-count {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent-text-active);
   }
 
   .account-head {

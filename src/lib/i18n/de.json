@@ -71,7 +71,8 @@
     "colourPurple": "Lila",
     "colourPink": "Rosa",
     "outbox": "Postausgang",
-    "starred": "Markiert"
+    "starred": "Markiert",
+    "allInboxes": "Alle Posteingänge"
   },
   "messageList": {
     "priority": "Priorität",
@@ -1028,7 +1029,8 @@
     "contactDeleteFailed": "Löschen von {name} fehlgeschlagen: {error}",
     "contactSaveFailed": "Speichern von {name} fehlgeschlagen: {error}",
     "contactFallback": "Kontakt",
-    "dismiss": "Schließen"
+    "dismiss": "Schließen",
+    "movedToAccount": "{count} nach {account} verschoben"
   },
   "updates": {
     "title": "Aktualisierungen",

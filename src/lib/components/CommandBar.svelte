@@ -15,7 +15,9 @@
     onDelete?: () => void;
     onArchive?: () => void;
     onJunk?: () => void;
-    onMove?: (targetFolder: string) => void;
+    onMove?: (targetFolder: string, targetAccount?: string) => void;
+    /** Other accounts whose folders the move menu offers. */
+    moveAccounts?: { id: string; name: string; folders: Folder[] }[];
     onPrint?: () => void;
     onToggleHeaders?: () => void;
     showAllHeaders?: boolean;
@@ -74,6 +76,7 @@
     multiSelectCount = 0,
     multiSelectHasUnread = false,
     recentFolders = [],
+    moveAccounts = [],
   }: Props = $props();
 
   let isInJunk = $derived(currentFolder === 'junk');
@@ -330,7 +333,7 @@
                   <span>{t('commandBar.move')}</span>
                 </div>
                 <div class="more-subitem">
-                  <MoveMenu {folders} {currentFolder} recent={recentFolders} onMove={(id) => { onMove?.(id); showMoreMenu = false; }} />
+                  <MoveMenu {folders} {currentFolder} recent={recentFolders} others={moveAccounts} onMove={(id, acct) => { onMove?.(id, acct); showMoreMenu = false; }} />
                 </div>
               {:else}
                 <button
@@ -370,7 +373,7 @@
         </button>
         {#if showMoveMenu}
           <div class="move-menu" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
-            <MoveMenu {folders} {currentFolder} recent={recentFolders} onMove={(id) => { onMove?.(id); showMoveMenu = false; }} />
+            <MoveMenu {folders} {currentFolder} recent={recentFolders} others={moveAccounts} onMove={(id, acct) => { onMove?.(id, acct); showMoveMenu = false; }} />
           </div>
         {/if}
       </div>

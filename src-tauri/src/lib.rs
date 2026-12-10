@@ -2922,6 +2922,12 @@ async fn move_emails(state: tauri::State<'_, AppState>, account_id: String, emai
     mail_service::move_emails(&state.db, &account_id, &email_ids, &target_folder).await
 }
 
+/// Move messages to a folder of another account: stored there first, removed here once stored.
+#[tauri::command]
+async fn move_emails_to_account(state: tauri::State<'_, AppState>, account_id: String, email_ids: Vec<String>, target_account_id: String, target_folder: String) -> Result<(), String> {
+    mail_service::move_to_account(&state.db, &account_id, &email_ids, &target_account_id, &target_folder).await
+}
+
 /// Delete many messages: to Deleted, or for good when `permanent` or already in Deleted, which needs `confirmed`.
 /// Their star reminders go with them.
 #[tauri::command]
@@ -8378,6 +8384,7 @@ pub fn run() {
             create_folder,
             relocate_folder,
             move_emails,
+            move_emails_to_account,
             delete_emails,
             set_read_many,
             mark_folder_read,

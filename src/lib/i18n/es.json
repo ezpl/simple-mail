@@ -71,7 +71,8 @@
     "colourPurple": "Morado",
     "colourPink": "Rosa",
     "outbox": "Bandeja de salida",
-    "starred": "Destacados"
+    "starred": "Destacados",
+    "allInboxes": "Todas las bandejas de entrada"
   },
   "messageList": {
     "priority": "Prioridad",
@@ -1028,7 +1029,8 @@
     "contactDeleteFailed": "No se pudo eliminar {name}: {error}",
     "contactSaveFailed": "No se pudo guardar {name}: {error}",
     "contactFallback": "el contacto",
-    "dismiss": "Descartar"
+    "dismiss": "Descartar",
+    "movedToAccount": "{count} movidos a {account}"
   },
   "updates": {
     "title": "Actualizaciones",

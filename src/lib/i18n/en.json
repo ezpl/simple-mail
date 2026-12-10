@@ -71,7 +71,8 @@
     "colourPurple": "Purple",
     "colourPink": "Pink",
     "outbox": "Outbox",
-    "starred": "Starred"
+    "starred": "Starred",
+    "allInboxes": "All inboxes"
   },
   "messageList": {
     "priority": "Priority",
@@ -1028,7 +1029,8 @@
     "contactDeleteFailed": "Deleting {name} failed: {error}",
     "contactSaveFailed": "Saving {name} failed: {error}",
     "contactFallback": "the contact",
-    "dismiss": "Dismiss"
+    "dismiss": "Dismiss",
+    "movedToAccount": "{count} moved to {account}"
   },
   "updates": {
     "title": "Updates",

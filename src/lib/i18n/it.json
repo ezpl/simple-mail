@@ -71,7 +71,8 @@
     "colourPurple": "Viola",
     "colourPink": "Rosa",
     "outbox": "Posta in uscita",
-    "starred": "Speciali"
+    "starred": "Speciali",
+    "allInboxes": "Tutte le caselle in arrivo"
   },
   "messageList": {
     "priority": "Priorità",
@@ -1028,7 +1029,8 @@
     "contactDeleteFailed": "Eliminazione di {name} non riuscita: {error}",
     "contactSaveFailed": "Salvataggio di {name} non riuscito: {error}",
     "contactFallback": "questo contatto",
-    "dismiss": "Chiudi"
+    "dismiss": "Chiudi",
+    "movedToAccount": "{count} spostati in {account}"
   },
   "updates": {
     "title": "Aggiornamenti",

@@ -71,7 +71,8 @@
     "colourPurple": "紫色",
     "colourPink": "粉色",
     "outbox": "寄件匣",
-    "starred": "已加星號"
+    "starred": "已加星號",
+    "allInboxes": "所有收件匣"
   },
   "messageList": {
     "priority": "優先",
@@ -1028,7 +1029,8 @@
     "contactDeleteFailed": "刪除 {name} 失敗：{error}",
     "contactSaveFailed": "儲存 {name} 失敗：{error}",
     "contactFallback": "連絡人",
-    "dismiss": "關閉"
+    "dismiss": "關閉",
+    "movedToAccount": "已將 {count} 封移至 {account}"
   },
   "updates": {
     "title": "更新",
