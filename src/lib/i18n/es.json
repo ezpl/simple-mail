@@ -576,7 +576,10 @@
     "googleNotInBuild": "El inicio de sesión con Google no está disponible en esta versión; use una contraseña de aplicación.",
     "changeAddress": "Cambiar",
     "name": "Nombre",
-    "serverSettings": "Configuración del servidor"
+    "serverSettings": "Configuración del servidor",
+    "font": "Fuente",
+    "fontSystem": "Fuente del sistema",
+    "fontSyne": "Títulos en Syne + texto en Geist"
   },
   "contacts": {
     "toggleMuted": "Alternar contactos silenciados",

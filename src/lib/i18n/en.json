@@ -576,7 +576,10 @@
     "googleNotInBuild": "Sign-in with Google is not available in this build; use an app password.",
     "changeAddress": "Change",
     "name": "Name",
-    "serverSettings": "Server settings"
+    "serverSettings": "Server settings",
+    "font": "Font",
+    "fontSystem": "System font",
+    "fontSyne": "Syne headings + Geist text"
   },
   "contacts": {
     "toggleMuted": "Toggle muted contacts",

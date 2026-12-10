@@ -576,7 +576,10 @@
     "googleNotInBuild": "이 빌드에서는 Google 로그인을 사용할 수 없습니다. 앱 비밀번호를 사용하십시오.",
     "changeAddress": "변경",
     "name": "이름",
-    "serverSettings": "서버 설정"
+    "serverSettings": "서버 설정",
+    "font": "글꼴",
+    "fontSystem": "시스템 글꼴",
+    "fontSyne": "제목 Syne + 본문 Geist"
   },
   "contacts": {
     "toggleMuted": "음소거된 연락처 토글",

@@ -576,7 +576,10 @@
     "googleNotInBuild": "このビルドでは Google でのサインインを利用できません。アプリ パスワードを使用してください。",
     "changeAddress": "変更",
     "name": "名前",
-    "serverSettings": "サーバー設定"
+    "serverSettings": "サーバー設定",
+    "font": "フォント",
+    "fontSystem": "システム フォント",
+    "fontSyne": "見出し Syne + 本文 Geist"
   },
   "contacts": {
     "toggleMuted": "ミュート済み連絡先の表示切替",

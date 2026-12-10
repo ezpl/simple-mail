@@ -576,7 +576,10 @@
     "googleNotInBuild": "La connexion avec Google n’est pas disponible dans cette version ; utiliser un mot de passe d’application.",
     "changeAddress": "Modifier",
     "name": "Nom",
-    "serverSettings": "Paramètres du serveur"
+    "serverSettings": "Paramètres du serveur",
+    "font": "Police",
+    "fontSystem": "Police du système",
+    "fontSyne": "Titres Syne + texte Geist"
   },
   "contacts": {
     "toggleMuted": "Afficher/masquer les contacts en sourdine",

@@ -63,6 +63,7 @@
   import { computerRegional, regionalOverrides, setRegionalOverride, formatLocale, type RegionalOverrides } from '$lib/regional.svelte';
   import type { DiscoveredConfig, ServerConfig } from '$lib/data/dataService';
   import Select from './Select.svelte';
+  import { fonts, setFont, type FontChoice } from '$lib/fonts.svelte';
   import { pictureFromBlob, pictureFile, PICTURE_ACCEPT } from '$lib/picture';
   import { listSyncProfiles, createSyncProfile, addAccountToSyncProfile, setSyncCarrier, forgetSyncProfile, exportSyncProfile, importSyncFile, discoverSyncProfiles, runSettingsSync, type SyncProfile } from '$lib/settingsSync';
   import { save as dialogSave, open as dialogOpen } from '@tauri-apps/plugin-dialog';
@@ -2625,6 +2626,21 @@
                   {/each}
                 </div>
               {/if}
+            </div>
+            <div class="form-row">
+              <span class="form-label">{t('settings.font')}</span>
+              <div class="form-select">
+                <Select
+                  value={fonts.choice}
+                  options={[
+                    { value: 'system', label: t('settings.fontSystem') },
+                    { value: 'geist', label: 'Geist' },
+                    { value: 'syne', label: t('settings.fontSyne') },
+                  ]}
+                  ariaLabel={t('settings.font')}
+                  onchange={(v) => setFont(v as FontChoice)}
+                />
+              </div>
             </div>
           </section>
 

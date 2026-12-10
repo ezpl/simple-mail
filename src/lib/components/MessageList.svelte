@@ -1018,6 +1018,7 @@
 
   /* ── Content ── */
   .sender-name {
+    font-family: var(--font-heading, inherit);
     font-size: 13px;
     font-weight: 400;
     color: var(--text-primary);

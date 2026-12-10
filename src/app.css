@@ -90,7 +90,7 @@
   --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.12);
 
   /* Typography */
-  font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: var(--font-text, "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif);
   font-size: 14px;
   line-height: 1.4;
   color: var(--text-primary);
@@ -111,6 +111,14 @@ body {
   height: 100%;
   overflow: hidden;
   background: var(--bg-primary);
+}
+
+h1, h2, h3, h4 {
+  font-family: var(--font-heading, inherit);
+}
+
+code, pre, kbd, samp {
+  font-family: var(--font-mono, Consolas, Menlo, monospace);
 }
 
 button {

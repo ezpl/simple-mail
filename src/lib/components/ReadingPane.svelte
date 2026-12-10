@@ -17,6 +17,7 @@
   import AttachmentPreview from './AttachmentPreview.svelte';
   import { blockedTypes } from '$lib/blockedTypes.svelte';
   import { ensureReadableTextColors } from '$lib/readableColors';
+  import { fonts, fontFaces, fontStacks } from '$lib/fonts.svelte';
   import { buildMailDocument, hasRemoteContent, isHtmlDocument, unwrapHtmlDocument } from '$lib/emailBody';
   import { escapeHtml, sanitizeMailHtml } from '$lib/sanitizeHtml';
   import { installRenderTraceConsole } from '$lib/renderTrace';
@@ -700,7 +701,8 @@
   /** Build the self-contained document written into the iframe. The assembly
    *  lives in $lib/emailBody, where it stays pure and measurable. */
   function bodySrcdoc(body: string, allowRemote: boolean): string {
-    return buildMailDocument(body, { darkMode, isJunk, allowRemote, ensureReadableTextColors });
+    const font = fonts.choice === 'system' ? undefined : { faces: fontFaces(), ...fontStacks() };
+    return buildMailDocument(body, { darkMode, isJunk, allowRemote, ensureReadableTextColors, font });
   }
 
   // Remote content stays blocked until the reader allows it for this message, its sender or its domain.
@@ -2164,6 +2166,7 @@
   }
 
   .meta-from strong {
+    font-family: var(--font-heading, inherit);
     font-weight: 600;
     color: var(--text-primary);
   }

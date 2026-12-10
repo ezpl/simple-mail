@@ -576,7 +576,10 @@
     "googleNotInBuild": "此版本不支持使用 Google 登录；请使用应用专用密码。",
     "changeAddress": "更改",
     "name": "姓名",
-    "serverSettings": "服务器设置"
+    "serverSettings": "服务器设置",
+    "font": "字体",
+    "fontSystem": "系统字体",
+    "fontSyne": "标题 Syne + 正文 Geist"
   },
   "contacts": {
     "toggleMuted": "切换静音联系人",

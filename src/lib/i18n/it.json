@@ -576,7 +576,10 @@
     "googleNotInBuild": "L’accesso con Google non è disponibile in questa versione; usare una password per le app.",
     "changeAddress": "Modifica",
     "name": "Nome",
-    "serverSettings": "Impostazioni del server"
+    "serverSettings": "Impostazioni del server",
+    "font": "Carattere",
+    "fontSystem": "Carattere di sistema",
+    "fontSyne": "Titoli Syne + testo Geist"
   },
   "contacts": {
     "toggleMuted": "Attiva/disattiva contatti silenziati",

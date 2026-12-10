@@ -576,7 +576,10 @@
     "googleNotInBuild": "Die Anmeldung mit Google ist in dieser Version nicht verfügbar; ein App-Passwort verwenden.",
     "changeAddress": "Ändern",
     "name": "Name",
-    "serverSettings": "Servereinstellungen"
+    "serverSettings": "Servereinstellungen",
+    "font": "Schriftart",
+    "fontSystem": "Systemschrift",
+    "fontSyne": "Syne-Überschriften + Geist-Text"
   },
   "contacts": {
     "toggleMuted": "Stummgeschaltete Kontakte umschalten",

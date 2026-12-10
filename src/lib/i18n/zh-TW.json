@@ -576,7 +576,10 @@
     "googleNotInBuild": "此版本無法使用 Google 登入；請使用應用程式密碼。",
     "changeAddress": "變更",
     "name": "姓名",
-    "serverSettings": "伺服器設定"
+    "serverSettings": "伺服器設定",
+    "font": "字型",
+    "fontSystem": "系統字型",
+    "fontSyne": "標題 Syne + 內文 Geist"
   },
   "contacts": {
     "toggleMuted": "切換靜音聯絡人",
