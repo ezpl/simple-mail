@@ -6,7 +6,10 @@ and is not published by Cortexist.
 
 A desktop client for mail, calendar, contacts and tasks, built with Tauri 2, Svelte 5 and Rust. Releases are for Windows only, as an NSIS setup.
 
-![Simple Mail](./screenshots/theme-i18n.png)
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="./screenshots/unified-inbox-light.png">
+  <img alt="All inboxes of two accounts in one list, with a conversation in chat view and the reply box" src="./screenshots/unified-inbox.png">
+</picture>
 
 ## Mail
 
@@ -21,6 +24,12 @@ A desktop client for mail, calendar, contacts and tasks, built with Tauri 2, Sve
   Archive.
 
 ### Conversations and the reply box
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="./screenshots/chat-interface-light.png">
+  <img alt="Chat view of a conversation with an inline photo, replies oldest first" src="./screenshots/chat-interface.png">
+</picture>
+
 - Mail is shown as conversations; each row has an expand arrow, a folder chip, and each message in an open
   conversation is marked Received, Replied, Forwarded or Sent.
 - **Chat view** shows a conversation as message cards with the user's own messages on the right; **Toggle view**
@@ -32,6 +41,16 @@ A desktop client for mail, calendar, contacts and tasks, built with Tauri 2, Sve
 - Quoted text and signatures are folded behind **Show quoted text** and **Show signature**; each sender's signature
   is learned from their stored mail.
 - Replies and forwards carry a line and a header block above the original.
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="./screenshots/message-thread-light.png">
+  <img alt="A conversation expanded in the message list, with each message under the first" src="./screenshots/message-thread.png">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="./screenshots/json-code-block-light.png">
+  <img alt="Release notes with a table and a coloured JSON code block" src="./screenshots/json-code-block.png">
+</picture>
 
 ### Message list
 - **Priority** and **Regular** split the inbox; a filter shows all, starred only or unread only.
@@ -139,6 +158,11 @@ Everything AI is off by default. Settings has an **AI** tab with two model APIs,
   - Received mail is asked whether its reply address is an unmonitored mailbox. At 0.95 or above the reply buttons
     are disabled; at 0.05 or below it counts as replyable; in between, the address pattern decides.
   - For drafting, each earlier message is asked whether it is useful context; 0.6 or above is used.
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="./screenshots/ai-spam-junk-light.png">
+  <img alt="A phishing message moved to Junk by the decision model, with its scores and an authentication warning" src="./screenshots/ai-spam-junk.png">
+</picture>
 
 ### Per-account features
 AI Draft has no per-account switch: the AI Draft button is available for every account whenever AI is on and a
