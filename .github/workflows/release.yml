@@ -4,9 +4,12 @@ on:
   push:
     tags:
       - 'v*'
+  # A manual run builds the Linux packages as workflow artefacts only: no release, tag or latest.json.
+  workflow_dispatch:
 
 jobs:
   build:
+    if: github.event_name == 'push'
     runs-on: windows-latest
     name: Build (Windows-x64)
     permissions:
@@ -58,3 +61,85 @@ jobs:
           # The per-user NSIS setup, not the machine-wide MSI, is what an installed copy updates from.
           updaterJsonPreferNsis: true
           args: --target x86_64-pc-windows-msvc --bundles nsis
+
+  # Runs after the Windows job so the two never write latest.json at the same moment: tauri-action
+  # reads the file the Windows job uploaded and adds the Linux entries beside the Windows one.
+  build-linux:
+    needs: build
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.build.result == 'success') }}
+    # The oldest hosted Ubuntu: the AppImage then runs on any distribution with this glibc or newer.
+    runs-on: ubuntu-22.04
+    name: Build (Linux-x64)
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Check that the tag equals the version
+        if: github.event_name == 'push'
+        run: |
+          version=$(grep -m1 '^version = ' src-tauri/Cargo.toml | cut -d '"' -f2)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not equal v$version from src-tauri/Cargo.toml"
+            exit 1
+          fi
+
+      - name: Install Linux build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libssl-dev libdbus-1-dev libxdo-dev patchelf file
+
+      - name: Install Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build and publish Tauri app
+        if: github.event_name == 'push'
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: 'Simple Mail ${{ github.ref_name }}'
+          releaseDraft: false
+          prerelease: false
+          uploadUpdaterJson: true
+          # The AppImage, deb and rpm each update from their own kind of package.
+          args: --bundles appimage,deb,rpm
+
+      - name: Build Tauri app without publishing
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+        run: npm run tauri -- build --bundles appimage,deb,rpm
+
+      - name: Keep the packages as workflow artefacts
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: simple-mail-linux-x64
+          if-no-files-found: error
+          path: |
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/appimage/*.AppImage.sig
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/deb/*.deb.sig
+            src-tauri/target/release/bundle/rpm/*.rpm
+            src-tauri/target/release/bundle/rpm/*.rpm.sig
