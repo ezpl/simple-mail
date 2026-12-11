@@ -133,8 +133,11 @@ A desktop client for mail, calendar, contacts and tasks, built with Tauri 2, Sve
   file.
 - The passphrase is typed by hand on each PC and never sent anywhere.
 - Mail, calendar entries and contacts stay on each PC and come from the servers.
-- Per PC: the last open account and folder, the window zoom, the storage limit, offline download, the Tasks view
-  choices and the agent app keys.
+- AI classifications and reply assessments travel by account and Message-ID for the last 30 days, at most 500 of
+  each; new ones go out together, at most once per 30 minutes.
+- Agent app keys travel as their hashes, so a key works on every PC; a key revoked on one PC is revoked on all.
+- Per PC: the last open account and folder, the window zoom, the storage limit, offline download and the Tasks view
+  choices. The **Sync across PCs** page lists what travels and what stays.
 
 ## AI
 

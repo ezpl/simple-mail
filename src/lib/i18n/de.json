@@ -954,7 +954,12 @@
     "copyPassphrase": "Passphrase kopieren",
     "passphraseNotKept": "Dieser PC bewahrt die Passphrase dieses Profils nicht auf. {open} mit der Passphrase und {look} verwenden; danach wird sie aufbewahrt.",
     "copied": "In die Zwischenablage kopiert.",
-    "failed": "Synchronisierung fehlgeschlagen: {error}"
+    "failed": "Synchronisierung fehlgeschlagen: {error}",
+    "carriedTitle": "Wird auf andere PCs übertragen",
+    "carried": "Konten, Aliasse, Reihenfolge, Bilder und Postfachwahl\nServereinstellungen mit Passwörtern und Google-Anmeldungen\nKI-Dienst, Modelle, Schlüssel und KI-Funktionen je Konto\nKI-Einstufungen und Antwortbewertungen der letzten 30 Tage\nSchlüssel für KI-Agenten (MCP)\nAlle übrigen Einstellungen, etwa Design, Sprache, Signaturen, Ordnerfarben und ausgeblendete Kalender\nBlockierte und ignorierte Absender, Stern-Erinnerungen, Benutzer des lokalen Kalenderservers\nE-Mail-Regeln, Absenderwahl und das, woraus die KI-Sortierung lernt\nFavorisierte Kontakte",
+    "notCarriedTitle": "Bleibt auf diesem PC",
+    "notCarried": "Entwürfe, die nicht auf dem Server liegen, und Mails im Postausgang\nLokaler Kalender, Kontakte und Kontaktlisten eines Kontos ohne Server\nFensterposition, Bereichsbreiten, Fenstervergrößerung und geöffnete Ordner\nAlle Nachrichten herunterladen und die Speichergrenze",
+    "fromServers": "E-Mails sowie Kalender, Kontakte und Aufgaben auf Servern kommen erneut von den Servern."
   },
   "tasks": {
     "title": "Aufgaben",

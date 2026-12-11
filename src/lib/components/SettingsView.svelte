@@ -3336,6 +3336,16 @@
             <button class="btn btn-secondary btn-sm" disabled={syncBusy} onclick={() => openSyncDialog('join')}>{t('settingsSync.open')}</button>
           </div>
 
+          <section class="settings-section sync-scope">
+            {#each [['carriedTitle', 'carried'], ['notCarriedTitle', 'notCarried']] as [title, list] (title)}
+              <div>
+                <h4 class="section-title">{t(`settingsSync.${title}`)}</h4>
+                <ul>{#each t(`settingsSync.${list}`).split('\n') as item (item)}<li>{item}</li>{/each}</ul>
+              </div>
+            {/each}
+            <p class="dav-description">{t('settingsSync.fromServers')}</p>
+          </section>
+
           {#snippet syncPassField(label: string, value: string, oninput: (v: string) => void)}
             <label class="form-row">
               <span class="form-label">{label}</span>
@@ -3896,53 +3906,48 @@
             </div>
           </CollapsibleSection>
 
-          <CollapsibleSection title={t('settings.offlineDownload')}>
+          <!-- A section whose content is one switch shows the switch on its heading row, with no expander. -->
+          <section class="settings-section switch-section">
+            <div class="switch-head">
+              <h4 class="section-title">{t('settings.offlineDownload')}</h4>
+              <button
+                type="button"
+                class="toggle-switch"
+                class:on={offlineDownloadEnabled}
+                disabled={offlineDownloadBusy || !selectedAccount}
+                aria-pressed={offlineDownloadEnabled}
+                aria-label={t('settings.offlineDownload')}
+                onclick={() => selectedAccountId && toggleOfflineDownload(selectedAccountId, !offlineDownloadEnabled)}
+              >
+                <span class="toggle-knob"></span>
+              </button>
+            </div>
             <p class="dav-description">{t('settings.offlineDownloadDesc')}</p>
             <div class="detail-form">
-              <div class="form-row toggle-row">
-                <button
-                  type="button"
-                  class="toggle-switch"
-                  class:on={offlineDownloadEnabled}
-                  disabled={offlineDownloadBusy || !selectedAccount}
-                  aria-pressed={offlineDownloadEnabled}
-                  aria-label={t('settings.offlineDownload')}
-                  onclick={() => selectedAccountId && toggleOfflineDownload(selectedAccountId, !offlineDownloadEnabled)}
-                >
-                  <span class="toggle-knob"></span>
-                </button>
-                <span class="form-label toggle-label">{t('settings.offlineDownload')}</span>
-              </div>
               {@render sinceRow(offlineSince, setOfflineSince, t('settings.offlineDownloadSince'))}
             </div>
-          </CollapsibleSection>
+          </section>
 
-          <CollapsibleSection title={t('settings.mailbox')}>
-            <p class="dav-description">{t('settings.isMailboxDesc')}</p>
-            <div class="detail-form">
-              <div class="form-row toggle-row">
-                <button
-                  type="button"
-                  class="toggle-switch"
-                  class:on={isMailboxEnabled}
-                  disabled={!selectedAccount}
-                  aria-pressed={isMailboxEnabled}
-                  aria-label={t('settings.isMailbox')}
-                  onclick={() => selectedAccountId && toggleIsMailbox(selectedAccountId, !isMailboxEnabled)}
-                >
-                  <span class="toggle-knob"></span>
-                </button>
-                <span class="form-label toggle-label">{t('settings.isMailbox')}</span>
-              </div>
-              {#if loginSiblings.length > 0}
-                <div class="autodiscover-note">
-                  {t('settings.isMailboxSharedLogin', { emails: loginSiblings.join(', ') })}
-                </div>
-              {:else}
-                <div class="autodiscover-note">{t('settings.isMailboxOwnLogin')}</div>
-              {/if}
+          <section class="settings-section switch-section">
+            <div class="switch-head">
+              <h4 class="section-title">{t('settings.mailbox')}</h4>
+              <button
+                type="button"
+                class="toggle-switch"
+                class:on={isMailboxEnabled}
+                disabled={!selectedAccount}
+                aria-pressed={isMailboxEnabled}
+                aria-label={t('settings.isMailbox')}
+                onclick={() => selectedAccountId && toggleIsMailbox(selectedAccountId, !isMailboxEnabled)}
+              >
+                <span class="toggle-knob"></span>
+              </button>
             </div>
-          </CollapsibleSection>
+            <p class="dav-description">
+              {t('settings.isMailboxDesc')}
+              {loginSiblings.length > 0 ? t('settings.isMailboxSharedLogin', { emails: loginSiblings.join(', ') }) : t('settings.isMailboxOwnLogin')}
+            </p>
+          </section>
 
           {#if folderChoices && selectedAccount && accountForm.protocol === 'imap'}
             {@const accountId = selectedAccount.id}
@@ -4614,6 +4619,22 @@
   /* ── Section ── */
   .settings-section {
     padding: 20px 0;
+  }
+
+  .switch-section {
+    padding: 14px 0;
+  }
+
+  .switch-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 6px;
+  }
+
+  .switch-head .section-title {
+    margin: 0;
   }
 
   .settings-section + .settings-section,
@@ -5358,6 +5379,27 @@
   }
   .sync-dialog-message { margin: 8px 0 0; }
   .sync-dialog-message.error { color: var(--danger); }
+  /* What the sync carries and what stays: two columns of short lines. */
+  .sync-scope {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 4px 24px;
+    margin-top: 20px;
+  }
+  .sync-scope .section-title {
+    margin-bottom: 4px;
+  }
+  .sync-scope ul {
+    margin: 0;
+    padding-left: 16px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+  }
+  .sync-scope .dav-description {
+    grid-column: 1 / -1;
+    margin: 4px 0 0;
+  }
   .sync-profile {
     display: flex;
     flex-direction: column;

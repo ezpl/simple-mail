@@ -1,7 +1,7 @@
 <script lang="ts">
-  // A settings section whose content folds away: the heading as on every other section, and under it
-  // a row with an arrow and a muted summary that opens the content. Collapsed each time it is shown,
-  // unless `initialOpen`; opens by itself when `forceOpen` turns true.
+  // A settings section whose content folds away: one heading row with an arrow, the title and a muted summary,
+  // which opens the content. Collapsed each time it is shown, unless `initialOpen`; opens by itself when
+  // `forceOpen` turns true.
   import { untrack, type Snippet } from 'svelte';
 
   interface Props {
@@ -9,7 +9,7 @@
     summary?: string;
     initialOpen?: boolean;
     forceOpen?: boolean;
-    /** Small controls at the right of the header, such as a restore button. */
+    /** Small controls at the right of the heading row, such as a restore button. */
     actions?: Snippet;
     children: Snippet;
   }
@@ -25,12 +25,14 @@
 </script>
 
 <section class="settings-section collapsible">
-  <h4 class="section-title">{title}</h4>
   <div class="collapsible-head">
-    <button type="button" class="collapsible-toggle" aria-expanded={open} aria-label={title} onclick={toggle}>
-      <svg class="collapsible-arrow" class:open width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6l6 6l-6 6"/></svg>
-      <span class="collapsible-summary">{summary}</span>
-    </button>
+    <h4 class="collapsible-heading">
+      <button type="button" class="collapsible-toggle" aria-expanded={open} onclick={toggle}>
+        <svg class="collapsible-arrow" class:open width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6l6 6l-6 6"/></svg>
+        <span class="collapsible-title">{title}</span>
+        {#if summary}<span class="collapsible-summary">{summary}</span>{/if}
+      </button>
+    </h4>
     {#if actions}<div class="collapsible-actions">{@render actions()}</div>{/if}
   </div>
   {#if open}
@@ -41,7 +43,7 @@
 <style>
   /* Spacing and divider as SettingsView's own sections, which this sits among. */
   .collapsible {
-    padding: 20px 0;
+    padding: 14px 0;
   }
 
   :global(.settings-section) + .collapsible {
@@ -54,12 +56,18 @@
     gap: 8px;
   }
 
-  .collapsible-toggle {
+  .collapsible-heading {
     flex: 1;
+    min-width: 0;
+    margin: 0;
+  }
+
+  .collapsible-toggle {
+    width: 100%;
     display: flex;
-    align-items: center;
+    align-items: baseline;
     gap: 8px;
-    padding: 4px 0;
+    padding: 2px 0;
     border: none;
     background: none;
     color: var(--text-primary);
@@ -70,6 +78,7 @@
 
   .collapsible-arrow {
     flex-shrink: 0;
+    align-self: center;
     color: var(--text-secondary);
     transition: transform 0.15s;
   }
@@ -79,15 +88,19 @@
   }
 
   /* The same heading as the page's other sections (SettingsView .section-title). */
-  .section-title {
+  .collapsible-title {
+    flex-shrink: 0;
     font-size: 13px;
     font-weight: 600;
-    color: var(--text-primary);
-    margin-bottom: 12px;
   }
 
   .collapsible-summary {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 12px;
+    font-weight: 400;
     color: var(--text-tertiary);
   }
 
