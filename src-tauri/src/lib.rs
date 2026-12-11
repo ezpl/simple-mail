@@ -7294,6 +7294,9 @@ fn get_contact_lists(
     account_id: String,
 ) -> Result<Vec<ContactListWithMembers>, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
+    if has_contacts_server(&conn, &account_id) {
+        return Ok(Vec::new());
+    }
 
     let mut list_stmt = conn
         .prepare("SELECT id, name FROM contact_lists WHERE account_id = ?1 ORDER BY name")
@@ -7930,8 +7933,8 @@ fn search_recipients(
         }
     }
 
-    // 3. Contact lists (scoped to account)
-    if let Some(ref acct_id) = account_id {
+    // 3. Contact lists (scoped to account), hidden where the account keeps contacts on a server
+    if let Some(acct_id) = account_id.as_ref().filter(|a| !has_contacts_server(&conn, a)) {
         let mut stmt = conn
             .prepare(
                 "SELECT cl.id, cl.name, COUNT(clm.email) as member_count
@@ -8239,15 +8242,37 @@ fn query_contact_addresses(conn: &Connection, contact_id: &str, legacy: &Option<
     }
 }
 
+/// A local calendar shows only while the login has no calendar on a server (CalDAV or Google); its
+/// events stay stored, unseen. `?1` is the login id.
+fn hide_local_calendars(column: &str) -> String {
+    format!(
+        " AND ({column} LIKE 'http%' OR NOT EXISTS (SELECT 1 FROM caldav_collection_state h
+                                                  WHERE h.account_id = ?1 AND h.collection_url LIKE 'http%'))"
+    )
+}
+
+/// Whether the account's login keeps contacts on a server (CardDAV or Google); its local contact
+/// lists are then hidden, not deleted.
+fn has_contacts_server(conn: &Connection, account_id: &str) -> bool {
+    let login = login::resolve(conn, account_id).map(|l| l.as_str().to_string()).unwrap_or_else(|_| account_id.to_string());
+    conn.query_row(
+        "SELECT 1 FROM carddav_collection_state WHERE account_id = ?1 AND collection_url LIKE 'http%' LIMIT 1",
+        [login],
+        |_| Ok(()),
+    )
+    .is_ok()
+}
+
 fn query_cal_categories(conn: &Connection, view: &login::View) -> Vec<CalendarCategory> {
     let sql = format!(
         "SELECT cs.collection_url, cs.display_name, cs.color, cs.visible, cs.calendar_group, cs.is_default, cs.read_only
          FROM caldav_collection_state cs
-         WHERE cs.account_id = ?1{}
+         WHERE cs.account_id = ?1{}{}
          ORDER BY
            CASE cs.calendar_group WHEN 'my' THEN 0 ELSE 1 END,
            cs.rowid",
         login::collection_clause(view, "caldav", "cs.collection_url", 2),
+        hide_local_calendars("cs.collection_url"),
     );
     let mut stmt = conn.prepare(&sql).unwrap();
     stmt.query_map(view.collection_params().as_slice(), |row| {
@@ -8282,8 +8307,9 @@ pub fn query_events(conn: &Connection, view: &login::View) -> Vec<CalendarEvent>
          FROM calendar_events e
          LEFT JOIN caldav_collection_state cs
            ON cs.account_id = e.account_id AND cs.collection_url = e.calendar_id
-         WHERE e.account_id = ?1{} ORDER BY e.start",
+         WHERE e.account_id = ?1{}{} ORDER BY e.start",
         login::collection_clause(view, "caldav", "e.calendar_id", 2),
+        hide_local_calendars("e.calendar_id"),
     );
     let mut stmt = conn.prepare(&sql).unwrap();
     stmt.query_map(view.collection_params().as_slice(), |row| {

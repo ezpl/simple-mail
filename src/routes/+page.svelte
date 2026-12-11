@@ -81,7 +81,7 @@
   } from '$lib/data/dataService';
   import { whenSeen } from '$lib/readDelay';
   import AccountHead from '$lib/components/AccountHead.svelte';
-  import { loadLastCalendar } from '$lib/calendarPicker.svelte';
+  import { loadLastCalendar, onServer } from '$lib/calendarPicker.svelte';
   import { answerTo, loadAnswers, rememberAnswer } from '$lib/invitationAnswers.svelte';
   import { asOne, groupCopies, primaryFirst, type Held } from '$lib/duplicates';
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
@@ -3075,7 +3075,8 @@
       const seen = new Set<string>();
       for (const acct of accounts) {
         const loginId = acct.loginId ?? acct.id;
-        const calendar = acct.calendarCategories.find((c) => c.isDefault);
+        // The server's default calendar, else its first writable one; never a local calendar.
+        const calendar = acct.calendarCategories.find((c) => onServer(c) && c.isDefault) ?? acct.calendarCategories.find((c) => onServer(c) && !c.readOnly);
         if (seen.has(loginId) || !calendar) continue;
         seen.add(loginId);
         const filed = new Set(await filedMeetingRequests(loginId));

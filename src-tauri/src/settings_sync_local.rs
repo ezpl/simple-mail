@@ -73,6 +73,33 @@ pub fn init_tables(conn: &Connection) -> rusqlite::Result<()> {
             FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
         );",
     )?;
+    // Contact favourites by account and address: a contact arriving later from the server picks its star up,
+    // and a star set or cleared on this PC is recorded for the sync.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS contact_favourites (
+            account_id TEXT NOT NULL,
+            email      TEXT NOT NULL,
+            PRIMARY KEY (account_id, email)
+        );
+        CREATE TRIGGER IF NOT EXISTS contact_favourite_changed AFTER UPDATE OF is_favorite ON contacts
+        WHEN COALESCE(NEW.email, '') != ''
+        BEGIN
+            INSERT OR IGNORE INTO contact_favourites (account_id, email) SELECT NEW.account_id, lower(NEW.email) WHERE NEW.is_favorite = 1;
+            DELETE FROM contact_favourites WHERE NEW.is_favorite = 0 AND account_id = NEW.account_id AND email = lower(NEW.email);
+        END;
+        CREATE TRIGGER IF NOT EXISTS contact_favourite_added AFTER INSERT ON contacts
+        WHEN NEW.is_favorite = 1 AND COALESCE(NEW.email, '') != ''
+        BEGIN
+            INSERT OR IGNORE INTO contact_favourites (account_id, email) VALUES (NEW.account_id, lower(NEW.email));
+        END;
+        CREATE TRIGGER IF NOT EXISTS contact_favourite_arrives AFTER INSERT ON contacts
+        WHEN NEW.is_favorite = 0 AND EXISTS (SELECT 1 FROM contact_favourites f WHERE f.account_id = NEW.account_id AND f.email = lower(NEW.email))
+        BEGIN
+            UPDATE contacts SET is_favorite = 1 WHERE id = NEW.id;
+        END;
+        INSERT OR IGNORE INTO contact_favourites (account_id, email)
+            SELECT account_id, lower(email) FROM contacts WHERE is_favorite = 1 AND COALESCE(email, '') != '';",
+    )?;
     // Older databases lack the folder column; adding it a second time fails harmlessly.
     let _ = conn.execute("ALTER TABLE sync_profiles ADD COLUMN folder TEXT NOT NULL DEFAULT ''", []);
     // The passphrase, encrypted with this PC's key, so it can be shown again; '' when not kept.
@@ -246,6 +273,10 @@ fn gather(conn: &Connection, profile: &str) -> Result<BTreeMap<String, Value>, S
     let ignored: Vec<String> = rows(conn, "SELECT email FROM ignored_addresses ORDER BY email", [], |r| r.get(0))?;
     if !ignored.is_empty() {
         out.insert("ignoredAddresses".to_string(), json!(ignored));
+    }
+    // Contact favourites, by address: recently contacted addresses are not carried.
+    for (acct, email) in rows(conn, "SELECT account_id, email FROM contact_favourites", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        out.insert(format!("favourite:{}", json!([acct, email])), Value::Bool(true));
     }
     // Mail rules, whole rows, so a column added later travels too.
     for (id, row) in table_rows(conn, "mail_rules", "id")? {
@@ -564,6 +595,18 @@ fn apply(conn: &mut Connection, profile: &str, changed: &[(String, Record)]) -> 
     }
     for (pc, _) in of("pcName:", true) {
         conn.execute("DELETE FROM sync_pc_names WHERE pc = ?1 AND pc != ?2", params![pc, me]).map_err(s)?;
+    }
+    for (k, _) in of("favourite:", false) {
+        if let Ok([acct, email]) = <[String; 2]>::try_from(key_parts(&k)) {
+            conn.execute("INSERT OR IGNORE INTO contact_favourites (account_id, email) VALUES (?1, ?2)", params![acct, email]).map_err(s)?;
+            conn.execute("UPDATE contacts SET is_favorite = 1 WHERE account_id = ?1 AND lower(email) = ?2 AND is_favorite = 0", params![acct, email]).map_err(s)?;
+        }
+    }
+    for (k, _) in of("favourite:", true) {
+        if let Ok([acct, email]) = <[String; 2]>::try_from(key_parts(&k)) {
+            conn.execute("UPDATE contacts SET is_favorite = 0 WHERE account_id = ?1 AND lower(email) = ?2 AND is_favorite = 1", params![acct, email]).map_err(s)?;
+            conn.execute("DELETE FROM contact_favourites WHERE account_id = ?1 AND email = ?2", params![acct, email]).map_err(s)?;
+        }
     }
     for (_, v) in of("mailRule:", false) {
         upsert_row(conn, "mail_rules", &v)?;
@@ -1327,7 +1370,7 @@ mod tests {
         "accounts.*", "logins.id", "caldav_collection_state.account_id", "caldav_collection_state.collection_url",
         "caldav_collection_state.visible", "task_lists.account_id", "task_lists.url", "task_lists.visible",
         "star_reminders.*", "mail_rules.*", "sender_rules.account_id", "sender_rules.sender", "sender_rules.priority",
-        "sender_rules.junk", "sender_rules.updated_at", "sender_corrections.*", "mail_rule_hand_moves.*", "sync_pc_names.*",
+        "sender_rules.junk", "sender_rules.updated_at", "sender_corrections.*", "mail_rule_hand_moves.*", "sync_pc_names.*", "contact_favourites.*",
     ];
 
     /// Columns that stay on this PC, each with the reason.
@@ -1414,7 +1457,8 @@ mod tests {
              INSERT INTO mail_rules (id, name, from_contains, action, target_folder, mark_read) VALUES ('r1', 'News', 'news@', 'move', 'News', 1);
              INSERT INTO sender_rules (id, account_id, sender, junk) VALUES ('x', 'a', 'spam@example.org', 'junk');
              INSERT INTO sender_corrections (id, account_id, sender, kind) VALUES ('c1', 'a', 'spam@example.org', 'junk');
-             INSERT INTO mail_rule_hand_moves (account_id, sender, folder, count) VALUES ('a', 'shop@example.org', 'Shop', 3);",
+             INSERT INTO mail_rule_hand_moves (account_id, sender, folder, count) VALUES ('a', 'shop@example.org', 'Shop', 3);
+             INSERT INTO contacts (id, account_id, name, email, initials, color, is_favorite) VALUES ('k1', 'a', 'Kim', 'Kim@example.org', 'K', '#000', 1);",
         )
         .unwrap();
         let mut sent = merge_and_apply(&mut here, "p", &[], false).unwrap().merged;
@@ -1432,6 +1476,9 @@ mod tests {
         assert_eq!(corrections, 1);
         let moves: (i64, i64) = there.query_row("SELECT count, dismissed FROM mail_rule_hand_moves", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(moves, (5, 1), "the higher hand-move count and a dismissal both hold");
+        there.execute("INSERT INTO contacts (id, account_id, name, email, initials, color) VALUES ('k9', 'a', 'Kim', 'kim@example.org', 'K', '#000')", []).unwrap();
+        let star: i64 = there.query_row("SELECT is_favorite FROM contacts WHERE id = 'k9'", [], |r| r.get(0)).unwrap();
+        assert_eq!(star, 1, "a favourite contact arriving later from the server is a favourite");
         let ignored: String = there.query_row("SELECT email FROM ignored_addresses", [], |r| r.get(0)).unwrap();
         assert_eq!(ignored, "noise@example.org");
         let visible: i64 = there.query_row("SELECT visible FROM task_lists WHERE url = 'https://dav.example.org/tasks/'", [], |r| r.get(0)).unwrap();
