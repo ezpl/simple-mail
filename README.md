@@ -6,10 +6,27 @@ and is not published by Cortexist.
 
 A desktop client for mail, calendar, contacts and tasks, built with Tauri 2, Svelte 5 and Rust. Releases are for Windows only, as an NSIS setup.
 
+## Conversations as chat
+
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="./screenshots/unified-inbox-light.png">
-  <img alt="All inboxes of two accounts in one list, with a conversation in chat view and the reply box" src="./screenshots/unified-inbox.png">
+  <source media="(prefers-color-scheme: light)" srcset="./screenshots/chat-view-light.png">
+  <img alt="A conversation as message cards, the sent reply on the right, with the reply box underneath" src="./screenshots/chat-view.png">
 </picture>
+
+- A conversation reads as a chat: each message is a card, and sent messages sit on the right.
+- The reply box sits under the conversation; a reply is written without opening an editor.
+
+## AI sorts the mail
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="./screenshots/ai-sorting-light.png">
+  <img alt="A phishing message in Junk, with its AI scores and an authentication warning" src="./screenshots/ai-sorting.png">
+</picture>
+
+- With AI on, each new Inbox message is scored for spam, phishing and need of attention; the scores show on the
+  message.
+- Spam and phishing move to Junk; mail that needs attention is marked Priority.
+- AI is off by default; a local language model keeps the mail on the PC.
 
 ## Mail
 
@@ -26,8 +43,8 @@ A desktop client for mail, calendar, contacts and tasks, built with Tauri 2, Sve
 ### Conversations and the reply box
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="./screenshots/chat-interface-light.png">
-  <img alt="Chat view of a conversation with an inline photo, replies oldest first" src="./screenshots/chat-interface.png">
+  <source media="(prefers-color-scheme: light)" srcset="./screenshots/conversation-thread-light.png">
+  <img alt="A conversation expanded in the message list, each reply on its own row" src="./screenshots/conversation-thread.png">
 </picture>
 
 - Mail is shown as conversations; each row has an expand arrow, a folder chip, and each message in an open
@@ -43,22 +60,29 @@ A desktop client for mail, calendar, contacts and tasks, built with Tauri 2, Sve
 - Replies and forwards carry a line and a header block above the original.
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="./screenshots/message-thread-light.png">
-  <img alt="A conversation expanded in the message list, with each message under the first" src="./screenshots/message-thread.png">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="./screenshots/json-code-block-light.png">
-  <img alt="Release notes with a table and a coloured JSON code block" src="./screenshots/json-code-block.png">
+  <source media="(prefers-color-scheme: light)" srcset="./screenshots/code-block-light.png">
+  <img alt="A coloured JSON code block in a received message" src="./screenshots/code-block.png">
 </picture>
 
 ### Message list
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="./screenshots/message-list-light.png">
+  <img alt="Priority and Regular tabs over conversations with reply counts and coloured senders" src="./screenshots/message-list.png">
+</picture>
+
 - **Priority** and **Regular** split the inbox; a filter shows all, starred only or unread only.
 - Contacts carry muted colours, one hue per sender domain, and their pictures where one is set.
 - Several messages are selected with checkboxes or Ctrl+A and acted on together; Escape clears the selection.
 - Messages are dragged onto a folder to move them.
 
 ### Folders
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="./screenshots/folders-light.png">
+  <img alt="The folder pane with pinned and coloured folders" src="./screenshots/folders.png">
+</picture>
+
 - **New folder**, **Rename**, **Move to**, **Pin**, **Colour** and **Empty folder** in the folder menu; server
   folders are created, moved, renamed and deleted on the server.
 - **Mark all read** marks every message in a folder as read.
@@ -161,11 +185,6 @@ Everything AI is off by default. Settings has an **AI** tab with two model APIs,
   - Received mail is asked whether its reply address is an unmonitored mailbox. At 0.95 or above the reply buttons
     are disabled; at 0.05 or below it counts as replyable; in between, the address pattern decides.
   - For drafting, each earlier message is asked whether it is useful context; 0.6 or above is used.
-
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="./screenshots/ai-spam-junk-light.png">
-  <img alt="A phishing message moved to Junk by the decision model, with its scores and an authentication warning" src="./screenshots/ai-spam-junk.png">
-</picture>
 
 ### Per-account features
 AI Draft has no per-account switch: the AI Draft button is available for every account whenever AI is on and a
