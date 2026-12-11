@@ -4232,7 +4232,6 @@ async fn repair_converted_meetings(app: &tauri::AppHandle, account_id: &str) -> 
     let state = app.state::<AppState>();
     let (login_id, list): (String, Vec<(String, i64)>) = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-        conn.execute_batch("CREATE TABLE IF NOT EXISTS meeting_repair_seen (email_id TEXT PRIMARY KEY)").map_err(|e| e.to_string())?;
         let login_id = login::resolve(&conn, account_id).map_err(|e| e.to_string())?.as_str().to_string();
         let mut stmt = conn
             .prepare(
@@ -8517,6 +8516,26 @@ fn install_webview_cache_model<R: tauri::Runtime>(_app: &tauri::App<R>) {}
 
 /// SIMPLE_MAIL_DATA_DIR runs a separate instance, such as a demo, beside the real one: its own data folder, no
 /// single-instance hand-over, no saved window position and no automatic update.
+/// Every table the app keeps, created or brought up to date. The settings-sync coverage test builds its
+/// schema here, so a table created anywhere else escapes it.
+pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
+    let e = |e: &dyn std::fmt::Display| e.to_string();
+    db::init_db(conn).map_err(|x| e(&x))?;
+    sync_state::init_sync_tables(conn).map_err(|x| e(&x))?;
+    ai_config::init_ai_tables(conn).map_err(|x| e(&x))?;
+    db::run_migrations(conn).map_err(|x| e(&x))?;
+    settings_sync_local::init_tables(conn).map_err(|x| e(&x))?;
+    tasks::init_tables(conn).map_err(|x| e(&x))?;
+    star_reminders::init_tables(conn).map_err(|x| e(&x))?;
+    mail_rules::init_tables(conn).map_err(|x| e(&x))?;
+    code_expiry::init_tables(conn).map_err(|x| e(&x))?;
+    rsvp_replies::init_tables(conn).map_err(|x| e(&x))?;
+    calendar_suggest::init_tables(conn).map_err(|x| e(&x))?;
+    // Converted meetings already repaired, so each message is read once.
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS meeting_repair_seen (email_id TEXT PRIMARY KEY)").map_err(|x| e(&x))?;
+    Ok(())
+}
+
 pub(crate) fn separate_data_dir() -> Option<PathBuf> {
     std::env::var_os("SIMPLE_MAIL_DATA_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
@@ -8803,17 +8822,7 @@ pub fn run() {
             let conn = Connection::open(&db_path).expect("failed to open database");
             conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;").ok();
 
-            db::init_db(&conn).expect("failed to initialize database schema");
-            sync_state::init_sync_tables(&conn).expect("failed to initialize sync tables");
-            ai_config::init_ai_tables(&conn).expect("failed to initialize AI tables");
-            db::run_migrations(&conn).expect("failed to run database migrations");
-            settings_sync_local::init_tables(&conn).expect("failed to initialize settings sync tables");
-            tasks::init_tables(&conn).expect("failed to initialize task tables");
-            star_reminders::init_tables(&conn).expect("failed to initialize star reminder table");
-            mail_rules::init_tables(&conn).expect("failed to initialize mail rule tables");
-            code_expiry::init_tables(&conn).expect("failed to initialize code expiry table");
-            rsvp_replies::init_tables(&conn).expect("failed to initialize invitation reply table");
-            calendar_suggest::init_tables(&conn).expect("failed to initialize calendar suggestion tables");
+            init_schema(&conn).expect("failed to initialize database schema");
 
             // Only seed mock data in debug builds (tauri dev).
             // Release builds (tauri build) start with an empty database.

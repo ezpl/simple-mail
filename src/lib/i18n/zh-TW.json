@@ -919,6 +919,8 @@
     "carrierFolder": "在 {folder} 中",
     "autoOff": "自動同步已關閉",
     "lastSync": "上次同步 {time}",
+    "lastChange": "設定上次變更 {time}（{pc}）",
+    "lastChangeNoPc": "設定上次變更 {time}",
     "neverSynced": "尚未同步",
     "syncNow": "立即同步",
     "export": "匯出到檔案",

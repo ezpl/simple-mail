@@ -10,6 +10,9 @@ export interface SyncProfile {
   accountIds: string[];
   lastSync: string | null;
   lastError: string | null;
+  /** When the profile's settings last changed, on any PC, and that PC's computer name ('' when not known). */
+  lastChange: string | null;
+  lastChangePc: string | null;
 }
 
 function inTauri(): boolean {

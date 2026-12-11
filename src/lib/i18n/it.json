@@ -919,6 +919,8 @@
     "carrierFolder": "In {folder}",
     "autoOff": "Sincronizzazione automatica disattivata",
     "lastSync": "Ultima sincronizzazione {time}",
+    "lastChange": "Impostazioni modificate l'ultima volta {time} su {pc}",
+    "lastChangeNoPc": "Impostazioni modificate l'ultima volta {time}",
     "neverSynced": "Non ancora sincronizzato",
     "syncNow": "Sincronizza ora",
     "export": "Esporta in un file",

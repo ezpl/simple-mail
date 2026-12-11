@@ -14,17 +14,17 @@ pub const FOLDER: &str = "Simple Mail Settings";
 const ATTACHMENT: &str = "settings.smsync";
 const PC_ID_KEY: &str = "settings_sync_pc_id";
 
-/// Settings that describe this PC rather than the user: migration flags, the storage limit, offline downloads, the last place open, the Tasks view.
+/// Settings that describe this PC rather than the user: migration flags, the storage limit, offline downloads,
+/// the last place open (account, folder, task list).
 const PER_PC_SETTINGS: &[&str] = &[
     "schema_version", "storage_quota_bytes", "passwords_encrypted", "cid_bodies_cleared",
     "calendar_refetched_for_organiser", "attachment_rows_relisted", "contacts_multivalue_migrated",
     "gmail_all_mail_repaired", "spacer_previews_cleared", "labels_unescape_normalized", "preview_line_breaks_spaced",
     "logins_extracted", "placeholder_calendars_dropped", "winmail_bodies_cleared", "auth_results_receiving_side",
     "lastAccountId", "lastFolder",
-    "tasks.selectedList", "tasks.showCompleted",
+    "tasks.selectedList",
     // Whole-window zoom depends on this PC's screen; message-text zoom travels.
     "windowZoom",
-    "updates.check", "updates.installAutomatically",
 ];
 
 fn is_per_pc_setting(key: &str) -> bool {
@@ -61,6 +61,11 @@ pub fn init_tables(conn: &Connection) -> rusqlite::Result<()> {
             deleted    INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (profile_id, key)
         );
+        -- The computer name of each PC in the sync, so a change can be told by where it was made.
+        CREATE TABLE IF NOT EXISTS sync_pc_names (
+            pc   TEXT PRIMARY KEY,
+            name TEXT NOT NULL DEFAULT ''
+        );
         CREATE TABLE IF NOT EXISTS dav_server_users (
             email      TEXT PRIMARY KEY,
             password   TEXT NOT NULL,
@@ -87,6 +92,16 @@ fn pc_id(conn: &Connection) -> Result<String, String> {
     conn.execute("INSERT INTO settings (key, value) VALUES (?1, ?2)", params![PC_ID_KEY, id])
         .map_err(|e| e.to_string())?;
     Ok(id)
+}
+
+/// This computer's name, as the settings sync shows it to the other PCs.
+fn computer_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .map(|n| n.trim().to_string())
+        .unwrap_or_default()
 }
 
 fn key_name(profile: &str) -> String {
@@ -210,6 +225,10 @@ fn gather(conn: &Connection, profile: &str) -> Result<BTreeMap<String, Value>, S
         .query_row("SELECT name, carrier_account_id FROM sync_profiles WHERE id = ?1", [profile], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(s)?;
     out.insert("profile".to_string(), json!({ "name": name, "carrierAccountId": carrier }));
+    conn.execute("INSERT OR REPLACE INTO sync_pc_names (pc, name) VALUES (?1, ?2)", params![pc_id(conn)?, computer_name()]).map_err(s)?;
+    for (pc, pc_name) in rows(conn, "SELECT pc, name FROM sync_pc_names", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        out.insert(format!("pcName:{pc}"), Value::String(pc_name));
+    }
 
     // Every other setting travels, the remembered image senders and domains (remoteImageSenders, remoteImageDomains) included.
     for (k, v) in rows(conn, "SELECT key, value FROM settings", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
@@ -227,6 +246,27 @@ fn gather(conn: &Connection, profile: &str) -> Result<BTreeMap<String, Value>, S
     let ignored: Vec<String> = rows(conn, "SELECT email FROM ignored_addresses ORDER BY email", [], |r| r.get(0))?;
     if !ignored.is_empty() {
         out.insert("ignoredAddresses".to_string(), json!(ignored));
+    }
+    // Mail rules, whole rows, so a column added later travels too.
+    for (id, row) in table_rows(conn, "mail_rules", "id")? {
+        out.insert(format!("mailRule:{id}"), row);
+    }
+    // What the AI sorting learns from: one record per sender choice, correction and hand-move count, so
+    // entries made on different PCs all survive the merge.
+    for (login, sender, priority, junk, at) in rows(conn, "SELECT account_id, sender, priority, junk, updated_at FROM sender_rules", [], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))
+    })? {
+        out.insert(format!("senderRule:{}", json!([login, sender])), json!({ "priority": priority, "junk": junk, "updatedAt": at }));
+    }
+    for (id, login, sender, kind, at) in rows(conn, "SELECT id, account_id, sender, kind, at FROM sender_corrections", [], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))
+    })? {
+        out.insert(format!("correction:{id}"), json!({ "login": login, "sender": sender, "kind": kind, "at": at }));
+    }
+    for (login, sender, folder, count, dismissed) in rows(conn, "SELECT account_id, sender, folder, count, dismissed FROM mail_rule_hand_moves", [], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?))
+    })? {
+        out.insert(format!("handMoves:{}", json!([login, sender, folder])), json!({ "count": count, "dismissed": dismissed != 0 }));
     }
     // The Google sign-in client lives in a file beside the app; a refresh token synced without it cannot be used.
     if let Some(text) = crate::google_oauth::client_config_path().and_then(|p| std::fs::read_to_string(p).ok()) {
@@ -294,6 +334,59 @@ fn stamp_local(conn: &Connection, profile: &str) -> Result<(Records, bool), Stri
         out.insert(k, rec);
     }
     Ok((out, changed))
+}
+
+/// Every row of a table as a column-name object, keyed by its `key` column.
+fn table_rows(conn: &Connection, table: &str, key: &str) -> Result<Vec<(String, Value)>, String> {
+    let mut stmt = conn.prepare(&format!("SELECT * FROM {table}")).map_err(s)?;
+    let names: Vec<String> = stmt.column_names().into_iter().map(|n| n.to_string()).collect();
+    let out = stmt
+        .query_map([], |r| {
+            let mut obj = serde_json::Map::new();
+            for (i, n) in names.iter().enumerate() {
+                let v = match r.get_ref(i)? {
+                    rusqlite::types::ValueRef::Integer(x) => json!(x),
+                    rusqlite::types::ValueRef::Real(x) => json!(x),
+                    rusqlite::types::ValueRef::Text(t) => json!(String::from_utf8_lossy(t)),
+                    _ => Value::Null,
+                };
+                obj.insert(n.clone(), v);
+            }
+            Ok(obj)
+        })
+        .map_err(s)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(s)?;
+    Ok(out.into_iter().map(|o| (o.get(key).and_then(Value::as_str).unwrap_or("").to_string(), Value::Object(o))).collect())
+}
+
+/// Write a row from `table_rows`, keeping only the columns this database has.
+fn upsert_row(conn: &Connection, table: &str, row: &Value) -> Result<(), String> {
+    let have: Vec<String> = rows(conn, "SELECT name FROM pragma_table_info(?1)", [table], |r| r.get(0))?;
+    let cols: Vec<(&String, &Value)> = row.as_object().into_iter().flatten().filter(|(k, _)| have.contains(k)).collect();
+    if cols.is_empty() {
+        return Ok(());
+    }
+    let names = cols.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", ");
+    let marks = (1..=cols.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
+    let values: Vec<rusqlite::types::Value> = cols
+        .iter()
+        .map(|(_, v)| match v {
+            Value::Number(n) if n.is_i64() => rusqlite::types::Value::Integer(n.as_i64().unwrap_or(0)),
+            Value::Number(n) => rusqlite::types::Value::Real(n.as_f64().unwrap_or(0.0)),
+            Value::String(t) => rusqlite::types::Value::Text(t.clone()),
+            Value::Bool(b) => rusqlite::types::Value::Integer(*b as i64),
+            _ => rusqlite::types::Value::Null,
+        })
+        .collect();
+    conn.execute(&format!("INSERT OR REPLACE INTO {table} ({names}) VALUES ({marks})"), rusqlite::params_from_iter(values))
+        .map_err(s)?;
+    Ok(())
+}
+
+/// The parts of a record key written as a JSON array (`senderRule:["login","sender"]`).
+fn key_parts(k: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(k).unwrap_or_default()
 }
 
 // ── Writing merged records back ─────────────────────────
@@ -463,6 +556,61 @@ fn apply(conn: &mut Connection, profile: &str, changed: &[(String, Record)]) -> 
     for (mid, _) in of("reminder:", true) {
         crate::star_reminders::set(conn, &mid, None).map_err(s)?;
     }
+    let me = pc_id(conn)?;
+    for (pc, v) in of("pcName:", false) {
+        if pc != me {
+            conn.execute("INSERT OR REPLACE INTO sync_pc_names (pc, name) VALUES (?1, ?2)", params![pc, v.as_str().unwrap_or("")]).map_err(s)?;
+        }
+    }
+    for (pc, _) in of("pcName:", true) {
+        conn.execute("DELETE FROM sync_pc_names WHERE pc = ?1 AND pc != ?2", params![pc, me]).map_err(s)?;
+    }
+    for (_, v) in of("mailRule:", false) {
+        upsert_row(conn, "mail_rules", &v)?;
+    }
+    for (id, _) in of("mailRule:", true) {
+        conn.execute("DELETE FROM mail_rules WHERE id = ?1", [id]).map_err(s)?;
+    }
+    for (k, v) in of("senderRule:", false) {
+        let [login, sender] = <[String; 2]>::try_from(key_parts(&k)).map_err(|_| format!("bad sender rule key {k}"))?;
+        conn.execute(
+            "INSERT INTO sender_rules (id, account_id, sender, priority, junk, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(account_id, sender) DO UPDATE SET priority = excluded.priority, junk = excluded.junk, updated_at = excluded.updated_at",
+            params![uuid::Uuid::new_v4().to_string(), login, sender, str_of(&v, "priority"), str_of(&v, "junk"), str_of(&v, "updatedAt")],
+        )
+        .map_err(s)?;
+    }
+    for (k, _) in of("senderRule:", true) {
+        if let Ok([login, sender]) = <[String; 2]>::try_from(key_parts(&k)) {
+            conn.execute("DELETE FROM sender_rules WHERE account_id = ?1 AND sender = ?2", params![login, sender]).map_err(s)?;
+        }
+    }
+    for (id, v) in of("correction:", false) {
+        conn.execute(
+            "INSERT OR REPLACE INTO sender_corrections (id, account_id, sender, kind, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, str_of(&v, "login"), str_of(&v, "sender"), str_of(&v, "kind"), str_of(&v, "at")],
+        )
+        .map_err(s)?;
+    }
+    for (id, _) in of("correction:", true) {
+        conn.execute("DELETE FROM sender_corrections WHERE id = ?1", [id]).map_err(s)?;
+    }
+    // Each PC counts the moves made on it, so the higher count wins and a dismissal anywhere holds.
+    for (k, v) in of("handMoves:", false) {
+        let [login, sender, folder] = <[String; 3]>::try_from(key_parts(&k)).map_err(|_| format!("bad hand-move key {k}"))?;
+        conn.execute(
+            "INSERT INTO mail_rule_hand_moves (account_id, sender, folder, count, dismissed) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(account_id, sender, folder) DO UPDATE SET count = max(count, excluded.count), dismissed = max(dismissed, excluded.dismissed)",
+            params![login, sender, folder, v["count"].as_i64().unwrap_or(0), v["dismissed"].as_bool().unwrap_or(false) as i64],
+        )
+        .map_err(s)?;
+    }
+    for (k, _) in of("handMoves:", true) {
+        if let Ok([login, sender, folder]) = <[String; 3]>::try_from(key_parts(&k)) {
+            conn.execute("DELETE FROM mail_rule_hand_moves WHERE account_id = ?1 AND sender = ?2 AND folder = ?3", params![login, sender, folder])
+                .map_err(s)?;
+        }
+    }
     if let Some((_, v)) = changed.iter().find(|(k, r)| k == "ai" && !r.deleted) {
         apply_ai(conn, &v.value)?;
     }
@@ -570,6 +718,9 @@ pub struct ProfileView {
     account_ids: Vec<String>,
     last_sync: Option<String>,
     last_error: Option<String>,
+    /// When the profile's settings last changed, on any PC, and that PC's computer name.
+    last_change: Option<String>,
+    last_change_pc: Option<String>,
 }
 
 fn slots_of(conn: &Connection, profile: &str) -> Result<Vec<Value>, String> {
@@ -880,11 +1031,24 @@ fn run_folder(conn: &mut Connection, profile: &str, key: &[u8; 32], folder: &std
 pub fn settings_sync_profiles(state: tauri::State<'_, AppState>) -> Result<Vec<ProfileView>, String> {
     let conn = state.db.lock().map_err(s)?;
     let list = rows(&conn, "SELECT id, name, carrier_account_id, folder, last_sync, last_error FROM sync_profiles ORDER BY name", [], |r| {
-        Ok(ProfileView { id: r.get(0)?, name: r.get(1)?, carrier_account_id: r.get(2)?, folder: r.get(3)?, account_ids: Vec::new(), last_sync: r.get(4)?, last_error: r.get(5)? })
+        Ok(ProfileView { id: r.get(0)?, name: r.get(1)?, carrier_account_id: r.get(2)?, folder: r.get(3)?, account_ids: Vec::new(), last_sync: r.get(4)?, last_error: r.get(5)?, last_change: None, last_change_pc: None })
     })?;
     list.into_iter()
         .map(|mut p| {
             p.account_ids = members(&conn, &p.id)?;
+            if let Some((at, name)) = conn
+                .query_row(
+                    "SELECT b.changed_at, COALESCE(n.name, '') FROM sync_baseline b LEFT JOIN sync_pc_names n ON n.pc = b.pc
+                     WHERE b.profile_id = ?1 ORDER BY b.changed_at DESC LIMIT 1",
+                    [&p.id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()
+                .map_err(s)?
+            {
+                p.last_change = Some(at);
+                p.last_change_pc = Some(name);
+            }
             Ok(p)
         })
         .collect()
@@ -1151,12 +1315,7 @@ mod tests {
     fn db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
-        crate::db::init_db(&conn).unwrap();
-        sync_state::init_sync_tables(&conn).unwrap();
-        crate::ai_config::init_ai_tables(&conn).unwrap();
-        init_tables(&conn).unwrap();
-        crate::tasks::init_tables(&conn).unwrap();
-        crate::star_reminders::init_tables(&conn).unwrap();
+        crate::init_schema(&conn).unwrap();
         conn.execute("INSERT INTO sync_profiles (id, name) VALUES ('p', 'Personal')", []).unwrap();
         conn
     }
@@ -1167,7 +1326,8 @@ mod tests {
         "account_collections.*", "dav_server_users.*", "mail_server_settings.*", "caldav_settings.*", "carddav_settings.*",
         "accounts.*", "logins.id", "caldav_collection_state.account_id", "caldav_collection_state.collection_url",
         "caldav_collection_state.visible", "task_lists.account_id", "task_lists.url", "task_lists.visible",
-        "star_reminders.*",
+        "star_reminders.*", "mail_rules.*", "sender_rules.account_id", "sender_rules.sender", "sender_rules.priority",
+        "sender_rules.junk", "sender_rules.updated_at", "sender_corrections.*", "mail_rule_hand_moves.*", "sync_pc_names.*",
     ];
 
     /// Columns that stay on this PC, each with the reason.
@@ -1177,6 +1337,8 @@ mod tests {
         ("sync_profile_accounts.*", "which accounts this PC has put into each profile"),
         ("sync_baseline.*", "the last state this PC merged, compared against to find local changes"),
         ("agent_api_keys.*", "keys for agent clients set up on this PC; only their hashes are stored"),
+        ("sender_rules.id", "row key on this PC; the record is keyed by login and sender"),
+        ("ai_run_status.*", "this PC's last AI sorting run"),
         ("caldav_collection_state.ctag", "server sync position"),
         ("caldav_collection_state.last_sync", "server sync position"),
         ("caldav_collection_state.display_name", "read from the server"),
@@ -1195,28 +1357,38 @@ mod tests {
         ("carddav_resource_state.*", "server sync position"),
     ];
 
-    /// Mail, contacts, calendar entries, tasks and caches: these come from the servers or stay behind.
+    /// Mail, contacts, calendar entries, tasks, and what is worked out per message: these come from the servers or stay behind.
     const DATA: &[&str] = &[
         "emails", "email_recipients", "email_attachments", "email_labels", "calendar_events", "event_attendees",
         "contacts", "contact_emails", "contact_phones", "contact_addresses", "contact_lists", "contact_list_members",
         "tasks", "outbox_queue", "invitation_outbox", "filed_meeting_requests", "email_ai_classification",
-        "email_reply_verdict", "sender_signatures", "sender_rules", "sender_corrections", "ai_run_status",
+        "email_reply_verdict", "sender_signatures", "mail_rule_seen", "mail_rule_moves", "code_expiry",
+        "invite_reply_seen", "meeting_repair_seen", "calendar_readings", "event_mail_links",
     ];
 
     /// A new table or column is a setting until someone decides otherwise: it must be carried, or named
-    /// per-PC with its reason, or named as data. This test fails until one of the three is done.
+    /// per-PC with its reason, or named as data. This test fails until one of the three is done, and fails
+    /// for a table created anywhere in the source but outside `init_schema`.
     #[test]
     fn every_stored_column_is_synced_or_named_per_pc_or_data() {
         let conn = Connection::open_in_memory().unwrap();
-        crate::db::init_db(&conn).unwrap();
-        sync_state::init_sync_tables(&conn).unwrap();
-        crate::ai_config::init_ai_tables(&conn).unwrap();
-        crate::db::run_migrations(&conn).unwrap();
-        init_tables(&conn).unwrap();
-        crate::tasks::init_tables(&conn).unwrap();
-        crate::star_reminders::init_tables(&conn).unwrap();
+        crate::init_schema(&conn).unwrap();
 
         let tables: Vec<String> = rows(&conn, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'", [], |r| r.get(0)).unwrap();
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let marker = "CREATE TABLE IF NOT EXISTS ";
+        let mut outside = Vec::new();
+        for f in std::fs::read_dir(&src).unwrap().flatten() {
+            let text = std::fs::read_to_string(f.path()).unwrap_or_default();
+            for part in text.split(marker).skip(1) {
+                let name: String = part.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                if !name.is_empty() && !tables.contains(&name) {
+                    outside.push(format!("{name} ({})", f.file_name().to_string_lossy()));
+                }
+            }
+        }
+        assert!(outside.is_empty(), "create these tables in init_schema, so this test sees them: {outside:?}");
+
         let mut unclassified = Vec::new();
         for t in tables {
             let columns: Vec<String> = rows(&conn, "SELECT name FROM pragma_table_info(?1)", [&t], |r| r.get(0)).unwrap();
@@ -1238,7 +1410,11 @@ mod tests {
              INSERT INTO logins (id) VALUES ('a');
              INSERT INTO sync_profile_accounts (profile_id, account_id) VALUES ('p', 'a');
              INSERT INTO ignored_addresses (email) VALUES ('noise@example.org');
-             INSERT INTO task_lists (account_id, url, visible) VALUES ('a', 'https://dav.example.org/tasks/', 0);",
+             INSERT INTO task_lists (account_id, url, visible) VALUES ('a', 'https://dav.example.org/tasks/', 0);
+             INSERT INTO mail_rules (id, name, from_contains, action, target_folder, mark_read) VALUES ('r1', 'News', 'news@', 'move', 'News', 1);
+             INSERT INTO sender_rules (id, account_id, sender, junk) VALUES ('x', 'a', 'spam@example.org', 'junk');
+             INSERT INTO sender_corrections (id, account_id, sender, kind) VALUES ('c1', 'a', 'spam@example.org', 'junk');
+             INSERT INTO mail_rule_hand_moves (account_id, sender, folder, count) VALUES ('a', 'shop@example.org', 'Shop', 3);",
         )
         .unwrap();
         let mut sent = merge_and_apply(&mut here, "p", &[], false).unwrap().merged;
@@ -1246,7 +1422,16 @@ mod tests {
         sent.remove("googleClient");
 
         let mut there = db();
+        there.execute("INSERT INTO mail_rule_hand_moves (account_id, sender, folder, count, dismissed) VALUES ('a', 'shop@example.org', 'Shop', 5, 1)", []).unwrap();
         merge_and_apply(&mut there, "p", &[sent], true).unwrap();
+        let rule: (String, i64) = there.query_row("SELECT target_folder, mark_read FROM mail_rules WHERE id = 'r1'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(rule, ("News".to_string(), 1), "a mail rule arrives whole");
+        let junk: String = there.query_row("SELECT junk FROM sender_rules WHERE account_id = 'a' AND sender = 'spam@example.org'", [], |r| r.get(0)).unwrap();
+        assert_eq!(junk, "junk");
+        let corrections: i64 = there.query_row("SELECT COUNT(*) FROM sender_corrections WHERE id = 'c1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(corrections, 1);
+        let moves: (i64, i64) = there.query_row("SELECT count, dismissed FROM mail_rule_hand_moves", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(moves, (5, 1), "the higher hand-move count and a dismissal both hold");
         let ignored: String = there.query_row("SELECT email FROM ignored_addresses", [], |r| r.get(0)).unwrap();
         assert_eq!(ignored, "noise@example.org");
         let visible: i64 = there.query_row("SELECT visible FROM task_lists WHERE url = 'https://dav.example.org/tasks/'", [], |r| r.get(0)).unwrap();

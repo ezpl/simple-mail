@@ -936,6 +936,8 @@
     "carrierFolder": "In {folder}",
     "autoOff": "Automatic sync off",
     "lastSync": "Last synced {time}",
+    "lastChange": "Settings last changed {time} on {pc}",
+    "lastChangeNoPc": "Settings last changed {time}",
     "neverSynced": "Not synced yet",
     "syncNow": "Sync now",
     "export": "Export to file",

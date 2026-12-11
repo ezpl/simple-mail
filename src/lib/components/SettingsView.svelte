@@ -2190,7 +2190,14 @@
     if (!p.carrierAccountId && !p.folder) return t('settingsSync.autoOff');
     if (!p.lastSync) return t('settingsSync.neverSynced');
     const at = new Date(p.lastSync.replace(' ', 'T') + 'Z');
-    return t('settingsSync.lastSync', { time: `${formatShortDate(at)} ${formatTime(at)}` });
+    const synced = t('settingsSync.lastSync', { time: `${formatShortDate(at)} ${formatTime(at)}` });
+    if (!p.lastChange) return synced;
+    const changedAt = new Date(p.lastChange);
+    const time = `${formatShortDate(changedAt)} ${formatTime(changedAt)}`;
+    const changed = p.lastChangePc
+      ? t('settingsSync.lastChange', { time, pc: p.lastChangePc })
+      : t('settingsSync.lastChangeNoPc', { time });
+    return `${synced} · ${changed}`;
   }
 
   async function syncAction(work: () => Promise<void>) {

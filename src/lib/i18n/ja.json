@@ -919,6 +919,8 @@
     "carrierFolder": "{folder} 内",
     "autoOff": "自動同期オフ",
     "lastSync": "最終同期 {time}",
+    "lastChange": "設定の最終変更 {time}（{pc}）",
+    "lastChangeNoPc": "設定の最終変更 {time}",
     "neverSynced": "まだ同期されていません",
     "syncNow": "今すぐ同期",
     "export": "ファイルにエクスポート",

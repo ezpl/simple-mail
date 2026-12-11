@@ -919,6 +919,8 @@
     "carrierFolder": "{folder}에",
     "autoOff": "자동 동기화 꺼짐",
     "lastSync": "마지막 동기화 {time}",
+    "lastChange": "설정 마지막 변경 {time} ({pc})",
+    "lastChangeNoPc": "설정 마지막 변경 {time}",
     "neverSynced": "아직 동기화되지 않음",
     "syncNow": "지금 동기화",
     "export": "파일로 내보내기",
