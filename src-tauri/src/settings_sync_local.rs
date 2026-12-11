@@ -718,11 +718,37 @@ pub struct MergeOutcome {
 
 /// Merge the local state with the documents read, write back what the merge changed, and record the new baseline.
 /// A PC joining a profile takes the profile's state as it is.
+/// Records 0.31.0 and older neither write nor keep: such a PC records each one it reads as deleted on its next
+/// sync, which would wipe mail rules and the rest on every PC.
+const NEWER_RECORDS: &[&str] = &[
+    "mailRule:", "senderRule:", "correction:", "handMoves:", "favourite:", "pcName:",
+    "setting:tasks.showCompleted", "setting:updates.check", "setting:updates.installAutomatically",
+];
+
+/// A deletion of a newer record by a PC that publishes no computer name (0.31.0 or older) is dropped.
+fn drop_old_pc_deletions(local: &Records, remote: &[Records]) -> Vec<Records> {
+    let named: std::collections::HashSet<&str> = std::iter::once(local)
+        .chain(remote.iter())
+        .flat_map(|r| r.iter())
+        .filter(|(k, r)| !r.deleted && k.starts_with("pcName:"))
+        .map(|(k, _)| &k["pcName:".len()..])
+        .collect();
+    remote
+        .iter()
+        .map(|r| {
+            r.iter()
+                .filter(|(k, rec)| !(rec.deleted && !named.contains(rec.pc.as_str()) && NEWER_RECORDS.iter().any(|p| k.starts_with(p))))
+                .map(|(k, rec)| (k.clone(), rec.clone()))
+                .collect()
+        })
+        .collect()
+}
+
 fn merge_and_apply(conn: &mut Connection, profile: &str, remote: &[Records], joining: bool) -> Result<MergeOutcome, String> {
     let (local, local_changed) = if joining { (Records::new(), false) } else { stamp_local(conn, profile)? };
     let mut merged = local.clone();
-    for r in remote {
-        doc::merge(&mut merged, r);
+    for r in drop_old_pc_deletions(&local, remote) {
+        doc::merge(&mut merged, &r);
     }
     if joining {
         take_over_accounts(conn, &merged)?;
@@ -1505,6 +1531,12 @@ mod tests {
         assert_eq!(get("accentColor").as_deref(), Some("red"), "a record only the other PC has arrives");
         // A second pass finds nothing new to do.
         assert!(!merge_and_apply(&mut conn, "p", &[out.merged], false).unwrap().local_changed);
+        conn.execute("INSERT INTO mail_rules (id, action) VALUES ('r1', 'move')", []).unwrap();
+        merge_and_apply(&mut conn, "p", &[], false).unwrap();
+        let old_pc = Records::from([("mailRule:r1".to_string(), Record { changed_at: later.into(), pc: "old".into(), deleted: true, value: Value::Null })]);
+        merge_and_apply(&mut conn, "p", &[old_pc], false).unwrap();
+        let rules: i64 = conn.query_row("SELECT COUNT(*) FROM mail_rules", [], |r| r.get(0)).unwrap();
+        assert_eq!(rules, 1, "a PC on 0.31.0 or older cannot delete a mail rule it does not know");
     }
 
     #[test]
