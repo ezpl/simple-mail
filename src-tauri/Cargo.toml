@@ -1,6 +1,6 @@
 [package]
 name = "simple-mail"
-version = "0.32.0"
+version = "0.33.0"
 description = "A privacy-focused desktop mail, calendar, and contacts client"
 authors = ["Espen Laget"]
 edition = "2021"
