@@ -57,7 +57,7 @@ pub fn bench_config() -> Option<BenchConfig> {
     if !cfg!(debug_assertions) || std::env::var("SIMPLE_MAIL_BENCH").ok().as_deref() != Some("1") {
         return None;
     }
-    let default_log = dirs_home().join(".cortexist").join("mail").join("bench-reading.csv");
+    let default_log = dirs_home().join(".simple-mail").join("bench-reading.csv");
     Some(BenchConfig {
         rounds: env_u64("SIMPLE_MAIL_BENCH_ROUNDS", 3) as u32,
         settle_ms: env_u64("SIMPLE_MAIL_BENCH_SETTLE_MS", 1500),

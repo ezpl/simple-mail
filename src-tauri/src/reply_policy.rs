@@ -102,7 +102,7 @@ mod tests {
             "noreplyguy@example.com",
             "support@github.com",
             "postmaster@example.com",
-            "shaw.tan@cortexist.com",
+            "shaw.tan@acme.example",
             "not-an-address",
         ] {
             assert!(!is_no_reply_address(addr), "{addr} should be replyable");

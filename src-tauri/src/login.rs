@@ -421,8 +421,8 @@ mod tests {
         crate::db::init_db(&conn).unwrap();
         crate::sync_state::init_sync_tables(&conn).unwrap();
         for (id, email) in [
-            ("work", "takashi.nakamoto@cortexist.com"),
-            ("eng", "engineering@cortexist.com"),
+            ("work", "takashi.nakamoto@acme.example"),
+            ("eng", "engineering@acme.example"),
         ] {
             conn.execute(
                 "INSERT INTO logins (id, created_at) VALUES (?1, '')",
@@ -449,7 +449,7 @@ mod tests {
     #[test]
     fn matching_credentials_attach_to_the_existing_login() {
         let conn = db_with_two_accounts();
-        let creds = settings("imap.cortexist.com", 993, "takashi");
+        let creds = settings("imap.acme.example", 993, "takashi");
         crate::sync_state::save_mail_settings(&conn, &LoginId("work".into()), &creds).unwrap();
         crate::sync_state::save_mail_settings(&conn, &LoginId("eng".into()), &creds).unwrap();
 
@@ -470,7 +470,7 @@ mod tests {
     #[test]
     fn different_credentials_leave_logins_separate() {
         let conn = db_with_two_accounts();
-        crate::sync_state::save_mail_settings(&conn, &LoginId("work".into()), &settings("imap.cortexist.com", 993, "takashi")).unwrap();
+        crate::sync_state::save_mail_settings(&conn, &LoginId("work".into()), &settings("imap.acme.example", 993, "takashi")).unwrap();
         let other = settings("imap.example.net", 993, "someone");
         crate::sync_state::save_mail_settings(&conn, &LoginId("eng".into()), &other).unwrap();
 
@@ -587,32 +587,32 @@ mod tests {
 
     #[test]
     fn same_credentials_share_a_fingerprint() {
-        let a = settings("imap.cortexist.com", 993, "takashi");
-        let b = settings("imap.cortexist.com", 993, "takashi");
+        let a = settings("imap.acme.example", 993, "takashi");
+        let b = settings("imap.acme.example", 993, "takashi");
         assert_eq!(fingerprint(&a), fingerprint(&b));
     }
 
     #[test]
     fn fingerprint_ignores_case() {
-        let a = settings("imap.cortexist.com", 993, "takashi");
-        let b = settings("IMAP.Cortexist.COM", 993, "Takashi");
+        let a = settings("imap.acme.example", 993, "takashi");
+        let b = settings("IMAP.Acme.EXAMPLE", 993, "Takashi");
         assert_eq!(fingerprint(&a), fingerprint(&b));
     }
 
     #[test]
     fn different_user_or_host_or_port_splits_the_login() {
-        let base = settings("imap.cortexist.com", 993, "takashi");
-        assert_ne!(fingerprint(&base), fingerprint(&settings("imap.cortexist.com", 993, "engineering")));
+        let base = settings("imap.acme.example", 993, "takashi");
+        assert_ne!(fingerprint(&base), fingerprint(&settings("imap.acme.example", 993, "engineering")));
         assert_ne!(fingerprint(&base), fingerprint(&settings("imap.other.com", 993, "takashi")));
-        assert_ne!(fingerprint(&base), fingerprint(&settings("imap.cortexist.com", 143, "takashi")));
+        assert_ne!(fingerprint(&base), fingerprint(&settings("imap.acme.example", 143, "takashi")));
     }
 
     #[test]
     fn outgoing_settings_do_not_split_a_login() {
         // A login owns SMTP as part of its set; differing SMTP must not strand
         // two accounts that reach the same incoming server on separate logins.
-        let a = settings("imap.cortexist.com", 993, "takashi");
-        let mut b = settings("imap.cortexist.com", 993, "takashi");
+        let a = settings("imap.acme.example", 993, "takashi");
+        let mut b = settings("imap.acme.example", 993, "takashi");
         b.smtp_server = "smtp.elsewhere.com".into();
         b.smtp_port = 2525;
         assert_eq!(fingerprint(&a), fingerprint(&b));
@@ -629,8 +629,8 @@ mod tests {
     // right rows, so these drive it through SQLite. Both accounts are
     // mailboxes on one shared login, mirroring the motivating setup.
 
-    const TAKASHI: &str = "takashi.nakamoto@cortexist.com";
-    const ENG: &str = "engineering@cortexist.com";
+    const TAKASHI: &str = "takashi.nakamoto@acme.example";
+    const ENG: &str = "engineering@acme.example";
 
     fn shared_login_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -781,7 +781,7 @@ mod tests {
         conn.execute("UPDATE accounts SET is_mailbox = 0 WHERE id = 'work'", []).unwrap();
         add_mail(&conn, "to_takashi", "inbox", "a@x.com", Some(TAKASHI), &[TAKASHI]);
         add_mail(&conn, "to_eng", "inbox", "a@x.com", Some(ENG), &[ENG]);
-        add_mail(&conn, "to_sales", "inbox", "a@x.com", Some("sales@cortexist.com"), &[]);
+        add_mail(&conn, "to_sales", "inbox", "a@x.com", Some("sales@acme.example"), &[]);
 
         // The catch-all keeps mail that no mailbox claims reachable.
         assert_eq!(visible(&conn, "work"), vec!["to_eng", "to_sales", "to_takashi"]);
@@ -806,7 +806,7 @@ mod tests {
     #[test]
     fn matching_is_case_insensitive() {
         let conn = shared_login_db();
-        add_mail(&conn, "shouty", "inbox", "a@x.com", Some("Engineering@Cortexist.COM"), &[]);
+        add_mail(&conn, "shouty", "inbox", "a@x.com", Some("Engineering@Acme.EXAMPLE"), &[]);
 
         assert_eq!(visible(&conn, "eng"), vec!["shouty"]);
     }
@@ -872,7 +872,7 @@ mod tests {
 
     #[test]
     fn mailbox_clause_binds_every_addr_slot() {
-        let sql = mailbox_clause(Some("engineering@cortexist.com"), 2);
+        let sql = mailbox_clause(Some("engineering@acme.example"), 2);
         assert!(!sql.contains("?ADDR"), "unsubstituted placeholder left in: {sql}");
         // from_email, delivered_to, r.email — an unsubstituted slot would make
         // rusqlite reject the statement at runtime, not compile time.

@@ -13,8 +13,8 @@ use std::sync::Mutex;
 /// The credential-store service; a separate instance (SIMPLE_MAIL_DATA_DIR) keeps its keys apart from the real ones.
 fn service_name() -> String {
     match crate::separate_data_dir() {
-        Some(dir) => format!("cortexist-mail:{}", dir.display()),
-        None => "cortexist-mail".to_string(),
+        Some(dir) => format!("simple-mail:{}", dir.display()),
+        None => "simple-mail".to_string(),
     }
 }
 const KEY_ENTRY: &str = "master-encryption-key";

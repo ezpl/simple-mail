@@ -7,7 +7,7 @@
 #   SIMPLE_MAIL_BENCH_LIMIT=50 scripts/bench-reading.sh   # quick pass
 #   SIMPLE_MAIL_CACHE_MODEL=viewer scripts/bench-reading.sh    # A/B a different cache model
 #
-# Runs `tauri dev` (a debug build against the real ~/.cortexist/mail database)
+# Runs `tauri dev` (a debug build against the real ~/.simple-mail database)
 # with the bench enabled, waits for the runner to write its end marker, stops
 # the app, and prints the report. Reading only: nothing is marked read and no
 # IMAP write is issued. Remote images in HTML mail DO load, exactly as they do
@@ -29,7 +29,7 @@ export SIMPLE_MAIL_BENCH=1
 # `viewer` was measured worse (see install_webview_cache_model). Each model
 # logs to its own file.
 export SIMPLE_MAIL_CACHE_MODEL="${SIMPLE_MAIL_CACHE_MODEL:-browser}"
-export SIMPLE_MAIL_BENCH_LOG="${SIMPLE_MAIL_BENCH_LOG:-$HOME/.cortexist/mail/bench-reading-$SIMPLE_MAIL_CACHE_MODEL.csv}"
+export SIMPLE_MAIL_BENCH_LOG="${SIMPLE_MAIL_BENCH_LOG:-$HOME/.simple-mail/bench-reading-$SIMPLE_MAIL_CACHE_MODEL.csv}"
 # Never overwrite an earlier run: it is the comparison point.
 if [[ -s "$SIMPLE_MAIL_BENCH_LOG" ]]; then
   keep="${SIMPLE_MAIL_BENCH_LOG%.csv}.$(date -r "$SIMPLE_MAIL_BENCH_LOG" +%Y%m%d-%H%M).csv"

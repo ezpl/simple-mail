@@ -298,7 +298,7 @@ mod tests {
         crate::sync_state::init_sync_tables(&conn).unwrap();
         conn.execute(
             "INSERT INTO accounts (id, name, email, initials, color)
-             VALUES ('work', 'Takashi', 'takashi.nakamoto@cortexist.com', 'TN', '#0078d4')",
+             VALUES ('work', 'Takashi', 'takashi.nakamoto@acme.example', 'TN', '#0078d4')",
             [],
         )
         .unwrap();
@@ -311,7 +311,7 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO mail_server_settings (account_id, incoming_server, incoming_username)
-             VALUES ('work', 'imap.cortexist.com', 'takashi')",
+             VALUES ('work', 'imap.acme.example', 'takashi')",
             [],
         )
         .unwrap();
@@ -327,7 +327,7 @@ mod tests {
         // the bug visible.
         conn.execute(
             "INSERT INTO accounts (id, name, email, initials, color, login_id)
-             VALUES ('view2', 'Shaw', 'shaw@cortexist.com', 'S', '#e74856', 'work')",
+             VALUES ('view2', 'Shaw', 'shaw@acme.example', 'S', '#e74856', 'work')",
             [],
         )
         .unwrap();
@@ -403,7 +403,7 @@ mod tests {
         // does on a credential match.
         conn.execute(
             "INSERT INTO accounts (id, name, email, initials, color, login_id)
-             VALUES ('eng', 'Engineering', 'engineering@cortexist.com', 'E', '#107c10', 'work')",
+             VALUES ('eng', 'Engineering', 'engineering@acme.example', 'E', '#107c10', 'work')",
             [],
         )
         .unwrap();
@@ -1447,9 +1447,9 @@ pub fn seed(conn: &Connection) -> Result<()> {
     )?;
 
     // ═══════════════════════════════════════════════════════
-    //  ACCOUNT 1 — Work (Cortexist Inc.)
+    //  ACCOUNT 1 — Work (Acme Inc.)
     // ═══════════════════════════════════════════════════════
-    insert_account!("work", "Santoshi Nakamoto", "santoshi.nakamoto@cortexist.com", "AR", "#0078d4", Some("/avatars/santoshi-nakamoto.jpg"));
+    insert_account!("work", "Santoshi Nakamoto", "santoshi.nakamoto@acme.example", "AR", "#0078d4", Some("/avatars/santoshi-nakamoto.jpg"));
 
     // Folders
     insert_folder!("inbox",   "work", "Inbox",         "inbox",   true);
@@ -1462,25 +1462,25 @@ pub fn seed(conn: &Connection) -> Result<()> {
     // Contacts
     let no_str: Option<&str> = None;
     insert_contact!("c-1","work","Alex Johnson","alex.j@company.com","AJ","#00b7c3",
-        Some("+1 (555) 234-5678"),no_str,Some("Engineering Lead"),Some("Engineering"),Some("Cortexist Inc."),no_str,no_str,no_str,true,Some("/avatars/alex-johnson.jpg"));
+        Some("+1 (555) 234-5678"),no_str,Some("Engineering Lead"),Some("Engineering"),Some("Acme Inc."),no_str,no_str,no_str,true,Some("/avatars/alex-johnson.jpg"));
     insert_contact!("c-2","work","Roku Kaneshiro","roku.kaneshiro@company.com","DK","#da3b01",
-        Some("+1 (555) 345-6789"),Some("+1 (555) 345-0000"),Some("VP of Finance"),Some("Finance"),Some("Cortexist Inc."),no_str,no_str,no_str,true,Some("/avatars/roku-kaneshiro.jpg"));
+        Some("+1 (555) 345-6789"),Some("+1 (555) 345-0000"),Some("VP of Finance"),Some("Finance"),Some("Acme Inc."),no_str,no_str,no_str,true,Some("/avatars/roku-kaneshiro.jpg"));
     insert_contact!("c-3","work","Emily Wang","emily.wang@company.com","EW","#8764b8",
-        Some("+1 (555) 456-7890"),no_str,Some("Senior Designer"),Some("Design"),Some("Cortexist Inc."),no_str,no_str,no_str,true,no_str);
+        Some("+1 (555) 456-7890"),no_str,Some("Senior Designer"),Some("Design"),Some("Acme Inc."),no_str,no_str,no_str,true,no_str);
     insert_contact!("c-4","work","James Wilson","james.w@partner.com","JW","#986f0b",
         Some("+1 (555) 567-8901"),no_str,Some("Partner Relations"),no_str,Some("SyncSpace"),no_str,no_str,no_str,false,no_str);
     insert_contact!("c-5","work","Lisa Bergström","lisa.bergström@company.com","LP","#e3008c",
-        Some("+1 (555) 678-9012"),Some("+1 (555) 678-0000"),Some("Product Manager"),Some("Product"),Some("Cortexist Inc."),no_str,Some("March 4"),no_str,true,Some("/avatars/lisa-bergstrom.jpg"));
+        Some("+1 (555) 678-9012"),Some("+1 (555) 678-0000"),Some("Product Manager"),Some("Product"),Some("Acme Inc."),no_str,Some("March 4"),no_str,true,Some("/avatars/lisa-bergstrom.jpg"));
     insert_contact!("c-6","work","Michael Torres","michael.t@company.com","MT","#498205",
-        Some("+1 (555) 789-0123"),no_str,Some("Software Engineer"),Some("Engineering"),Some("Cortexist Inc."),no_str,no_str,no_str,false,no_str);
+        Some("+1 (555) 789-0123"),no_str,Some("Software Engineer"),Some("Engineering"),Some("Acme Inc."),no_str,no_str,no_str,false,no_str);
     insert_contact!("c-7","work","Rachel Adams","rachel.a@company.com","RA","#c239b3",
-        Some("+1 (555) 890-1234"),no_str,Some("HR Business Partner"),Some("Human Resources"),Some("Cortexist Inc."),no_str,no_str,no_str,false,no_str);
+        Some("+1 (555) 890-1234"),no_str,Some("HR Business Partner"),Some("Human Resources"),Some("Acme Inc."),no_str,no_str,no_str,false,no_str);
     insert_contact!("c-8","work","Sara Chen","sara.chen@company.com","SC","#0078d4",
-        Some("+1 (555) 123-4567"),Some("+1 (555) 123-0000"),Some("Product Director"),Some("Product"),Some("Cortexist Inc."),no_str,no_str,no_str,true,Some("/avatars/sara-chen.jpg"));
+        Some("+1 (555) 123-4567"),Some("+1 (555) 123-0000"),Some("Product Director"),Some("Product"),Some("Acme Inc."),no_str,no_str,no_str,true,Some("/avatars/sara-chen.jpg"));
     insert_contact!("c-9","work","Tom Martinez","tom.m@company.com","TM","#107c10",
-        Some("+1 (555) 901-2345"),no_str,Some("DevOps Engineer"),Some("Engineering"),Some("Cortexist Inc."),no_str,no_str,no_str,false,no_str);
+        Some("+1 (555) 901-2345"),no_str,Some("DevOps Engineer"),Some("Engineering"),Some("Acme Inc."),no_str,no_str,no_str,false,no_str);
     insert_contact!("c-10","work","Victoria Lee","victoria.l@company.com","VL","#7719aa",
-        Some("+1 (555) 012-3456"),no_str,Some("QA Lead"),Some("Engineering"),Some("Cortexist Inc."),no_str,no_str,no_str,false,no_str);
+        Some("+1 (555) 012-3456"),no_str,Some("QA Lead"),Some("Engineering"),Some("Acme Inc."),no_str,no_str,no_str,false,no_str);
 
     // Emails — dates relative to today
     let you_recip: Vec<(&str,&str,&str,&str)> = vec![("You","you@company.com","YO","#0078d4")];

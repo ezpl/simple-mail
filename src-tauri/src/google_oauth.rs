@@ -1,6 +1,6 @@
 //! Sign-in with Google (OAuth 2.0 for installed apps: browser, loopback redirect, PKCE).
 //! The refresh token is stored in the password fields behind TOKEN_PREFIX, encrypted like a password.
-//! Client ID and secret: ~/.cortexist/mail/google-oauth-client.json (keys clientId and clientSecret) when
+//! Client ID and secret: ~/.simple-mail/google-oauth-client.json (keys clientId and clientSecret) when
 //! present, else the registration compiled in at build time.
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -34,7 +34,7 @@ struct ClientConfig {
 
 pub(crate) fn client_config_path() -> Option<std::path::PathBuf> {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
-    Some(std::path::PathBuf::from(home).join(".cortexist").join("mail").join("google-oauth-client.json"))
+    Some(std::path::PathBuf::from(home).join(".simple-mail").join("google-oauth-client.json"))
 }
 
 /// The registration compiled into this build, from GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET at build time.

@@ -31,7 +31,7 @@ const verbose = args.includes('-v') || args.includes('--verbose');
 const selfTestOnly = args.includes('--self-test');
 const dbPath = args.includes('--db')
   ? args[args.indexOf('--db') + 1]
-  : join(homedir(), '.cortexist', 'mail', 'mail.db');
+  : join(homedir(), '.simple-mail', 'mail.db');
 
 /** Text a reader should end up seeing, measured independently of the transform
  *  under test — head blocks (every one, since nested documents bring their own)

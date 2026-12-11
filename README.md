@@ -18,7 +18,7 @@ A desktop client for mail, calendar, contacts and tasks, built with Tauri 2, Sve
 - Server settings are discovered from the address, including through the domain's MX record, and the IMAP and SMTP
   login is tested before an account is saved.
 - **Sign in with Google** signs in through the browser and uses the token for IMAP, SMTP, CalDAV and CardDAV; it
-  needs a Google client ID and secret in `~/.cortexist/mail/google-oauth-client.json`. Without it, Gmail takes an
+  needs a Google client ID and secret in `~/.simple-mail/google-oauth-client.json`. Without it, Gmail takes an
   app password.
 - **Standard folders** chooses, per account, which server folder serves as Sent, Drafts, Deleted Items, Junk and
   Archive.
@@ -207,7 +207,7 @@ npm run tauri build   # release build and installers
   `src-tauri/windows/installer.nsi`, and upgrades an existing installation in place.
 - After a build on Windows, the NSIS setup is copied to `Nextcloud\Projects\Installers\` when that folder exists,
   and older simple-mail installers there are deleted.
-- Data is stored in `~/.cortexist/mail/` (database `mail.db`).
+- Data is stored in `~/.simple-mail/` (database `mail.db`).
 - Every stored setting travels with the settings sync unless `settings_sync_local.rs` names it per PC with its
   reason; a test fails on any table or column that is neither.
 
@@ -232,6 +232,6 @@ from Simple Mail by Cortexist, without telling which of it the original has sinc
 
 ## License
 
-[MIT](LICENSE) &copy; 2026 Cortexist, LLC
+[MIT](LICENSE) &copy; 2026 Cortexist, LLC; changes &copy; 2026 Espen Laget
 
 [Privacy policy](PRIVACY.md) · [Terms of service](TERMS.md)

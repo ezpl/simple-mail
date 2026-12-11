@@ -3,22 +3,22 @@
 //! One place to bump product name, vendor, or support URL. Version is read
 //! from Cargo.toml at compile time so `cargo set-version` flows through.
 
-pub const PRODUCT_NAME: &str = "Cortexist Simple Mail";
-pub const PRODUCT_TOKEN: &str = "CortexistSimpleMail";
-pub const BUNDLE_ID: &str = "com.cortexist.simple-mail";
-pub const VENDOR: &str = "Cortexist, LLC";
-pub const SUPPORT_URL: &str = "https://github.com/cortexist/simple-mail";
+pub const PRODUCT_NAME: &str = "Simple Mail";
+pub const PRODUCT_TOKEN: &str = "SimpleMail";
+pub const BUNDLE_ID: &str = "xyz.z00z.simple-mail";
+pub const VENDOR: &str = "Espen Laget";
+pub const SUPPORT_URL: &str = "https://github.com/ezpl/simple-mail";
 
 pub const fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// `CortexistSimpleMail/0.8.2 (+https://cortexist.com; com.cortexist.simple-mail)`
+/// `SimpleMail/0.8.2 (+https://github.com/ezpl/simple-mail; xyz.z00z.simple-mail)`
 pub fn http_user_agent() -> String {
     format!("{}/{} (+{}; {})", PRODUCT_TOKEN, version(), SUPPORT_URL, BUNDLE_ID)
 }
 
-/// `Cortexist Simple Mail 0.8.2` — for outgoing mail's User-Agent: header.
+/// `Simple Mail 0.8.2` — for outgoing mail's User-Agent: header.
 pub fn mail_user_agent() -> String {
     format!("{} {}", PRODUCT_NAME, version())
 }

@@ -1,6 +1,6 @@
 {
   "productName": "simple-mail",
-  "identifier": "com.cortexist.simple-mail",
+  "identifier": "xyz.z00z.simple-mail",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:2040",
@@ -33,6 +33,7 @@
   },
   "bundle": {
     "active": true,
+    "publisher": "Espen Laget",
     "targets": "all",
     "createUpdaterArtifacts": true,
     "fileAssociations": [

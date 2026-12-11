@@ -1620,38 +1620,38 @@ mod tests {
 
     #[test]
     fn reads_a_plain_delivered_to() {
-        let h = "Delivered-To: engineering@cortexist.com\r\nSubject: hi\r\n";
-        assert_eq!(pick_delivered_to(h), "engineering@cortexist.com");
+        let h = "Delivered-To: engineering@acme.example\r\nSubject: hi\r\n";
+        assert_eq!(pick_delivered_to(h), "engineering@acme.example");
     }
 
     #[test]
     fn normalizes_case_so_it_can_be_compared_directly() {
-        let h = "Delivered-To: Engineering@Cortexist.COM\r\n";
-        assert_eq!(pick_delivered_to(h), "engineering@cortexist.com");
+        let h = "Delivered-To: Engineering@Acme.EXAMPLE\r\n";
+        assert_eq!(pick_delivered_to(h), "engineering@acme.example");
     }
 
     #[test]
     fn unwraps_an_angle_bracketed_address() {
-        let h = "Delivered-To: Engineering Team <engineering@cortexist.com>\r\n";
-        assert_eq!(pick_delivered_to(h), "engineering@cortexist.com");
+        let h = "Delivered-To: Engineering Team <engineering@acme.example>\r\n";
+        assert_eq!(pick_delivered_to(h), "engineering@acme.example");
     }
 
     #[test]
     fn falls_back_through_the_x_variants() {
         assert_eq!(
-            pick_delivered_to("X-Original-To: engineering@cortexist.com\r\n"),
-            "engineering@cortexist.com"
+            pick_delivered_to("X-Original-To: engineering@acme.example\r\n"),
+            "engineering@acme.example"
         );
         assert_eq!(
-            pick_delivered_to("X-Envelope-To: engineering@cortexist.com\r\n"),
-            "engineering@cortexist.com"
+            pick_delivered_to("X-Envelope-To: engineering@acme.example\r\n"),
+            "engineering@acme.example"
         );
     }
 
     #[test]
     fn prefers_delivered_to_over_the_x_variants() {
-        let h = "X-Original-To: old@cortexist.com\r\nDelivered-To: engineering@cortexist.com\r\n";
-        assert_eq!(pick_delivered_to(h), "engineering@cortexist.com");
+        let h = "X-Original-To: old@acme.example\r\nDelivered-To: engineering@acme.example\r\n";
+        assert_eq!(pick_delivered_to(h), "engineering@acme.example");
     }
 
     #[test]

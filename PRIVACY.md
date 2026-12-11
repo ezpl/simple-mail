@@ -8,7 +8,7 @@ Effective: 2026-12-10
 - The application contains no telemetry, analytics or advertising.
 
 ## What is stored, and where
-- Mail, calendars, contacts, tasks and settings are kept in a local database in the user profile (`.cortexist\mail\mail.db`).
+- Mail, calendars, contacts, tasks and settings are kept in a local database in the user profile (`.simple-mail\mail.db`).
 - Passwords, Google sign-in tokens and AI keys are encrypted with AES-256-GCM before they are stored. The key is kept in the operating system's credential store (Windows Credential Manager, macOS Keychain or Linux Secret Service).
 - Keys for the agent server are stored only as SHA-256 hashes.
 

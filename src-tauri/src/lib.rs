@@ -8531,7 +8531,7 @@ fn resolve_storage_dir<R: tauri::Runtime>(app: &tauri::App<R>) -> PathBuf {
         return dir;
     }
     let home_dir = app.path().home_dir().expect("failed to get user home directory");
-    home_dir.join(".cortexist").join("mail")
+    home_dir.join(".simple-mail")
 }
 
 fn migrate_legacy_database<R: tauri::Runtime>(app: &tauri::App<R>, storage_dir: &PathBuf) {

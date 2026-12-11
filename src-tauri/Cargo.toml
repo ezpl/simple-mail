@@ -2,7 +2,7 @@
 name = "simple-mail"
 version = "0.31.0"
 description = "A privacy-focused desktop mail, calendar, and contacts client"
-authors = ["Cortexist, LLC"]
+authors = ["Espen Laget"]
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

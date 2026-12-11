@@ -701,12 +701,12 @@ mod send_tests {
             protocol: "imap".into(),
             incoming_server: "localhost".into(),
             incoming_port: 143,
-            incoming_username: "cortexist@example.test".into(),
+            incoming_username: "owner@example.test".into(),
             incoming_password: "pw".into(),
             incoming_security: "none".into(),
             smtp_server: "127.0.0.1".into(),
             smtp_port: 2525,
-            smtp_username: "cortexist@example.test".into(),
+            smtp_username: "owner@example.test".into(),
             smtp_password: "pw".into(),
             smtp_security: "none".into(),
             sync_interval_minutes: 5,
@@ -717,7 +717,7 @@ mod send_tests {
     }
 
     /// Mailbox send-as over a shared login: SMTP AUTH user is the login
-    /// (cortexist@) while From is the mailbox address (alias.person@).
+    /// (owner@) while From is the mailbox address (alias.person@).
     /// Requires a local debug SMTP server on 127.0.0.1:2525 — run explicitly:
     /// `cargo test --lib send_tests -- --ignored`.
     #[tokio::test]

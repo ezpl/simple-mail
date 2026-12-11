@@ -99,7 +99,7 @@ function withMockFocusedFlag(emails: Email[]): Email[] {
 }
 
 /* ═══════════════════════════════════════════════════════
-   ACCOUNT 1 — Work (Cortexist Inc.)
+   ACCOUNT 1 — Work (Acme Inc.)
    ═══════════════════════════════════════════════════════ */
 
 const workFolders: Folder[] = [
@@ -600,7 +600,7 @@ const workContacts: FullContact[] = ([
     phone: '+1 (555) 234-5678',
     jobTitle: 'Engineering Lead',
     department: 'Engineering',
-    organization: 'Cortexist Inc.',
+    organization: 'Acme Inc.',
     photoUrl: '/avatars/alex-johnson.jpg',
     isFavorite: true,
   },
@@ -614,7 +614,7 @@ const workContacts: FullContact[] = ([
     mobile: '+1 (555) 345-0000',
     jobTitle: 'VP of Finance',
     department: 'Finance',
-    organization: 'Cortexist Inc.',
+    organization: 'Acme Inc.',
     photoUrl: '/avatars/roku-kaneshiro.jpg',
     isFavorite: true,
   },
@@ -627,7 +627,7 @@ const workContacts: FullContact[] = ([
     phone: '+1 (555) 456-7890',
     jobTitle: 'Senior Designer',
     department: 'Design',
-    organization: 'Cortexist Inc.',
+    organization: 'Acme Inc.',
     isFavorite: true,
   },
   {
@@ -651,7 +651,7 @@ const workContacts: FullContact[] = ([
     mobile: '+1 (555) 678-0000',
     jobTitle: 'Product Manager',
     department: 'Product',
-    organization: 'Cortexist Inc.',
+    organization: 'Acme Inc.',
     birthday: 'March 4',
     photoUrl: '/avatars/lisa-bergstrom.jpg',
     isFavorite: true,
@@ -665,7 +665,7 @@ const workContacts: FullContact[] = ([
     phone: '+1 (555) 789-0123',
     jobTitle: 'Software Engineer',
     department: 'Engineering',
-    organization: 'Cortexist Inc.',
+    organization: 'Acme Inc.',
     isFavorite: false,
   },
   {
@@ -677,7 +677,7 @@ const workContacts: FullContact[] = ([
     phone: '+1 (555) 890-1234',
     jobTitle: 'HR Business Partner',
     department: 'Human Resources',
-    organization: 'Cortexist Inc.',
+    organization: 'Acme Inc.',
     isFavorite: false,
   },
   {
@@ -690,7 +690,7 @@ const workContacts: FullContact[] = ([
     mobile: '+1 (555) 123-0000',
     jobTitle: 'Product Director',
     department: 'Product',
-    organization: 'Cortexist Inc.',
+    organization: 'Acme Inc.',
     photoUrl: '/avatars/sara-chen.jpg',
     isFavorite: true,
   },
@@ -703,7 +703,7 @@ const workContacts: FullContact[] = ([
     phone: '+1 (555) 901-2345',
     jobTitle: 'DevOps Engineer',
     department: 'Engineering',
-    organization: 'Cortexist Inc.',
+    organization: 'Acme Inc.',
     isFavorite: false,
   },
   {
@@ -715,7 +715,7 @@ const workContacts: FullContact[] = ([
     phone: '+1 (555) 012-3456',
     jobTitle: 'QA Lead',
     department: 'Engineering',
-    organization: 'Cortexist Inc.',
+    organization: 'Acme Inc.',
     isFavorite: false,
   },
 ] as LegacyContact[]).map(toFullContact);
@@ -1202,7 +1202,7 @@ export const mockAccounts: Account[] = [
   {
     id: 'work',
     name: 'Santoshi Nakamoto',
-    email: 'santoshi.nakamoto@cortexist.com',
+    email: 'santoshi.nakamoto@acme.example',
     initials: 'AR',
     color: '#0078d4',
     avatarUrl: '/avatars/santoshi-nakamoto.jpg',

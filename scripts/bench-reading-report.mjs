@@ -1,7 +1,7 @@
 /**
  * bench-reading-report.mjs — turn a reading-bench CSV into a report.
  *
- *   node scripts/bench-reading-report.mjs [~/.cortexist/mail/bench-reading.csv]
+ *   node scripts/bench-reading-report.mjs [~/.simple-mail/bench-reading.csv]
  *
  * Answers, in order: did memory grow across rounds (a leak) or only within the
  * first (one-time cost)? did the idle pause after each round give any back?
@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-const path = process.argv[2] ?? join(homedir(), '.cortexist/mail/bench-reading.csv');
+const path = process.argv[2] ?? join(homedir(), '.simple-mail/bench-reading.csv');
 const text = readFileSync(path, 'utf8');
 
 // The runner writes a header at the start of every run; keep the last run.

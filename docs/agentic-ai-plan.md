@@ -39,7 +39,7 @@ Today, operation logic lives **inside** `#[tauri::command]` functions in `src-ta
 
 | Capability | Location | Reuse for |
 |-----------|----------|-----------|
-| AES-256-GCM encryption, master key in OS keyring (`cortexist-mail`) | `src-tauri/src/crypto.rs` (`encrypt_password`/`decrypt_password`) | Encrypt LLM API key at rest |
+| AES-256-GCM encryption, master key in OS keyring (`simple-mail`) | `src-tauri/src/crypto.rs` (`encrypt_password`/`decrypt_password`) | Encrypt LLM API key at rest |
 | Axum + `tokio::net::TcpListener` server, start/stop, graceful shutdown, handle in `AppState` | `src-tauri/src/dav_server.rs` (`start_server`, `AppState.dav_handle`) | Template for the MCP server |
 | Outbound HTTP client | `reqwest` 0.12 (rustls, http2) in `Cargo.toml` | LLM `/chat/completions` calls |
 | KV settings + per-account settings tables + change echoes | `settings` table (`db.rs`), `settings:*` events (`events.rs`), `settingsStore.svelte.ts` | AI config + per-account toggles |
