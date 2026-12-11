@@ -954,7 +954,12 @@
     "copyPassphrase": "Copier la phrase secrète",
     "passphraseNotKept": "Ce PC ne conserve pas la phrase secrète de ce profil. Utiliser {open} avec la phrase secrète et {look} ; elle est ensuite conservée.",
     "copied": "Copié dans le presse-papiers.",
-    "failed": "La synchronisation a échoué : {error}"
+    "failed": "La synchronisation a échoué : {error}",
+    "carriedTitle": "Transmis aux autres PC",
+    "carried": "Comptes, alias, ordre, images et choix de boîte aux lettres\nParamètres des serveurs avec mots de passe et connexions Google\nService d’IA, modèles, clés et fonctions d’IA par compte\nClassements par l’IA et évaluations des réponses des 30 derniers jours\nClés des agents d’IA (MCP)\nTous les autres paramètres, comme le thème, la langue, les signatures, les couleurs des dossiers et les calendriers masqués\nExpéditeurs bloqués et ignorés, rappels d’étoile, utilisateurs du serveur de calendrier local\nRègles de courrier, choix par expéditeur et ce dont apprend le tri par IA\nContacts favoris",
+    "notCarriedTitle": "Reste sur ce PC",
+    "notCarried": "Brouillons non enregistrés sur le serveur et messages en attente dans la boîte d’envoi\nCalendrier, contacts et listes de contacts locaux d’un compte sans serveur\nPosition de la fenêtre, largeur des panneaux, zoom de la fenêtre et dossiers ouverts\nTéléchargement de tous les messages et limite de stockage",
+    "fromServers": "Le courrier ainsi que les calendriers, contacts et tâches des serveurs reviennent des serveurs."
   },
   "tasks": {
     "title": "Tâches",

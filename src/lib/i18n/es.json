@@ -954,7 +954,12 @@
     "copyPassphrase": "Copiar frase de contraseña",
     "passphraseNotKept": "Este PC no guarda la frase de contraseña de este perfil. Usar {open} con la frase de contraseña y {look}; a partir de entonces se guarda.",
     "copied": "Copiado al portapapeles.",
-    "failed": "La sincronización ha fallado: {error}"
+    "failed": "La sincronización ha fallado: {error}",
+    "carriedTitle": "Se lleva a otros PC",
+    "carried": "Cuentas, alias, orden, imágenes y elección de buzón\nAjustes de servidor con contraseñas e inicios de sesión de Google\nServicio de IA, modelos, claves y funciones de IA por cuenta\nClasificaciones de IA y valoraciones de respuesta de los últimos 30 días\nClaves para agentes de IA (MCP)\nTodos los demás ajustes, como tema, idioma, firmas, colores de carpeta y calendarios ocultos\nRemitentes bloqueados e ignorados, recordatorios de estrella, usuarios del servidor de calendario local\nReglas de correo, elecciones por remitente y aquello de lo que aprende la ordenación por IA\nContactos favoritos",
+    "notCarriedTitle": "Se queda en este PC",
+    "notCarried": "Borradores no guardados en el servidor y correo pendiente en la bandeja de salida\nCalendario, contactos y listas de contactos locales de una cuenta sin servidor\nPosición de la ventana, ancho de los paneles, zoom de la ventana y carpetas abiertas\nDescargar todos los mensajes y el límite de almacenamiento",
+    "fromServers": "El correo y los calendarios, contactos y tareas de los servidores vuelven a llegar de los servidores."
   },
   "tasks": {
     "title": "Tareas",

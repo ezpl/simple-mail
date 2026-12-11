@@ -954,7 +954,12 @@
     "copyPassphrase": "Copia passphrase",
     "passphraseNotKept": "Questo PC non conserva la passphrase di questo profilo. Usare {open} con la passphrase e {look}; da allora viene conservata.",
     "copied": "Copiato negli appunti.",
-    "failed": "Sincronizzazione non riuscita: {error}"
+    "failed": "Sincronizzazione non riuscita: {error}",
+    "carriedTitle": "Passa agli altri PC",
+    "carried": "Account, alias, ordine, immagini e scelta della casella\nImpostazioni dei server con password e accessi Google\nServizio di IA, modelli, chiavi e funzioni di IA per account\nClassificazioni dell’IA e valutazioni delle risposte degli ultimi 30 giorni\nChiavi per agenti di IA (MCP)\nTutte le altre impostazioni, come tema, lingua, firme, colori delle cartelle e calendari nascosti\nMittenti bloccati e ignorati, promemoria delle stelle, utenti del server di calendario locale\nRegole di posta, scelte per mittente e ciò da cui impara l’ordinamento con IA\nContatti preferiti",
+    "notCarriedTitle": "Resta su questo PC",
+    "notCarried": "Bozze non salvate sul server e posta in attesa nella posta in uscita\nCalendario, contatti e liste di contatti locali di un account senza server\nPosizione della finestra, larghezza dei pannelli, zoom della finestra e cartelle aperte\nScarica tutti i messaggi e il limite di spazio",
+    "fromServers": "La posta e i calendari, i contatti e le attività dei server tornano dai server."
   },
   "tasks": {
     "title": "Attività",

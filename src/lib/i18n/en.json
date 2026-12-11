@@ -971,7 +971,12 @@
     "copyPassphrase": "Copy passphrase",
     "passphraseNotKept": "This PC does not keep this profile’s passphrase. Use {open} with the passphrase and {look}, and it is kept from then on.",
     "copied": "Copied to the clipboard.",
-    "failed": "Sync failed: {error}"
+    "failed": "Sync failed: {error}",
+    "carriedTitle": "Carried to other PCs",
+    "carried": "Accounts, aliases, order, pictures and mailbox choice\nServer settings with passwords and Google sign-ins\nAI service, models, keys and AI features per account\nAI classifications and reply assessments from the last 30 days\nKeys for AI agents (MCP)\nAll other settings, such as theme, language, signatures, folder colours and hidden calendars\nBlocked and ignored senders, star reminders, users of the local calendar server\nMail rules, sender choices and what AI sorting learns from\nFavourite contacts",
+    "notCarriedTitle": "Stays on this PC",
+    "notCarried": "Drafts not saved on the server, and mail waiting in the outbox\nLocal calendar, contacts and contact lists of an account without a server\nWindow position, panel widths, window zoom and open folders\nDownload all messages, and the storage limit",
+    "fromServers": "Mail, and calendars, contacts and tasks on servers, come from the servers again."
   },
   "tasks": {
     "title": "Tasks",

@@ -27,6 +27,48 @@ const PER_PC_SETTINGS: &[&str] = &[
     "windowZoom",
 ];
 
+/// What the AI worked out per message, keyed by account and Message-ID: record prefix, table, time column.
+/// Carried for the last `PER_MESSAGE_DAYS` days, at most `PER_MESSAGE_CAP` of each kind; never deleted through
+/// the sync, since a verdict goes when its message goes.
+const PER_MESSAGE: &[(&str, &str, &str)] =
+    &[("aiClass:", "email_ai_classification", "classified_at"), ("replyVerdict:", "email_reply_verdict", "judged_at")];
+const PER_MESSAGE_DAYS: i64 = 30;
+const PER_MESSAGE_CAP: usize = 500;
+/// A local change to per-message records alone waits until this long after this PC last wrote the document,
+/// so a burst of classifications leads to one upload.
+const HOLD_MINUTES: i64 = 30;
+/// `pcFormat:<pc>` marks a PC that knows agent keys and per-message records; 0.32.0 does not, and records each
+/// one it reads as deleted on its next sync.
+const FORMAT: i64 = 2;
+/// Records no PC deletes through the sync; a deletion read for one is dropped.
+const NEVER_DELETED: &[&str] = &["aiClass:", "replyVerdict:", "pcFormat:"];
+
+fn per_message(key: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
+    PER_MESSAGE.iter().find(|(p, _, _)| key.starts_with(p))
+}
+
+fn per_message_cutoff() -> String {
+    (chrono::Utc::now() - chrono::Duration::days(PER_MESSAGE_DAYS)).to_rfc3339()
+}
+
+fn written_key(profile: &str) -> String {
+    format!("settings_sync_written:{profile}")
+}
+
+/// True while this PC wrote the profile's document less than `HOLD_MINUTES` ago.
+fn holding(conn: &Connection, profile: &str) -> Result<bool, String> {
+    let at: Option<String> = conn.query_row("SELECT value FROM settings WHERE key = ?1", [written_key(profile)], |r| r.get(0)).optional().map_err(s)?;
+    Ok(at
+        .and_then(|a| chrono::DateTime::parse_from_rfc3339(&a).ok())
+        .is_some_and(|a| chrono::Utc::now().signed_duration_since(a) < chrono::Duration::minutes(HOLD_MINUTES)))
+}
+
+fn mark_written(conn: &Connection, profile: &str) -> Result<(), String> {
+    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![written_key(profile), chrono::Utc::now().to_rfc3339()])
+        .map_err(s)?;
+    Ok(())
+}
+
 fn is_per_pc_setting(key: &str) -> bool {
     PER_PC_SETTINGS.contains(&key) || key.starts_with("offline_download_") || key.starts_with("settings_sync_")
         // Which folders are open in the tree, per account.
@@ -299,6 +341,35 @@ fn gather(conn: &Connection, profile: &str) -> Result<BTreeMap<String, Value>, S
     })? {
         out.insert(format!("handMoves:{}", json!([login, sender, folder])), json!({ "count": count, "dismissed": dismissed != 0 }));
     }
+    out.insert(format!("pcFormat:{}", pc_id(conn)?), json!(FORMAT));
+    // Keys for AI agents: only the hash is stored, so the same key opens the agent server on every PC.
+    for (id, label, sha, created) in rows(conn, "SELECT id, label, key_sha256, created_at FROM agent_api_keys", [], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+    })? {
+        out.insert(format!("agentKey:{id}"), json!({ "label": label, "keySha256": sha, "createdAt": created }));
+    }
+    let cutoff = per_message_cutoff();
+    for (prefix, table, at) in PER_MESSAGE {
+        let sql = format!(
+            "SELECT c.*, e.message_id AS message_id FROM {table} c JOIN emails e ON e.id = c.email_id
+             WHERE e.message_id != '' AND c.{at} >= ?1 ORDER BY c.{at} DESC"
+        );
+        let mut n = 0;
+        for mut row in objects(conn, &sql, [&cutoff])? {
+            let id = json!([row.remove("account_id"), row.remove("message_id")]);
+            row.remove("email_id");
+            row.remove("seq");
+            let key = format!("{prefix}{id}");
+            if out.contains_key(&key) {
+                continue;
+            }
+            out.insert(key, Value::Object(row));
+            n += 1;
+            if n >= PER_MESSAGE_CAP {
+                break;
+            }
+        }
+    }
     // The Google sign-in client lives in a file beside the app; a refresh token synced without it cannot be used.
     if let Some(text) = crate::google_oauth::client_config_path().and_then(|p| std::fs::read_to_string(p).ok()) {
         out.insert("googleClient".to_string(), Value::String(text));
@@ -340,9 +411,14 @@ fn stamp_local(conn: &Connection, profile: &str) -> Result<(Records, bool), Stri
     let now = doc::now_stamp();
     let current = gather(conn, profile)?;
     let baseline = load_baseline(conn, profile)?;
+    let hold = holding(conn, profile)?;
     let mut out = Records::new();
     let mut changed = false;
     for (k, v) in &current {
+        // A new per-message record waits while the hold lasts; it is picked up again at the next step.
+        if hold && per_message(k).is_some() && !baseline.contains_key(k) {
+            continue;
+        }
         let rec = match baseline.get(k) {
             Some(b) if !b.deleted && b.hash == hash(v) => Record { changed_at: b.changed_at.clone(), pc: b.pc.clone(), deleted: false, value: v.clone() },
             _ => {
@@ -353,7 +429,9 @@ fn stamp_local(conn: &Connection, profile: &str) -> Result<(Records, bool), Stri
         out.insert(k.clone(), rec);
     }
     for (k, b) in baseline {
-        if current.contains_key(&k) {
+        // A per-message record whose message is not here, or has aged out, is not a deletion; nor is another
+        // PC's format mark.
+        if current.contains_key(&k) || NEVER_DELETED.iter().any(|p| k.starts_with(p)) {
             continue;
         }
         let rec = if b.deleted {
@@ -369,10 +447,16 @@ fn stamp_local(conn: &Connection, profile: &str) -> Result<(Records, bool), Stri
 
 /// Every row of a table as a column-name object, keyed by its `key` column.
 fn table_rows(conn: &Connection, table: &str, key: &str) -> Result<Vec<(String, Value)>, String> {
-    let mut stmt = conn.prepare(&format!("SELECT * FROM {table}")).map_err(s)?;
+    let out = objects(conn, &format!("SELECT * FROM {table}"), [])?;
+    Ok(out.into_iter().map(|o| (o.get(key).and_then(Value::as_str).unwrap_or("").to_string(), Value::Object(o))).collect())
+}
+
+/// Every row a query returns as a column-name object.
+fn objects(conn: &Connection, sql: &str, p: impl rusqlite::Params) -> Result<Vec<serde_json::Map<String, Value>>, String> {
+    let mut stmt = conn.prepare(sql).map_err(s)?;
     let names: Vec<String> = stmt.column_names().into_iter().map(|n| n.to_string()).collect();
     let out = stmt
-        .query_map([], |r| {
+        .query_map(p, |r| {
             let mut obj = serde_json::Map::new();
             for (i, n) in names.iter().enumerate() {
                 let v = match r.get_ref(i)? {
@@ -388,7 +472,24 @@ fn table_rows(conn: &Connection, table: &str, key: &str) -> Result<Vec<(String, 
         .map_err(s)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(s)?;
-    Ok(out.into_iter().map(|o| (o.get(key).and_then(Value::as_str).unwrap_or("").to_string(), Value::Object(o))).collect())
+    Ok(out)
+}
+
+/// Write a per-message record to each local copy of its message. `overwrite` false fills only a message that has
+/// no verdict yet, such as one downloaded since the record arrived.
+fn apply_per_message(conn: &Connection, table: &str, id: &str, v: &Value, overwrite: bool) -> Result<(), String> {
+    let Ok([acct, mid]) = <[String; 2]>::try_from(key_parts(id)) else { return Ok(()) };
+    let missing = format!("AND NOT EXISTS (SELECT 1 FROM {table} c WHERE c.email_id = e.id)");
+    let sql = format!("SELECT e.id FROM emails e WHERE e.account_id = ?1 AND e.message_id = ?2 {}", if overwrite { "" } else { missing.as_str() });
+    for email in rows(conn, &sql, params![acct, mid], |r| r.get::<_, String>(0))? {
+        let mut row = v.clone();
+        if let Some(o) = row.as_object_mut() {
+            o.insert("email_id".into(), json!(email));
+            o.insert("account_id".into(), json!(acct));
+        }
+        upsert_row(conn, table, &row)?;
+    }
+    Ok(())
 }
 
 /// Write a row from `table_rows`, keeping only the columns this database has.
@@ -654,6 +755,17 @@ fn apply(conn: &mut Connection, profile: &str, changed: &[(String, Record)]) -> 
                 .map_err(s)?;
         }
     }
+    for (id, v) in of("agentKey:", false) {
+        conn.execute(
+            "INSERT OR IGNORE INTO agent_api_keys (id, label, key_sha256, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![id, str_of(&v, "label"), str_of(&v, "keySha256"), str_of(&v, "createdAt")],
+        )
+        .map_err(s)?;
+        conn.execute("UPDATE agent_api_keys SET label = ?2 WHERE id = ?1", params![id, str_of(&v, "label")]).map_err(s)?;
+    }
+    for (id, _) in of("agentKey:", true) {
+        conn.execute("DELETE FROM agent_api_keys WHERE id = ?1", [id]).map_err(s)?;
+    }
     if let Some((_, v)) = changed.iter().find(|(k, r)| k == "ai" && !r.deleted) {
         apply_ai(conn, &v.value)?;
     }
@@ -714,6 +826,9 @@ pub struct MergeOutcome {
     pub merged: Records,
     pub applied: bool,
     pub local_changed: bool,
+    /// The documents read, less the deletions dropped: what the merge is compared against before writing, so a
+    /// PC on an older version and this one do not rewrite the document in turn.
+    pub kept: Vec<Records>,
 }
 
 /// Merge the local state with the documents read, write back what the merge changed, and record the new baseline.
@@ -725,31 +840,45 @@ const NEWER_RECORDS: &[&str] = &[
     "setting:tasks.showCompleted", "setting:updates.check", "setting:updates.installAutomatically",
 ];
 
-/// A deletion of a newer record by a PC that publishes no computer name (0.31.0 or older) is dropped.
+/// A deletion of a newer record by a PC that publishes no computer name (0.31.0 or older) is dropped, as is a
+/// deletion of an agent key by a PC without a format mark (0.32.0 or older) and any deletion of a record no PC deletes.
 fn drop_old_pc_deletions(local: &Records, remote: &[Records]) -> Vec<Records> {
-    let named: std::collections::HashSet<&str> = std::iter::once(local)
-        .chain(remote.iter())
-        .flat_map(|r| r.iter())
-        .filter(|(k, r)| !r.deleted && k.starts_with("pcName:"))
-        .map(|(k, _)| &k["pcName:".len()..])
-        .collect();
+    let all = || std::iter::once(local).chain(remote.iter()).flat_map(|r| r.iter());
+    let named: std::collections::HashSet<&str> =
+        all().filter(|(k, r)| !r.deleted && k.starts_with("pcName:")).map(|(k, _)| &k["pcName:".len()..]).collect();
+    let formatted: std::collections::HashSet<&str> =
+        all().filter(|(k, _)| k.starts_with("pcFormat:")).map(|(k, _)| &k["pcFormat:".len()..]).collect();
+    let dropped = |k: &str, rec: &Record| {
+        rec.deleted
+            && ((!named.contains(rec.pc.as_str()) && NEWER_RECORDS.iter().any(|p| k.starts_with(p)))
+                || (!formatted.contains(rec.pc.as_str()) && k.starts_with("agentKey:"))
+                || NEVER_DELETED.iter().any(|p| k.starts_with(p)))
+    };
     remote
         .iter()
-        .map(|r| {
-            r.iter()
-                .filter(|(k, rec)| !(rec.deleted && !named.contains(rec.pc.as_str()) && NEWER_RECORDS.iter().any(|p| k.starts_with(p))))
-                .map(|(k, rec)| (k.clone(), rec.clone()))
-                .collect()
-        })
+        .map(|r| r.iter().filter(|(k, rec)| !dropped(k, rec)).map(|(k, rec)| (k.clone(), rec.clone())).collect())
         .collect()
 }
 
 fn merge_and_apply(conn: &mut Connection, profile: &str, remote: &[Records], joining: bool) -> Result<MergeOutcome, String> {
     let (local, local_changed) = if joining { (Records::new(), false) } else { stamp_local(conn, profile)? };
     let mut merged = local.clone();
-    for r in drop_old_pc_deletions(&local, remote) {
-        doc::merge(&mut merged, &r);
+    let kept = drop_old_pc_deletions(&local, remote);
+    for r in &kept {
+        doc::merge(&mut merged, r);
     }
+    // A revoked agent key stays revoked: a deletion anywhere wins over the key, however stamped.
+    for (k, r) in std::iter::once(&local).chain(kept.iter()).flat_map(|r| r.iter()) {
+        if r.deleted && k.starts_with("agentKey:") && merged.get(k).is_some_and(|m| !m.deleted) {
+            merged.insert(k.clone(), r.clone());
+        }
+    }
+    // Per-message records past the window leave the document.
+    let cutoff = per_message_cutoff();
+    merged.retain(|k, r| match per_message(k) {
+        Some((_, _, at)) => !r.deleted && r.value.get(*at).and_then(Value::as_str).is_some_and(|t| t >= cutoff.as_str()),
+        None => true,
+    });
     if joining {
         take_over_accounts(conn, &merged)?;
     }
@@ -759,6 +888,14 @@ fn merge_and_apply(conn: &mut Connection, profile: &str, remote: &[Records], joi
         .map(|(k, r)| (k.clone(), r.clone()))
         .collect();
     apply(conn, profile, &changed)?;
+    let changed_keys: std::collections::HashSet<&str> = changed.iter().map(|(k, _)| k.as_str()).collect();
+    for (k, r) in &merged {
+        if let Some((prefix, table, _)) = per_message(k) {
+            apply_per_message(conn, table, &k[prefix.len()..], &r.value, changed_keys.contains(k.as_str()))?;
+        }
+    }
+    // Verdicts and format marks show without reloading the window.
+    let applied = changed.iter().any(|(k, _)| per_message(k).is_none() && !k.starts_with("pcFormat:"));
 
     let after = gather(conn, profile)?;
     let tx = conn.transaction().map_err(s)?;
@@ -772,7 +909,7 @@ fn merge_and_apply(conn: &mut Connection, profile: &str, remote: &[Records], joi
         .map_err(s)?;
     }
     tx.commit().map_err(s)?;
-    Ok(MergeOutcome { merged, applied: !changed.is_empty(), local_changed })
+    Ok(MergeOutcome { merged, applied, local_changed, kept })
 }
 
 // ── Profiles ────────────────────────────────────────────
@@ -1010,8 +1147,8 @@ async fn run_profile(db: &Arc<Mutex<Connection>>, profile: &str) -> Result<bool,
     };
     let needs_write = outcome.local_changed
         || remote.len() != 1
-        || remote[0].len() != outcome.merged.len()
-        || outcome.merged.iter().any(|(k, r)| !remote[0].get(k).is_some_and(|x| same_stamp(x, r)));
+        || outcome.kept[0].len() != outcome.merged.len()
+        || outcome.merged.iter().any(|(k, r)| !outcome.kept[0].get(k).is_some_and(|x| same_stamp(x, r)));
     if needs_write {
         let file = doc::seal(&Document { profile: profile.to_string(), slots, records: outcome.merged }, &key)?;
         imap_client::append_to_mailbox(&mut session, FOLDER, &message(&address, profile, &file), "(\\Seen)")
@@ -1028,6 +1165,9 @@ async fn run_profile(db: &Arc<Mutex<Connection>>, profile: &str) -> Result<bool,
         params![profile, after.uid_validity.unwrap_or(0), after.uid_next.unwrap_or(0)],
     )
     .map_err(s)?;
+    if needs_write {
+        mark_written(&conn, profile)?;
+    }
     Ok(outcome.applied)
 }
 
@@ -1069,8 +1209,8 @@ fn run_folder(conn: &mut Connection, profile: &str, key: &[u8; 32], folder: &std
     let needs_write = outcome.local_changed
         || remote.len() != 1
         || !copies.is_empty()
-        || remote[0].len() != outcome.merged.len()
-        || outcome.merged.iter().any(|(k, r)| !remote[0].get(k).is_some_and(|x| same_stamp(x, r)));
+        || outcome.kept[0].len() != outcome.merged.len()
+        || outcome.merged.iter().any(|(k, r)| !outcome.kept[0].get(k).is_some_and(|x| same_stamp(x, r)));
     if needs_write {
         let file = doc::seal(&Document { profile: profile.to_string(), slots: slots_of(conn, profile)?, records: outcome.merged }, key)?;
         let part = folder.join(format!("{stem}.{}.part", uuid::Uuid::new_v4().simple()));
@@ -1090,6 +1230,7 @@ fn run_folder(conn: &mut Connection, profile: &str, key: &[u8; 32], folder: &std
         for c in copies {
             let _ = std::fs::remove_file(c);
         }
+        mark_written(conn, profile)?;
     }
     Ok(outcome.applied)
 }
@@ -1397,6 +1538,9 @@ mod tests {
         "caldav_collection_state.visible", "task_lists.account_id", "task_lists.url", "task_lists.visible",
         "star_reminders.*", "mail_rules.*", "sender_rules.account_id", "sender_rules.sender", "sender_rules.priority",
         "sender_rules.junk", "sender_rules.updated_at", "sender_corrections.*", "mail_rule_hand_moves.*", "sync_pc_names.*", "contact_favourites.*",
+        // Whole rows, by account and Message-ID, for the last 30 days.
+        "email_ai_classification.*", "email_reply_verdict.*",
+        "agent_api_keys.id", "agent_api_keys.label", "agent_api_keys.key_sha256", "agent_api_keys.created_at",
     ];
 
     /// Columns that stay on this PC, each with the reason.
@@ -1405,7 +1549,7 @@ mod tests {
         ("sync_profiles.*", "which profiles this PC follows and its IMAP read position"),
         ("sync_profile_accounts.*", "which accounts this PC has put into each profile"),
         ("sync_baseline.*", "the last state this PC merged, compared against to find local changes"),
-        ("agent_api_keys.*", "keys for agent clients set up on this PC; only their hashes are stored"),
+        ("agent_api_keys.last_used_at", "when an agent last used the key on this PC"),
         ("sender_rules.id", "row key on this PC; the record is keyed by login and sender"),
         ("ai_run_status.*", "this PC's last AI sorting run"),
         ("caldav_collection_state.ctag", "server sync position"),
@@ -1426,12 +1570,12 @@ mod tests {
         ("carddav_resource_state.*", "server sync position"),
     ];
 
-    /// Mail, contacts, calendar entries, tasks, and what is worked out per message: these come from the servers or stay behind.
+    /// Mail, contacts, calendar entries, tasks and other per-message state: these come from the servers or stay behind.
     const DATA: &[&str] = &[
         "emails", "email_recipients", "email_attachments", "email_labels", "calendar_events", "event_attendees",
         "contacts", "contact_emails", "contact_phones", "contact_addresses", "contact_lists", "contact_list_members",
-        "tasks", "outbox_queue", "invitation_outbox", "filed_meeting_requests", "email_ai_classification",
-        "email_reply_verdict", "sender_signatures", "mail_rule_seen", "mail_rule_moves", "code_expiry",
+        "tasks", "outbox_queue", "invitation_outbox", "filed_meeting_requests",
+        "sender_signatures", "mail_rule_seen", "mail_rule_moves", "code_expiry",
         "invite_reply_seen", "meeting_repair_seen", "calendar_readings", "event_mail_links",
     ];
 
@@ -1509,6 +1653,50 @@ mod tests {
         assert_eq!(ignored, "noise@example.org");
         let visible: i64 = there.query_row("SELECT visible FROM task_lists WHERE url = 'https://dav.example.org/tasks/'", [], |r| r.get(0)).unwrap();
         assert_eq!(visible, 0, "a hidden task list stays hidden");
+    }
+
+    #[test]
+    fn verdicts_follow_the_message_id_and_a_revoked_agent_key_stays_revoked() {
+        let account = "INSERT INTO accounts (id, name, email, initials, color, login_id) VALUES ('a', 'Home', 'me@example.org', 'H', '#000', 'a');
+             INSERT INTO logins (id) VALUES ('a');
+             INSERT INTO sync_profile_accounts (profile_id, account_id) VALUES ('p', 'a');";
+        let mail = |id: &str| format!(
+            "INSERT INTO emails (id, account_id, from_name, from_email, from_initials, from_color, subject, preview, body, date, folder, message_id)
+             VALUES ('{id}', 'a', 'N', 'n@example.org', 'N', '#000', 's', 'p', 'b', '2026-12-01', 'inbox', '<m1@example.org>');"
+        );
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut here = db();
+        here.execute_batch(&format!("{account}{}", mail("e1"))).unwrap();
+        here.execute("INSERT INTO email_ai_classification (email_id, account_id, is_junk, reason, classified_at) VALUES ('e1', 'a', 1, 'spam', ?1)", [&now]).unwrap();
+        here.execute("INSERT INTO email_reply_verdict (email_id, account_id, no_reply, judged_at) VALUES ('e1', 'a', 1, ?1)", [&now]).unwrap();
+        here.execute_batch("INSERT INTO agent_api_keys (id, label, key_sha256, created_at) VALUES ('k1', 'Claude', 'h1', 't'), ('k2', 'Other', 'h2', 't');").unwrap();
+        let mut sent = merge_and_apply(&mut here, "p", &[], false).unwrap().merged;
+        sent.remove("googleClient");
+
+        let mut there = db();
+        there.execute_batch(&format!("{account}{}", mail("e9"))).unwrap();
+        merge_and_apply(&mut there, "p", &[sent.clone()], true).unwrap();
+        let junk: i64 = there.query_row("SELECT is_junk FROM email_ai_classification WHERE email_id = 'e9'", [], |r| r.get(0)).unwrap();
+        assert_eq!(junk, 1, "the classification lands on the same message under its local id");
+        let verdicts: i64 = there.query_row("SELECT COUNT(*) FROM email_reply_verdict WHERE email_id = 'e9'", [], |r| r.get(0)).unwrap();
+        assert_eq!(verdicts, 1);
+
+        // k1 revoked on a newer PC, stamped before the key: the revocation still wins. k2 and the classification
+        // deleted by a PC without a format mark (0.32.0, which drops what it does not know): both stay.
+        let gone = |pc: &str, at: &str| Record { changed_at: at.into(), pc: pc.into(), deleted: true, value: Value::Null };
+        let mut remote = sent;
+        remote.insert("pcFormat:new".into(), Record { changed_at: "2000-01-01T00:00:00.000Z".into(), pc: "new".into(), deleted: false, value: json!(FORMAT) });
+        remote.insert("pcName:old".into(), Record { changed_at: "2000-01-01T00:00:00.000Z".into(), pc: "old".into(), deleted: false, value: "OLD".into() });
+        remote.insert("agentKey:k1".into(), gone("new", "2000-01-01T00:00:00.000Z"));
+        remote.insert("agentKey:k2".into(), gone("old", "2999-01-01T00:00:00.000Z"));
+        let class_key = remote.keys().find(|k| k.starts_with("aiClass:")).unwrap().clone();
+        remote.insert(class_key, gone("old", "2999-01-01T00:00:00.000Z"));
+        merge_and_apply(&mut there, "p", &[remote.clone()], false).unwrap();
+        let keys: Vec<String> = rows(&there, "SELECT id FROM agent_api_keys ORDER BY id", [], |r| r.get(0)).unwrap();
+        assert_eq!(keys, ["k2"], "a revoked key is gone; a key an older version dropped is kept");
+        assert!(merge_and_apply(&mut there, "p", &[remote], false).unwrap().merged["agentKey:k1"].deleted, "the revocation stays in the document");
+        let junk: i64 = there.query_row("SELECT COUNT(*) FROM email_ai_classification", [], |r| r.get(0)).unwrap();
+        assert_eq!(junk, 1);
     }
 
     #[test]
